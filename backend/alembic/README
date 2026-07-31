@@ -1,0 +1,4 @@
+Migraciones de esquema de VulnPlatform — Core v2.
+
+Las revisiones usan exclusivamente TIVM_MIGRATION_DATABASE_URL. No se debe
+usar autogenerate hasta que existan modelos de dominio revisados.

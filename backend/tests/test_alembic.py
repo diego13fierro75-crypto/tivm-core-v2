@@ -1,0 +1,15 @@
+"""Pruebas estáticas de la cadena de revisiones Alembic."""
+
+from pathlib import Path
+
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+
+def test_alembic_has_expected_single_head() -> None:
+    backend_root = Path(__file__).resolve().parents[1]
+    config = Config(backend_root / "alembic.ini")
+    scripts = ScriptDirectory.from_config(config)
+
+    assert scripts.get_heads() == ["20260731_0001"]
+    assert scripts.get_revision("20260731_0001").down_revision is None
