@@ -1,2 +1,99 @@
-# tivm-core-v2
-TIVM Core v2 - plataforma canónica de gestión de vulnerabilidades
+# VulnPlatform
+
+Nueva implementación de VulnPlatform sobre la arquitectura Core v2.
+
+Core v2 identifica la arquitectura técnica de esta nueva implementación, no un
+producto distinto ni un estado de completitud funcional.
+
+## Separación absoluta del sistema legacy
+
+- La implementación legacy de VulnPlatform está en `~/projects/vulnplatform`.
+- La nueva implementación está en `~/projects/tivm-core-v2`.
+- Ambos repositorios permanecen separados.
+- Las bases SQLite legacy no se modifican desde este repositorio.
+- PostgreSQL es la persistencia de la nueva implementación.
+
+Todavía no existe migración de datos. Una tarea futura y explícita definirá el
+flujo de lectura de solo lectura, staging, transformación y conciliación.
+
+## Requisitos locales
+
+- Kali GNU/Linux Rolling 2026.1
+- Python 3.13
+- PostgreSQL 18, con el cluster local en el puerto 5432
+- `psql`, `openssl` y acceso administrativo local a PostgreSQL
+
+Docker no forma parte de esta fundación.
+
+## Entorno virtual y dependencias
+
+Desde la raíz del repositorio:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e 'backend[dev]'
+```
+
+El archivo `.env` contiene secretos locales, está ignorado por Git y debe
+mantener permisos `600`. `.env.example` solo documenta valores ficticios.
+
+## Aprovisionamiento PostgreSQL
+
+El script crea o valida los roles separados `tivm_core_migrator` (DDL) y
+`tivm_core_app` (DML), la base `tivm_core_v2`, UTC y las restricciones sobre
+`public`. Es idempotente, no contiene operaciones `DROP` y rechaza propietarios
+o atributos de rol incompatibles.
+
+```bash
+sudo -v
+scripts/bootstrap_postgres.sh
+```
+
+El script genera contraseñas aleatorias solo cuando aún no existe `.env`, no
+las muestra y valida al final la conexión de ambos roles.
+
+## Migraciones
+
+Con el entorno virtual activo y PostgreSQL aprovisionado:
+
+```bash
+cd backend
+alembic upgrade head
+alembic current
+alembic check
+```
+
+La primera revisión crea únicamente los once schemas canónicos y configura los
+privilegios predeterminados para objetos futuros. Su downgrade usa `RESTRICT` y
+solo puede eliminar schemas vacíos; no debe ejecutarse sin una tarea explícita.
+
+## API y health checks
+
+- `GET /health`: liveness del proceso, sin consultar la base.
+- `GET /ready`: ejecuta `SELECT 1` con el rol de aplicación y responde `503`
+  sin detalles sensibles cuando PostgreSQL no está disponible.
+
+## Pruebas y calidad
+
+Desde `backend/`, con el entorno virtual activo:
+
+```bash
+python -m pytest -q
+python -m ruff check .
+python -m ruff format --check .
+```
+
+Las pruebas marcadas `integration` requieren `.env`, PostgreSQL aprovisionado y
+`alembic upgrade head`. Sin esas condiciones se distinguen de las unitarias y
+se reportan como omitidas.
+
+## Estado de I0
+
+I0 corresponde solamente a la fundación técnica: guardrails del repositorio,
+configuración segura, conexiones DDL y DML separadas, health/readiness,
+Alembic, aprovisionamiento local y pruebas de infraestructura. VulnPlatform —
+Core v2 todavía no está funcionalmente implementada. No existen frontend,
+tenants, usuarios, activos, scanners, findings, informativos, riesgo, SLA, RLS
+ni importadores.
