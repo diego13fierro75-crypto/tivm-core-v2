@@ -186,5 +186,5 @@ def test_downgrade_checks_migrator_role_online() -> None:
     assert "current_user != MIGRATOR_ROLE" in downgrade
 
 
-def test_foundation_has_no_domain_models_or_tables() -> None:
-    assert len(Base.metadata.tables) == 0
+def test_foundation_has_only_the_authorized_tenant_model() -> None:
+    assert set(Base.metadata.tables) == {"iam.tenants"}

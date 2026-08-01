@@ -13,6 +13,6 @@ NAMING_CONVENTION = {
 
 
 class Base(DeclarativeBase):
-    """Base sin entidades de dominio durante I0A."""
+    """Base compartida por los modelos explícitamente autorizados."""
 
     metadata = MetaData(naming_convention=NAMING_CONVENTION)

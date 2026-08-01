@@ -94,6 +94,19 @@ se reportan como omitidas.
 I0 corresponde solamente a la fundación técnica: guardrails del repositorio,
 configuración segura, conexiones DDL y DML separadas, health/readiness,
 Alembic, aprovisionamiento local y pruebas de infraestructura. VulnPlatform —
-Core v2 todavía no está funcionalmente implementada. No existen frontend,
-tenants, usuarios, activos, scanners, findings, informativos, riesgo, SLA, RLS
-ni importadores.
+Core v2 todavía no estaba funcionalmente implementada. Al finalizar I0 no
+existían frontend, tenants, usuarios, activos, scanners, findings, informativos,
+riesgo, SLA, RLS ni importadores.
+
+## Estado de I1A
+
+I1A incorpora la entidad `iam.tenants` y aislamiento PostgreSQL Row Level
+Security para el rol de aplicación. El contexto tenant se establece de forma
+local a cada transacción mediante un UUID validado; sin contexto no se exponen
+filas.
+
+Todavía no existen usuarios, autenticación, principals, memberships, roles
+funcionales ni una API administrativa para aprovisionar tenants. Los
+privilegios predeterminados conceden `INSERT` a `tivm_core_app`, pero la ausencia
+deliberada de una política RLS de inserción impide crear tenants desde la
+aplicación. No se han migrado datos desde la implementación legacy.
