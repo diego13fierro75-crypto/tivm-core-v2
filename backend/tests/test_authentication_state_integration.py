@@ -786,4 +786,4 @@ def test_authentication_state_catalog_security(
         )
         for row in functions
     )
-    assert credential_select is True
+    assert credential_select is False

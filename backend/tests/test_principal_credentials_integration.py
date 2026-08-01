@@ -169,7 +169,7 @@ def test_direct_sql_rejects_invalid_password_hash(
             transaction.rollback()
 
 
-def test_application_can_read_principal_and_credential(
+def test_application_can_still_read_principal(
     database_engines: tuple[Engine, Engine],
     temporary_principal: TemporaryPrincipal,
 ) -> None:
@@ -180,16 +180,31 @@ def test_application_can_read_principal_and_credential(
             text("SELECT id FROM iam.principals WHERE id = :principal_id"),
             {"principal_id": temporary_principal.principal_id},
         )
-        password_hash = connection.scalar(
-            text(
-                "SELECT password_hash FROM iam.password_credentials "
-                "WHERE principal_id = :principal_id"
-            ),
-            {"principal_id": temporary_principal.principal_id},
-        )
 
     assert principal_id == temporary_principal.principal_id
-    assert password_hash == temporary_principal.password_hash
+
+
+@pytest.mark.parametrize(
+    "statement",
+    (
+        "SELECT * FROM iam.password_credentials",
+        "SELECT password_hash FROM iam.password_credentials",
+        "SELECT principal_id FROM iam.password_credentials",
+    ),
+)
+def test_application_cannot_read_password_credentials_directly(
+    database_engines: tuple[Engine, Engine],
+    statement: str,
+) -> None:
+    app_engine, _ = database_engines
+
+    with app_engine.connect() as connection:
+        transaction = connection.begin()
+        try:
+            with pytest.raises(DBAPIError):
+                connection.execute(text(statement))
+        finally:
+            transaction.rollback()
 
 
 def test_application_cannot_insert_valid_password_credential(
@@ -334,6 +349,42 @@ def test_authentication_table_catalog_security(
                 "AND table_name IN ('principals', 'password_credentials')"
             )
         ).all()
+        credential_privileges = {
+            privilege: connection.scalar(
+                text(
+                    "SELECT has_table_privilege("
+                    "'tivm_core_app', 'iam.password_credentials', :privilege)"
+                ),
+                {"privilege": privilege},
+            )
+            for privilege in (
+                "SELECT",
+                "INSERT",
+                "UPDATE",
+                "DELETE",
+                "TRUNCATE",
+                "REFERENCES",
+                "TRIGGER",
+            )
+        }
+        effective_column_selects = connection.scalar(
+            text(
+                "SELECT count(*) FROM pg_attribute AS stored_column "
+                "WHERE stored_column.attrelid = 'iam.password_credentials'::regclass "
+                "AND stored_column.attnum > 0 AND NOT stored_column.attisdropped "
+                "AND has_column_privilege('tivm_core_app', stored_column.attrelid, "
+                "stored_column.attnum, 'SELECT')"
+            )
+        )
+        explicit_column_grants = connection.scalar(
+            text(
+                "SELECT count(*) FROM pg_attribute AS stored_column "
+                "WHERE stored_column.attrelid = 'iam.password_credentials'::regclass "
+                "AND stored_column.attnum > 0 AND NOT stored_column.attisdropped "
+                "AND stored_column.attacl IS NOT NULL "
+                "AND cardinality(stored_column.attacl) > 0"
+            )
+        )
 
     assert {
         (row.relname, row.pg_get_userbyid, row.relrowsecurity, row.relforcerowsecurity)
@@ -344,6 +395,16 @@ def test_authentication_table_catalog_security(
     }
     assert all(row.public_has_privilege is False for row in table_state)
     assert {(row.table_name, row.privilege_type) for row in app_privileges} == {
-        ("password_credentials", "SELECT"),
         ("principals", "SELECT"),
     }
+    assert credential_privileges == {
+        "SELECT": False,
+        "INSERT": False,
+        "UPDATE": False,
+        "DELETE": False,
+        "TRUNCATE": False,
+        "REFERENCES": False,
+        "TRIGGER": False,
+    }
+    assert effective_column_selects == 0
+    assert explicit_column_grants == 0
