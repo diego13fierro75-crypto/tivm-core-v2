@@ -188,8 +188,10 @@ def test_downgrade_checks_migrator_role_online() -> None:
 
 def test_foundation_has_only_the_authorized_iam_models() -> None:
     assert set(Base.metadata.tables) == {
+        "iam.authorization_events",
         "iam.authentication_attempts",
         "iam.auth_sessions",
+        "iam.memberships",
         "iam.password_credentials",
         "iam.principals",
         "iam.tenants",
