@@ -110,3 +110,14 @@ funcionales ni una API administrativa para aprovisionar tenants. Los
 privilegios predeterminados conceden `INSERT` a `tivm_core_app`, pero la ausencia
 deliberada de una política RLS de inserción impide crear tenants desde la
 aplicación. No se han migrado datos desde la implementación legacy.
+
+## Estado de I1B.1
+
+I1B.1 está en desarrollo e incorpora el directorio global `iam.principals`,
+credenciales separadas en `iam.password_credentials` y hashing de contraseñas
+mediante Argon2id. Estas tablas de autenticación no son tenant-scoped y no usan
+RLS.
+
+Las membresías tenant se implementarán en I1C. Las sesiones y los endpoints de
+autenticación permanecen pendientes para I1B.2. La migración de datos legacy
+todavía no se ha iniciado.

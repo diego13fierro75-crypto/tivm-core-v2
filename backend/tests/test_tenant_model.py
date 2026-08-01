@@ -9,8 +9,12 @@ from tivm_core.db.base import Base
 from tivm_core.modules.iam.models import Tenant, TenantStatus
 
 
-def test_metadata_contains_only_iam_tenants() -> None:
-    assert set(Base.metadata.tables) == {"iam.tenants"}
+def test_metadata_contains_tenant_and_authorized_authentication_models() -> None:
+    assert set(Base.metadata.tables) == {
+        "iam.password_credentials",
+        "iam.principals",
+        "iam.tenants",
+    }
     assert Tenant.__table__.schema == "iam"
 
 
