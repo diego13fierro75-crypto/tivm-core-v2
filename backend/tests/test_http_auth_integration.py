@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 import pytest
+from argon2 import PasswordHasher
+from argon2.low_level import Type
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
@@ -12,7 +14,7 @@ from tivm_core.main import app
 from tivm_core.modules.iam.http_auth import CSRF_COOKIE_NAME, SESSION_COOKIE_NAME
 from tivm_core.modules.iam.passwords import hash_password
 from tivm_core.modules.iam.session_tokens import digest_token
-from tivm_core.modules.iam.sessions import resolve_session
+from tivm_core.modules.iam.sessions import SessionPersistenceError, resolve_session
 
 pytestmark = pytest.mark.integration
 
@@ -55,6 +57,12 @@ def temporary_http_principal(
     finally:
         if principal_id is not None:
             with migration_engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "DELETE FROM iam.authentication_attempts WHERE principal_id = :principal_id"
+                    ),
+                    {"principal_id": principal_id},
+                )
                 connection.execute(
                     text("DELETE FROM iam.auth_sessions WHERE principal_id = :principal_id"),
                     {"principal_id": principal_id},
@@ -163,6 +171,219 @@ def test_all_invalid_login_states_have_identical_unauthorized_response(
             )
             == 0
         )
+
+
+def test_locked_principal_gets_uniform_http_401_with_correct_password(
+    database_engines: tuple[Engine, Engine],
+    temporary_http_principal: TemporaryPrincipal,
+) -> None:
+    _, migration_engine = database_engines
+    invalid_responses = []
+    with https_client() as client:
+        for _ in range(5):
+            invalid_responses.append(
+                client.post(
+                    "/api/v1/auth/login",
+                    json={
+                        "email": temporary_http_principal.email,
+                        "password": "incorrect password value",
+                    },
+                )
+            )
+
+        with migration_engine.connect() as connection:
+            locked_credential = connection.execute(
+                text(
+                    "SELECT failed_attempts, locked_until, version_no "
+                    "FROM iam.password_credentials WHERE principal_id = :principal_id"
+                ),
+                {"principal_id": temporary_http_principal.principal_id},
+            ).one()
+            sessions_before = connection.scalar(
+                text("SELECT count(*) FROM iam.auth_sessions WHERE principal_id = :principal_id"),
+                {"principal_id": temporary_http_principal.principal_id},
+            )
+            attempts_before = connection.scalar(
+                text(
+                    "SELECT count(*) FROM iam.authentication_attempts "
+                    "WHERE principal_id = :principal_id"
+                ),
+                {"principal_id": temporary_http_principal.principal_id},
+            )
+            fifth_outcome = connection.scalar(
+                text(
+                    "SELECT outcome FROM iam.authentication_attempts "
+                    "WHERE principal_id = :principal_id ORDER BY started_at DESC LIMIT 1"
+                ),
+                {"principal_id": temporary_http_principal.principal_id},
+            )
+
+        blocked_response = login(client, temporary_http_principal)
+
+    expected_contract = (401, '{"detail":"Invalid credentials"}', "no-store", "no-cache")
+    assert all(
+        (
+            response.status_code,
+            response.text,
+            response.headers["cache-control"],
+            response.headers["pragma"],
+        )
+        == expected_contract
+        for response in invalid_responses
+    )
+    assert (
+        blocked_response.status_code,
+        blocked_response.text,
+        blocked_response.headers["cache-control"],
+        blocked_response.headers["pragma"],
+    ) == expected_contract
+    assert "set-cookie" not in blocked_response.headers
+    assert locked_credential.failed_attempts == 5
+    assert locked_credential.locked_until is not None
+    assert fifth_outcome == "LOCKED"
+
+    with migration_engine.connect() as connection:
+        after = connection.execute(
+            text(
+                "SELECT c.failed_attempts, c.locked_until, c.version_no, "
+                "p.last_authenticated_at "
+                "FROM iam.password_credentials c JOIN iam.principals p "
+                "ON p.id = c.principal_id WHERE c.principal_id = :principal_id"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        ).one()
+        sessions_after = connection.scalar(
+            text("SELECT count(*) FROM iam.auth_sessions WHERE principal_id = :principal_id"),
+            {"principal_id": temporary_http_principal.principal_id},
+        )
+        ledger = connection.execute(
+            text(
+                "SELECT outcome, finished_at FROM iam.authentication_attempts "
+                "WHERE principal_id = :principal_id ORDER BY started_at"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        ).all()
+
+    assert after.failed_attempts == 5
+    assert after.locked_until == locked_credential.locked_until
+    assert after.version_no == locked_credential.version_no
+    assert after.last_authenticated_at is None
+    assert sessions_before == sessions_after == 0
+    assert attempts_before == 5
+    assert len(ledger) == attempts_before + 1
+    assert ledger[-1].outcome == "LOCKED"
+    assert ledger[-1].finished_at is not None
+    assert all(row.outcome != "PENDING" for row in ledger)
+
+
+def test_issue_session_failure_rolls_back_successful_authentication_state(
+    database_engines: tuple[Engine, Engine],
+    temporary_http_principal: TemporaryPrincipal,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, migration_engine = database_engines
+    legacy_hash = PasswordHasher(
+        time_cost=2,
+        memory_cost=32_768,
+        parallelism=2,
+        hash_len=32,
+        salt_len=16,
+        type=Type.ID,
+    ).hash(PASSWORD)
+    with migration_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE iam.password_credentials SET password_hash = :password_hash, "
+                "failed_attempts = 3, locked_until = NULL "
+                "WHERE principal_id = :principal_id"
+            ),
+            {
+                "principal_id": temporary_http_principal.principal_id,
+                "password_hash": legacy_hash,
+            },
+        )
+
+    with migration_engine.connect() as connection:
+        before_credential = connection.execute(
+            text(
+                "SELECT password_hash, password_changed_at, version_no, failed_attempts, "
+                "locked_until FROM iam.password_credentials WHERE principal_id = :principal_id"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        ).one()
+        before_principal = connection.execute(
+            text(
+                "SELECT version_no, last_authenticated_at FROM iam.principals "
+                "WHERE id = :principal_id"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        ).one()
+        attempts_before = connection.scalar(
+            text(
+                "SELECT count(*) FROM iam.authentication_attempts "
+                "WHERE principal_id = :principal_id"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        )
+        sessions_before = connection.scalar(
+            text("SELECT count(*) FROM iam.auth_sessions WHERE principal_id = :principal_id"),
+            {"principal_id": temporary_http_principal.principal_id},
+        )
+
+    issue_reached = False
+
+    def unavailable_issue_session(*_args, **_kwargs):
+        nonlocal issue_reached
+        issue_reached = True
+        raise SessionPersistenceError("session persistence unavailable")
+
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.issue_session",
+        unavailable_issue_session,
+    )
+    with https_client() as client:
+        response = login(client, temporary_http_principal)
+        assert SESSION_COOKIE_NAME not in client.cookies
+        assert CSRF_COOKIE_NAME not in client.cookies
+
+    assert issue_reached is True
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Service unavailable"}
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["pragma"] == "no-cache"
+    assert "set-cookie" not in response.headers
+
+    with migration_engine.connect() as connection:
+        after_credential = connection.execute(
+            text(
+                "SELECT password_hash, password_changed_at, version_no, failed_attempts, "
+                "locked_until FROM iam.password_credentials WHERE principal_id = :principal_id"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        ).one()
+        after_principal = connection.execute(
+            text(
+                "SELECT version_no, last_authenticated_at FROM iam.principals "
+                "WHERE id = :principal_id"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        ).one()
+        attempts_after = connection.scalar(
+            text(
+                "SELECT count(*) FROM iam.authentication_attempts "
+                "WHERE principal_id = :principal_id"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        )
+        sessions_after = connection.scalar(
+            text("SELECT count(*) FROM iam.auth_sessions WHERE principal_id = :principal_id"),
+            {"principal_id": temporary_http_principal.principal_id},
+        )
+
+    assert tuple(after_credential) == tuple(before_credential)
+    assert tuple(after_principal) == tuple(before_principal)
+    assert attempts_after == attempts_before == 0
+    assert sessions_after == sessions_before == 0
 
 
 def test_malformed_stored_hash_matches_wrong_password_http_contract(

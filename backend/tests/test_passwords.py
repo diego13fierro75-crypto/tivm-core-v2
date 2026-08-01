@@ -1,10 +1,29 @@
 """Pruebas unitarias del servicio Argon2id."""
 
 import pytest
+from argon2.low_level import Type
 
-from tivm_core.modules.iam.passwords import hash_password, verify_password
+from tivm_core.modules.iam.passwords import (
+    ARGON2_HASH_LENGTH,
+    ARGON2_MEMORY_COST_KIB,
+    ARGON2_PARALLELISM,
+    ARGON2_SALT_LENGTH,
+    ARGON2_TIME_COST,
+    PASSWORD_HASHER,
+    hash_password,
+    verify_password,
+)
 
 PASSWORD = "correct horse battery staple"
+
+
+def test_argon2id_policy_is_explicit_and_stable() -> None:
+    assert ARGON2_TIME_COST == PASSWORD_HASHER.time_cost == 3
+    assert ARGON2_MEMORY_COST_KIB == PASSWORD_HASHER.memory_cost == 65_536
+    assert ARGON2_PARALLELISM == PASSWORD_HASHER.parallelism == 4
+    assert ARGON2_HASH_LENGTH == PASSWORD_HASHER.hash_len == 32
+    assert ARGON2_SALT_LENGTH == PASSWORD_HASHER.salt_len == 16
+    assert PASSWORD_HASHER.type is Type.ID
 
 
 def test_hash_password_uses_argon2id_without_plaintext() -> None:

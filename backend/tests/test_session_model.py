@@ -30,6 +30,7 @@ def valid_session(**overrides: object) -> AuthSession:
 
 def test_metadata_contains_exactly_authorized_iam_tables() -> None:
     assert set(Base.metadata.tables) == {
+        "iam.authentication_attempts",
         "iam.auth_sessions",
         "iam.password_credentials",
         "iam.principals",

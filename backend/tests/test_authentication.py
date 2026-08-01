@@ -1,6 +1,8 @@
-"""Pruebas unitarias del servicio de autenticación por contraseña."""
+"""Pruebas unitarias del servicio transaccional de autenticación."""
 
 from dataclasses import fields
+from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -8,136 +10,210 @@ from sqlalchemy.exc import DBAPIError
 
 from tivm_core.modules.iam import authentication
 from tivm_core.modules.iam.authentication import (
+    LOCK_DURATION_SECONDS,
+    MAX_FAILED_ATTEMPTS,
     AuthenticationPersistenceError,
-    InvalidCredentials,
     authenticate_principal,
     normalize_email,
 )
+from tivm_core.modules.iam.authentication_models import AuthenticationOutcome
 from tivm_core.modules.iam.passwords import PasswordVerification, hash_password
 
 PASSWORD = "correct horse battery staple"
 
 
 class ResultStub:
-    def __init__(self, row: dict[str, object] | None) -> None:
+    def __init__(self, row: dict[str, object]) -> None:
         self.row = row
 
     def mappings(self) -> "ResultStub":
         return self
 
-    def one_or_none(self) -> dict[str, object] | None:
+    def one(self) -> dict[str, object]:
         return self.row
 
 
 class ConnectionStub:
     def __init__(
         self,
-        row: dict[str, object] | None = None,
-        database_error: DBAPIError | None = None,
+        rows: list[dict[str, object]] | None = None,
+        *,
+        database_error_on_call: int | None = None,
+        active_transaction: bool = True,
     ) -> None:
-        self.row = row
-        self.database_error = database_error
+        self.rows = list(rows or [])
+        self.database_error_on_call = database_error_on_call
+        self.active_transaction = active_transaction
         self.calls: list[tuple[str, dict[str, object]]] = []
+
+    def in_transaction(self) -> bool:
+        return self.active_transaction
 
     def execute(self, statement, parameters):
         self.calls.append((str(statement), parameters))
-        if self.database_error is not None:
-            raise self.database_error
-        return ResultStub(self.row)
+        if self.database_error_on_call == len(self.calls):
+            raise DBAPIError(
+                "SELECT sensitive",
+                {"hidden": "value"},
+                Exception("database unavailable"),
+                False,
+            )
+        return ResultStub(self.rows.pop(0))
 
 
-def principal_row(**overrides: object) -> dict[str, object]:
+def begin_row(**overrides: object) -> dict[str, object]:
     row: dict[str, object] = {
-        "id": uuid4(),
-        "status": "ACTIVE",
+        "attempt_id": uuid4(),
+        "principal_id": uuid4(),
+        "principal_status": "ACTIVE",
         "password_hash": hash_password(PASSWORD),
+        "credential_present": True,
+        "failed_attempts": 0,
+        "locked_until": None,
+        "locked_at_start": False,
+        "credential_version_no": 1,
+        "started_at": datetime.now(UTC),
     }
     row.update(overrides)
     return row
+
+
+def finish_row(**overrides: object) -> dict[str, object]:
+    row: dict[str, object] = {
+        "authenticated": False,
+        "outcome": "FAILURE",
+        "principal_id": uuid4(),
+        "failed_attempts": 1,
+        "locked_until": None,
+        "last_authenticated_at": None,
+        "rehashed": False,
+        "credential_version_no": 2,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_policy_constants_match_approved_five_attempts_and_fifteen_minutes() -> None:
+    assert MAX_FAILED_ATTEMPTS == 5
+    assert LOCK_DURATION_SECONDS == 900
 
 
 def test_email_normalization_matches_generated_lower_email() -> None:
     assert normalize_email(" Person@Example.COM ") == "person@example.com"
 
 
-def test_authentication_uses_parameterized_minimal_query() -> None:
-    row = principal_row()
-    connection = ConnectionStub(row)
-
-    result = authenticate_principal(connection, " Person@Example.COM ", PASSWORD)  # type: ignore[arg-type]
-
-    sql, parameters = connection.calls[0]
-    assert result.principal_id == row["id"]
-    assert parameters == {"email_normalized": "person@example.com"}
-    assert "person@example.com" not in sql
-    assert "principal.id, principal.status, credential.password_hash" in sql
-    assert {field.name for field in fields(result)} == {"principal_id"}
+def test_authentication_requires_an_active_transaction() -> None:
+    with pytest.raises(RuntimeError, match="active transaction"):
+        authenticate_principal(
+            ConnectionStub(active_transaction=False),  # type: ignore[arg-type]
+            "person@example.com",
+            PASSWORD,
+        )
 
 
-@pytest.mark.parametrize(
-    ("row", "candidate"),
-    [
-        (principal_row(), "incorrect password value"),
-        (principal_row(status="DISABLED"), PASSWORD),
-        (principal_row(password_hash=None), PASSWORD),
-        (principal_row(password_hash="malformed"), PASSWORD),
-        (None, PASSWORD),
-    ],
-)
-def test_all_invalid_authentication_states_are_generic(
-    row: dict[str, object] | None,
-    candidate: str,
-) -> None:
-    with pytest.raises(InvalidCredentials) as captured:
-        authenticate_principal(ConnectionStub(row), "person@example.com", candidate)  # type: ignore[arg-type]
+def test_success_uses_only_parameterized_begin_and_finish_functions() -> None:
+    start = begin_row()
+    final = finish_row(
+        authenticated=True,
+        outcome="SUCCESS",
+        principal_id=start["principal_id"],
+        failed_attempts=0,
+        last_authenticated_at=datetime.now(UTC),
+    )
+    connection = ConnectionStub([start, final])
 
-    assert str(captured.value) == "invalid credentials"
-    assert "person@example.com" not in str(captured.value)
-    assert candidate not in str(captured.value)
+    result = authenticate_principal(  # type: ignore[arg-type]
+        connection,
+        " Person@Example.COM ",
+        PASSWORD,
+    )
+
+    assert result.authenticated is True
+    assert result.principal_id == start["principal_id"]
+    assert result.outcome is AuthenticationOutcome.SUCCESS
+    assert {field.name for field in fields(result)} == {
+        "authenticated",
+        "principal_id",
+        "outcome",
+    }
+    begin_sql, begin_parameters = connection.calls[0]
+    finish_sql, finish_parameters = connection.calls[1]
+    assert "iam.begin_password_authentication(:email_normalized)" in begin_sql
+    assert begin_parameters == {"email_normalized": "person@example.com"}
+    assert "iam.finish_password_authentication(" in finish_sql
+    assert finish_parameters["attempt_id"] == start["attempt_id"]
+    assert finish_parameters["expected_password_hash"] == start["password_hash"]
+    assert finish_parameters["password_valid"] is True
+    assert "person@example.com" not in begin_sql
+    assert start["password_hash"] not in finish_sql
 
 
-@pytest.mark.parametrize("row", [None, principal_row(password_hash=None)])
-def test_dummy_hash_is_verified_for_missing_identity_or_credential(
-    row: dict[str, object] | None,
+def test_missing_identity_uses_dummy_and_does_not_finish_or_create_ledger(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[tuple[str, str]] = []
+    start = begin_row(
+        attempt_id=None,
+        principal_id=None,
+        principal_status=None,
+        password_hash=None,
+        credential_present=False,
+        failed_attempts=None,
+        credential_version_no=None,
+    )
+    calls: list[str] = []
 
-    def verification(password_hash: str, candidate: str) -> PasswordVerification:
-        calls.append((password_hash, candidate))
+    def verification(password_hash: str, _candidate: str) -> PasswordVerification:
+        calls.append(password_hash)
         return PasswordVerification(valid=False, needs_rehash=False)
 
     monkeypatch.setattr(authentication, "verify_password", verification)
+    connection = ConnectionStub([start])
 
-    with pytest.raises(InvalidCredentials):
-        authenticate_principal(ConnectionStub(row), "missing@example.com", PASSWORD)  # type: ignore[arg-type]
+    result = authenticate_principal(  # type: ignore[arg-type]
+        connection,
+        "missing@example.com",
+        PASSWORD,
+    )
 
-    assert calls == [(authentication._DUMMY_PASSWORD_HASH, PASSWORD)]
-    assert authentication._DUMMY_PASSWORD_HASH.startswith("$argon2id$")
+    assert result.authenticated is False
+    assert result.principal_id is None
+    assert result.outcome is None
+    assert calls == [authentication._DUMMY_PASSWORD_HASH]
+    assert len(connection.calls) == 1
 
 
-def test_disabled_principal_still_performs_password_verification(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("start_overrides", "final_outcome"),
+    [
+        ({"password_hash": None, "credential_present": False}, "NO_CREDENTIAL"),
+        ({"principal_status": "DISABLED"}, "DISABLED"),
+        ({"locked_at_start": True}, "LOCKED"),
+    ],
+)
+def test_known_non_authenticating_states_are_finalized_generically(
+    start_overrides: dict[str, object],
+    final_outcome: str,
 ) -> None:
-    row = principal_row(status="DISABLED")
-    calls: list[tuple[str, str]] = []
+    start = begin_row(**start_overrides)
+    final = finish_row(outcome=final_outcome)
+    connection = ConnectionStub([start, final])
 
-    def verification(password_hash: str, candidate: str) -> PasswordVerification:
-        calls.append((password_hash, candidate))
-        return PasswordVerification(valid=True, needs_rehash=False)
+    result = authenticate_principal(  # type: ignore[arg-type]
+        connection,
+        "person@example.com",
+        PASSWORD,
+    )
 
-    monkeypatch.setattr(authentication, "verify_password", verification)
-
-    with pytest.raises(InvalidCredentials):
-        authenticate_principal(ConnectionStub(row), "person@example.com", PASSWORD)  # type: ignore[arg-type]
-
-    assert calls == [(row["password_hash"], PASSWORD)]
+    assert result.authenticated is False
+    assert result.principal_id is None
+    assert result.outcome is AuthenticationOutcome(final_outcome)
+    assert len(connection.calls) == 2
 
 
 def test_wrong_password_against_valid_hash_performs_one_verification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    row = principal_row()
+    start = begin_row()
     calls: list[str] = []
 
     def verification(password_hash: str, _candidate: str) -> PasswordVerification:
@@ -145,44 +221,24 @@ def test_wrong_password_against_valid_hash_performs_one_verification(
         return PasswordVerification(valid=False, needs_rehash=False)
 
     monkeypatch.setattr(authentication, "verify_password", verification)
+    connection = ConnectionStub([start, finish_row()])
 
-    with pytest.raises(InvalidCredentials):
-        authenticate_principal(ConnectionStub(row), "person@example.com", PASSWORD)  # type: ignore[arg-type]
+    result = authenticate_principal(  # type: ignore[arg-type]
+        connection,
+        "person@example.com",
+        PASSWORD,
+    )
 
-    assert calls == [row["password_hash"]]
+    assert result.authenticated is False
+    assert calls == [start["password_hash"]]
+    assert connection.calls[1][1]["password_valid"] is False
 
 
-def test_malformed_hash_performs_one_dummy_verification_before_rejection(
+def test_malformed_hash_performs_dummy_work_and_finalizes_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     malformed_hash = "$argon2id$malformed-encoded-value"
-    row = principal_row(password_hash=malformed_hash)
-    calls: list[tuple[str, str]] = []
-
-    def verification(password_hash: str, candidate: str) -> PasswordVerification:
-        calls.append((password_hash, candidate))
-        return PasswordVerification(
-            valid=False,
-            needs_rehash=False,
-            malformed_hash=password_hash == malformed_hash,
-        )
-
-    monkeypatch.setattr(authentication, "verify_password", verification)
-
-    with pytest.raises(InvalidCredentials):
-        authenticate_principal(ConnectionStub(row), "person@example.com", PASSWORD)  # type: ignore[arg-type]
-
-    assert calls == [
-        (malformed_hash, PASSWORD),
-        (authentication._DUMMY_PASSWORD_HASH, PASSWORD),
-    ]
-
-
-def test_disabled_principal_with_malformed_hash_performs_dummy_verification(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    malformed_hash = "$argon2id$malformed-encoded-value"
-    row = principal_row(status="DISABLED", password_hash=malformed_hash)
+    start = begin_row(password_hash=malformed_hash)
     calls: list[str] = []
 
     def verification(password_hash: str, _candidate: str) -> PasswordVerification:
@@ -194,26 +250,72 @@ def test_disabled_principal_with_malformed_hash_performs_dummy_verification(
         )
 
     monkeypatch.setattr(authentication, "verify_password", verification)
+    connection = ConnectionStub([start, finish_row()])
 
-    with pytest.raises(InvalidCredentials):
-        authenticate_principal(ConnectionStub(row), "person@example.com", PASSWORD)  # type: ignore[arg-type]
+    authenticate_principal(connection, "person@example.com", PASSWORD)  # type: ignore[arg-type]
 
     assert calls == [malformed_hash, authentication._DUMMY_PASSWORD_HASH]
+    assert connection.calls[1][1]["password_valid"] is False
 
 
-def test_database_error_is_sanitized() -> None:
-    email = "secret-person@example.com"
-    database_error = DBAPIError(
-        "SELECT sensitive",
-        {"email": email},
-        Exception("database unavailable"),
-        False,
+def test_valid_password_needing_rehash_passes_only_new_hash_to_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = begin_row()
+    replacement_hash = "$argon2id$" + "x" * 64
+    monkeypatch.setattr(
+        authentication,
+        "verify_password",
+        lambda *_args: PasswordVerification(valid=True, needs_rehash=True),
+    )
+    monkeypatch.setattr(authentication, "hash_password", lambda _password: replacement_hash)
+    connection = ConnectionStub(
+        [
+            start,
+            finish_row(
+                authenticated=True,
+                outcome="SUCCESS",
+                principal_id=start["principal_id"],
+                rehashed=True,
+            ),
+        ]
+    )
+
+    result = authenticate_principal(  # type: ignore[arg-type]
+        connection,
+        "person@example.com",
+        PASSWORD,
+    )
+
+    assert result.authenticated is True
+    assert connection.calls[1][1]["new_password_hash"] == replacement_hash
+    assert replacement_hash not in connection.calls[1][0]
+
+
+@pytest.mark.parametrize("database_error_on_call", [1, 2])
+def test_database_errors_are_sanitized(database_error_on_call: int) -> None:
+    connection = ConnectionStub(
+        [begin_row(), finish_row()],
+        database_error_on_call=database_error_on_call,
     )
 
     with pytest.raises(AuthenticationPersistenceError) as captured:
-        authenticate_principal(ConnectionStub(database_error=database_error), email, PASSWORD)  # type: ignore[arg-type]
+        authenticate_principal(  # type: ignore[arg-type]
+            connection,
+            "secret-person@example.com",
+            PASSWORD,
+        )
 
     assert str(captured.value) == "authentication persistence unavailable"
-    assert email not in str(captured.value)
+    assert "secret-person@example.com" not in str(captured.value)
     assert captured.value.__cause__ is None
     assert captured.value.__context__ is None
+
+
+def test_service_contains_no_direct_identity_state_writes() -> None:
+    source = Path(authentication.__file__).read_text(encoding="utf-8")
+    normalized = " ".join(source.upper().split())
+
+    assert "UPDATE IAM.PRINCIPALS" not in normalized
+    assert "UPDATE IAM.PASSWORD_CREDENTIALS" not in normalized
+    assert "INSERT INTO IAM.AUTHENTICATION_ATTEMPTS" not in normalized

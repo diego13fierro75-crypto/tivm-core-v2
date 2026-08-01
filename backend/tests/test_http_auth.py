@@ -11,10 +11,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from tivm_core.db.session import get_db_session
 from tivm_core.main import app
 from tivm_core.modules.iam.authentication import (
-    AuthenticatedPrincipal,
     AuthenticationPersistenceError,
-    InvalidCredentials,
+    AuthenticationResult,
 )
+from tivm_core.modules.iam.authentication_models import AuthenticationOutcome
 from tivm_core.modules.iam.http_auth import (
     COOKIE_MAX_AGE_SECONDS,
     CSRF_COOKIE_NAME,
@@ -25,19 +25,21 @@ from tivm_core.modules.iam.http_auth import (
     set_auth_cookies,
 )
 from tivm_core.modules.iam.models import PrincipalStatus
-from tivm_core.modules.iam.sessions import IssuedSession
+from tivm_core.modules.iam.sessions import IssuedSession, SessionPersistenceError
 
 
 class SessionStub:
     def __init__(self, commit_error: SQLAlchemyError | None = None) -> None:
         self.connection_value = object()
         self.commit_error = commit_error
+        self.completed_transactions = 0
 
     @contextmanager
     def begin(self):
         yield self
         if self.commit_error is not None:
             raise self.commit_error
+        self.completed_transactions += 1
 
     def connection(self):
         return self.connection_value
@@ -151,7 +153,11 @@ def test_login_success_sets_secure_cookies_without_body(
     issued = issued_session()
     monkeypatch.setattr(
         "tivm_core.modules.iam.http_auth.authenticate_principal",
-        lambda *_args: AuthenticatedPrincipal(principal_id),
+        lambda *_args: AuthenticationResult(
+            True,
+            principal_id,
+            AuthenticationOutcome.SUCCESS,
+        ),
     )
     monkeypatch.setattr("tivm_core.modules.iam.http_auth.issue_session", lambda *_args: issued)
 
@@ -169,18 +175,23 @@ def test_login_success_sets_secure_cookies_without_body(
 
 
 def test_login_failure_is_generic_and_sets_no_cookies(
-    client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def invalid(*_args):
-        raise InvalidCredentials("hidden")
-
-    monkeypatch.setattr("tivm_core.modules.iam.http_auth.authenticate_principal", invalid)
-
-    response = client.post(
-        "/api/v1/auth/login",
-        json={"email": "missing@example.com", "password": "wrong password"},
+    session = SessionStub()
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.authenticate_principal",
+        lambda *_args: AuthenticationResult(
+            False,
+            None,
+            AuthenticationOutcome.FAILURE,
+        ),
     )
+
+    with client_for_session(session) as test_client:
+        response = test_client.post(
+            "/api/v1/auth/login",
+            json={"email": "missing@example.com", "password": "wrong password"},
+        )
 
     assert response.status_code == 401
     assert response.json() == {"detail": "Invalid credentials"}
@@ -188,6 +199,7 @@ def test_login_failure_is_generic_and_sets_no_cookies(
     assert response.headers["cache-control"] == "no-store"
     assert "missing@example.com" not in response.text
     assert "wrong password" not in response.text
+    assert session.completed_transactions == 1
 
 
 def test_login_persistence_failure_is_generic_service_unavailable(
@@ -253,7 +265,11 @@ def test_login_commit_failure_sets_no_cookies(
     hidden_detail = f"commit failed {internal_id} {issued.session_token}"
     monkeypatch.setattr(
         "tivm_core.modules.iam.http_auth.authenticate_principal",
-        lambda *_args: AuthenticatedPrincipal(internal_id),
+        lambda *_args: AuthenticationResult(
+            True,
+            internal_id,
+            AuthenticationOutcome.SUCCESS,
+        ),
     )
     monkeypatch.setattr("tivm_core.modules.iam.http_auth.issue_session", lambda *_args: issued)
 
@@ -272,6 +288,38 @@ def test_login_commit_failure_sets_no_cookies(
     for sensitive in (str(internal_id), issued.session_token, issued.csrf_token, hidden_detail):
         assert sensitive not in response.text
         assert sensitive not in str(response.headers)
+
+
+def test_login_session_issue_failure_rolls_back_authentication_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = SessionStub()
+    principal_id = uuid4()
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.authenticate_principal",
+        lambda *_args: AuthenticationResult(
+            True,
+            principal_id,
+            AuthenticationOutcome.SUCCESS,
+        ),
+    )
+
+    def unavailable(*_args):
+        raise SessionPersistenceError("hidden session detail")
+
+    monkeypatch.setattr("tivm_core.modules.iam.http_auth.issue_session", unavailable)
+
+    with client_for_session(session) as test_client:
+        response = test_client.post(
+            "/api/v1/auth/login",
+            json={"email": "person@example.com", "password": "secret value"},
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Service unavailable"}
+    assert "set-cookie" not in response.headers
+    assert "hidden session detail" not in response.text
+    assert session.completed_transactions == 0
 
 
 def test_me_returns_only_safe_principal_fields(
