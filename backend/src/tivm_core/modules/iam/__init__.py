@@ -4,6 +4,13 @@ from tivm_core.modules.iam.authentication_models import (
     AuthenticationAttempt,
     AuthenticationOutcome,
 )
+from tivm_core.modules.iam.membership_models import (
+    AuthorizationEvent,
+    AuthorizationEventSource,
+    AuthorizationEventType,
+    Membership,
+    MembershipStatus,
+)
 from tivm_core.modules.iam.models import (
     PasswordCredential,
     Principal,
@@ -17,6 +24,11 @@ __all__ = [
     "AuthenticationAttempt",
     "AuthenticationOutcome",
     "AuthSession",
+    "AuthorizationEvent",
+    "AuthorizationEventSource",
+    "AuthorizationEventType",
+    "Membership",
+    "MembershipStatus",
     "PasswordCredential",
     "Principal",
     "PrincipalStatus",

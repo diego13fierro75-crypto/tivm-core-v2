@@ -105,11 +105,12 @@ Security para el rol de aplicación. El contexto tenant se establece de forma
 local a cada transacción mediante un UUID validado; sin contexto no se exponen
 filas.
 
-Todavía no existen usuarios, autenticación, principals, memberships, roles
-funcionales ni una API administrativa para aprovisionar tenants. Los
-privilegios predeterminados conceden `INSERT` a `tivm_core_app`, pero la ausencia
-deliberada de una política RLS de inserción impide crear tenants desde la
-aplicación. No se han migrado datos desde la implementación legacy.
+Actualmente existen principals, autenticación y memberships base. Todavía no
+existen roles funcionales, capabilities ni una API administrativa para
+aprovisionar tenants. Los privilegios predeterminados conceden `INSERT` a
+`tivm_core_app`, pero la ausencia deliberada de una política RLS de inserción
+impide crear tenants desde la aplicación. No se han migrado datos desde la
+implementación legacy.
 
 ## Estado de I1B.1
 
@@ -148,17 +149,30 @@ tokens, cookies e información HTTP.
 
 ## Estado de I1B.2C.2
 
-I1B.2C.2 está en desarrollo como una migración exclusivamente de privilegios.
-El rol de aplicación dejará de leer directamente `iam.password_credentials`:
+I1B.2C.2 está completado como una migración exclusivamente de privilegios.
+El rol de aplicación ya no lee directamente `iam.password_credentials`:
 login, bloqueo y rehash continuarán usando las funciones controladas
 `iam.begin_password_authentication` e `iam.finish_password_authentication`.
 Esto evita el `SELECT` masivo directo de credenciales, aunque `begin` todavía
 entrega el hash individual de una identidad concreta para verificar Argon2id en
-Python. La base online debe permanecer en la revisión `20260731_0006` hasta que
-la migración `20260731_0007` sea autorizada y aplicada.
+Python. La revisión `20260731_0007` está completada y precede a I1C.1 en la
+cadena Alembic.
+
+## Estado de I1C.1
+
+I1C.1 está completado. El code head y el database current son
+`20260801_0008`. Esta fase incorpora memberships durables y únicas por
+principal/tenant, junto con el ledger append-only
+`iam.authorization_events` para auditar atómicamente su lifecycle.
+
+Las mutaciones iniciales son primitivas internas exclusivas del migrator; el
+rol de aplicación no recibe acceso directo a las nuevas tablas ni ejecución de
+esas funciones. Las sesiones continúan siendo globales. Roles, capabilities y
+autorización HTTP pertenecen a fases posteriores; I1C.2 todavía no fue
+iniciado.
 
 Las sesiones todavía no están asociadas a un tenant. El rate limiting y el uso
 de `must_change_password` siguen pendientes. Los futuros flujos de cambio o
 reset de contraseña requerirán funciones controladas, sin restaurar lectura
-directa de credenciales. Las memberships tenant se implementarán en I1C y la
-migración de datos legacy todavía no se ha iniciado.
+directa de credenciales. Los roles, capabilities y endpoints tenant todavía no
+existen. La migración de datos legacy no se ha iniciado.
