@@ -136,18 +136,29 @@ la cabecera HTTP y validada server-side. No se utilizan JWT ni tokens bearer.
 
 ## Estado de I1B.2C.1
 
-I1B.2C.1 está en desarrollo como fase expand. La política prevista aplica cinco
-fallos consecutivos y un bloqueo temporal de quince minutos usando el reloj de
+I1B.2C.1 está completado como fase expand. La política aplica cinco fallos
+consecutivos y un bloqueo temporal de quince minutos usando el reloj de
 PostgreSQL. Los éxitos restablecen el contador, registran el último acceso y
 pueden actualizar técnicamente un hash Argon2id sin alterar la fecha de cambio
 de contraseña.
 
 El ledger `iam.authentication_attempts` conserva resultados exclusivamente para
 principals existentes y excluye correos introducidos, contraseñas, hashes,
-tokens, cookies e información HTTP. El `SELECT` actual de
-`iam.password_credentials` se mantiene temporalmente durante esta fase expand;
-I1B.2C.2 lo retirará mediante una revisión posterior.
+tokens, cookies e información HTTP.
+
+## Estado de I1B.2C.2
+
+I1B.2C.2 está en desarrollo como una migración exclusivamente de privilegios.
+El rol de aplicación dejará de leer directamente `iam.password_credentials`:
+login, bloqueo y rehash continuarán usando las funciones controladas
+`iam.begin_password_authentication` e `iam.finish_password_authentication`.
+Esto evita el `SELECT` masivo directo de credenciales, aunque `begin` todavía
+entrega el hash individual de una identidad concreta para verificar Argon2id en
+Python. La base online debe permanecer en la revisión `20260731_0006` hasta que
+la migración `20260731_0007` sea autorizada y aplicada.
 
 Las sesiones todavía no están asociadas a un tenant. El rate limiting y el uso
-de `must_change_password` siguen pendientes. Las memberships tenant se
-implementarán en I1C y la migración de datos legacy todavía no se ha iniciado.
+de `must_change_password` siguen pendientes. Los futuros flujos de cambio o
+reset de contraseña requerirán funciones controladas, sin restaurar lectura
+directa de credenciales. Las memberships tenant se implementarán en I1C y la
+migración de datos legacy todavía no se ha iniciado.
