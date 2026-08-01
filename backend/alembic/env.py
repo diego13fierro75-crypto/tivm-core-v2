@@ -6,13 +6,13 @@ from alembic import context
 from tivm_core.core.config import get_settings
 from tivm_core.db.base import Base
 from tivm_core.db.session import create_migration_engine
-from tivm_core.modules.iam.models import Tenant
+from tivm_core.modules.iam.models import PasswordCredential, Principal, Tenant
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-MODELS = (Tenant,)
+MODELS = (Tenant, Principal, PasswordCredential)
 target_metadata = Base.metadata
 
 
