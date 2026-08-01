@@ -17,10 +17,18 @@ class IssuedToken:
     digest: bytes = field(repr=False)
 
 
+def is_valid_token_value(token: object) -> bool:
+    """Valida límites estructurales sin exponer el valor recibido."""
+    return (
+        isinstance(token, str)
+        and bool(token)
+        and len(token) <= MAX_TOKEN_LENGTH
+        and "\x00" not in token
+    )
+
+
 def _validate_token(token: str) -> None:
-    if not isinstance(token, str):
-        raise ValueError("invalid opaque token")
-    if not token or len(token) > MAX_TOKEN_LENGTH:
+    if not is_valid_token_value(token):
         raise ValueError("invalid opaque token")
 
 

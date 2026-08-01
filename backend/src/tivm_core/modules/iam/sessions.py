@@ -226,3 +226,33 @@ def revoke_session(
     if persistence_failed:
         raise SessionPersistenceError("session persistence operation failed")
     return result
+
+
+def validate_session_csrf(
+    connection: Connection,
+    raw_session_token: str,
+    raw_csrf_token: str,
+) -> bool:
+    """Valida server-side el par de tokens exclusivamente mediante sus digests."""
+    session_token_digest = digest_token(raw_session_token)
+    csrf_token_digest = digest_token(raw_csrf_token)
+    persistence_failed = False
+    try:
+        result = bool(
+            connection.execute(
+                text(
+                    "SELECT iam.validate_auth_session_csrf("
+                    ":session_token_digest, :csrf_token_digest)"
+                ),
+                {
+                    "session_token_digest": session_token_digest,
+                    "csrf_token_digest": csrf_token_digest,
+                },
+            ).scalar_one()
+        )
+    except DBAPIError:
+        persistence_failed = True
+        result = False
+    if persistence_failed:
+        raise SessionPersistenceError("session persistence operation failed")
+    return result

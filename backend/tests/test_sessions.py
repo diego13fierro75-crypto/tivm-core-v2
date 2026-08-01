@@ -19,6 +19,7 @@ from tivm_core.modules.iam.sessions import (
     resolve_session,
     revoke_session,
     touch_session,
+    validate_session_csrf,
 )
 
 
@@ -213,6 +214,42 @@ def test_service_contains_no_direct_auth_sessions_dml_or_select() -> None:
     )
 
     assert all(statement not in source for statement in forbidden)
+
+
+def test_validate_csrf_calls_only_function_with_two_digests() -> None:
+    connection = ConnectionStub(ResultStub(True))
+
+    assert validate_session_csrf(connection, "session-token", "csrf-token") is True  # type: ignore[arg-type]
+
+    sql, parameters = connection.calls[0]
+    assert "iam.validate_auth_session_csrf" in sql
+    assert "FROM iam.auth_sessions" not in sql
+    assert parameters == {
+        "session_token_digest": digest_token("session-token"),
+        "csrf_token_digest": digest_token("csrf-token"),
+    }
+
+
+def test_validate_csrf_database_error_is_sanitized() -> None:
+    raw_session_token = "raw-session-token-secret"
+    raw_csrf_token = "raw-csrf-token-secret"
+    database_error = DBAPIError(
+        "sensitive statement",
+        {"digest": digest_token(raw_session_token)},
+        Exception("database failure"),
+        False,
+    )
+    connection = ConnectionStub(database_error=database_error)
+
+    with pytest.raises(SessionPersistenceError) as captured:
+        validate_session_csrf(connection, raw_session_token, raw_csrf_token)  # type: ignore[arg-type]
+
+    message = str(captured.value)
+    assert message == "session persistence operation failed"
+    assert raw_session_token not in message
+    assert raw_csrf_token not in message
+    assert captured.value.__cause__ is None
+    assert captured.value.__context__ is None
 
 
 @pytest.mark.parametrize("operation", ["issue", "resolve", "touch", "revoke"])

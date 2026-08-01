@@ -1,9 +1,13 @@
 """Punto de entrada ASGI de VulnPlatform — Core v2."""
 
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
 
 from tivm_core.db.health import database_is_ready
+from tivm_core.modules.iam.http_auth import NO_STORE_HEADERS
+from tivm_core.modules.iam.http_auth import router as iam_auth_router
 
 app = FastAPI(
     title="VulnPlatform",
@@ -13,6 +17,22 @@ app = FastAPI(
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
 )
+app.include_router(iam_auth_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error_handler(
+    request: Request,
+    error: RequestValidationError,
+) -> Response:
+    """Sanea entradas IAM sensibles y delega el resto al handler oficial."""
+    if request.url.path.startswith("/api/v1/auth/"):
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "Invalid request"},
+            headers=NO_STORE_HEADERS,
+        )
+    return await request_validation_exception_handler(request, error)
 
 
 @app.get("/health", tags=["system"])

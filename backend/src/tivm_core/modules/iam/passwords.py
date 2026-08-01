@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from argon2 import PasswordHasher
-from argon2.exceptions import InvalidHashError, VerificationError
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
 MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_LENGTH = 128
@@ -16,6 +16,7 @@ class PasswordVerification:
 
     valid: bool
     needs_rehash: bool
+    malformed_hash: bool = False
 
 
 def _validate_password_input(password: str) -> None:
@@ -37,9 +38,19 @@ def verify_password(password_hash: str, candidate_password: str) -> PasswordVeri
     """Verifica sin propagar detalles internos de hashes inválidos o no coincidentes."""
     try:
         _validate_password_input(candidate_password)
-        valid = PASSWORD_HASHER.verify(password_hash, candidate_password)
-    except (InvalidHashError, VerificationError, ValueError, TypeError):
+    except (ValueError, TypeError):
         return PasswordVerification(valid=False, needs_rehash=False)
+
+    try:
+        valid = PASSWORD_HASHER.verify(password_hash, candidate_password)
+    except VerifyMismatchError:
+        return PasswordVerification(valid=False, needs_rehash=False)
+    except (AttributeError, InvalidHashError, VerificationError, TypeError):
+        return PasswordVerification(
+            valid=False,
+            needs_rehash=False,
+            malformed_hash=True,
+        )
 
     return PasswordVerification(
         valid=valid,

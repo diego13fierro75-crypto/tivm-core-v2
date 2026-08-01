@@ -120,15 +120,21 @@ RLS.
 
 ## Estado de I1B.2A
 
-I1B.2A está en desarrollo e incorpora sesiones opacas persistidas server-side.
+I1B.2A está completado e incorpora sesiones opacas persistidas server-side.
 Los tokens originales de sesión y CSRF se entregan una sola vez y nunca se
 almacenan: PostgreSQL conserva exclusivamente sus digests SHA-256.
 El rol de aplicación no accede directamente a la tabla: emisión, resolución,
 touch y revocación pasan por funciones PostgreSQL endurecidas que usan el reloj
 del servidor y limitan la vigencia idle a 30 minutos y la absoluta a 12 horas.
 
-Las sesiones todavía no están asociadas a un tenant. Las cookies y la
-protección CSRF HTTP permanecen pendientes para I1B.2B; el bloqueo de
-credenciales y el rehash permanecen pendientes para I1B.2C. Las memberships
-tenant se implementarán en I1C y la migración de datos legacy todavía no se ha
-iniciado.
+## Estado de I1B.2B
+
+I1B.2B está en desarrollo y prepara `POST /api/v1/auth/login`,
+`POST /api/v1/auth/logout` y `GET /api/v1/auth/me`. La autenticación usa
+sesiones opacas en cookies `Secure` y una cookie CSRF separada, sincronizada con
+la cabecera HTTP y validada server-side. No se utilizan JWT ni tokens bearer.
+
+Las sesiones todavía no están asociadas a un tenant. El bloqueo de credenciales,
+los contadores, el último acceso y el rehash permanecen pendientes para I1B.2C.
+Las memberships tenant se implementarán en I1C y la migración de datos legacy
+todavía no se ha iniciado.

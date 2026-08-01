@@ -6,9 +6,11 @@ import re
 import pytest
 
 from tivm_core.modules.iam.session_tokens import (
+    MAX_TOKEN_LENGTH,
     digest_token,
     generate_csrf_token,
     generate_session_token,
+    is_valid_token_value,
     verify_token_digest,
 )
 
@@ -33,13 +35,27 @@ def test_verify_token_digest_uses_valid_and_invalid_results() -> None:
     assert verify_token_digest(generate_session_token().value, issued.digest) is False
 
 
-@pytest.mark.parametrize("token", ["", 123, "x" * 1025])
+@pytest.mark.parametrize("token", ["", 123, "x" * (MAX_TOKEN_LENGTH + 1), "valid\x00token"])
 def test_invalid_token_input_is_rejected_without_echo(token: object) -> None:
     with pytest.raises(ValueError, match="invalid opaque token") as error:
         digest_token(token)  # type: ignore[arg-type]
 
     if token:
         assert str(token) not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ("valid-token", True),
+        ("", False),
+        (None, False),
+        ("x" * (MAX_TOKEN_LENGTH + 1), False),
+        ("valid\x00token", False),
+    ],
+)
+def test_token_value_validation_is_centralized(token: object, expected: bool) -> None:
+    assert is_valid_token_value(token) is expected
 
 
 @pytest.mark.parametrize("digest", [b"", b"x" * 31, b"x" * 33, "x" * 32])
