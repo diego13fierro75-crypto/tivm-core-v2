@@ -14,7 +14,6 @@ from sqlalchemy.orm import Session
 from tivm_core.db.session import get_db_session
 from tivm_core.modules.iam.authentication import (
     AuthenticationPersistenceError,
-    InvalidCredentials,
     authenticate_principal,
 )
 from tivm_core.modules.iam.http_models import LoginRequest, PrincipalResponse
@@ -172,22 +171,32 @@ def _error_response(status_code: int, detail: str) -> JSONResponse:
 @router.post("/login", status_code=status.HTTP_204_NO_CONTENT)
 def login(payload: LoginRequest, db: Annotated[Session, Depends(get_db_session)]) -> Response:
     """Autentica un principal y emite cookies opacas sin tokens en el cuerpo."""
+    issued = None
+    authentication = None
     try:
         with db.begin():
             connection = db.connection()
-            principal = authenticate_principal(
+            authentication = authenticate_principal(
                 connection,
                 payload.email,
                 payload.password.get_secret_value(),
             )
-            issued = issue_session(connection, principal.principal_id, SessionPolicy())
-    except InvalidCredentials:
-        return _error_response(status.HTTP_401_UNAUTHORIZED, "Invalid credentials")
+            if authentication.authenticated:
+                assert authentication.principal_id is not None
+                issued = issue_session(
+                    connection,
+                    authentication.principal_id,
+                    SessionPolicy(),
+                )
     except (AuthenticationPersistenceError, SessionPersistenceError):
         return _error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Service unavailable")
     except SQLAlchemyError:
         return _error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Service unavailable")
 
+    assert authentication is not None
+    if not authentication.authenticated:
+        return _error_response(status.HTTP_401_UNAUTHORIZED, "Invalid credentials")
+    assert issued is not None
     response = Response(status_code=status.HTTP_204_NO_CONTENT, headers=NO_STORE_HEADERS)
     set_auth_cookies(response, issued.session_token, issued.csrf_token)
     return response

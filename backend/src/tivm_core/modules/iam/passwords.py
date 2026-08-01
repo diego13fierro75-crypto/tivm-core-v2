@@ -4,10 +4,23 @@ from dataclasses import dataclass
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from argon2.low_level import Type
 
 MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_LENGTH = 128
-PASSWORD_HASHER = PasswordHasher()
+ARGON2_TIME_COST = 3
+ARGON2_MEMORY_COST_KIB = 65_536
+ARGON2_PARALLELISM = 4
+ARGON2_HASH_LENGTH = 32
+ARGON2_SALT_LENGTH = 16
+PASSWORD_HASHER = PasswordHasher(
+    time_cost=ARGON2_TIME_COST,
+    memory_cost=ARGON2_MEMORY_COST_KIB,
+    parallelism=ARGON2_PARALLELISM,
+    hash_len=ARGON2_HASH_LENGTH,
+    salt_len=ARGON2_SALT_LENGTH,
+    type=Type.ID,
+)
 
 
 @dataclass(frozen=True, slots=True)

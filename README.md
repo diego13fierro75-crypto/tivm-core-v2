@@ -129,12 +129,25 @@ del servidor y limitan la vigencia idle a 30 minutos y la absoluta a 12 horas.
 
 ## Estado de I1B.2B
 
-I1B.2B está en desarrollo y prepara `POST /api/v1/auth/login`,
+I1B.2B está completado e incorpora `POST /api/v1/auth/login`,
 `POST /api/v1/auth/logout` y `GET /api/v1/auth/me`. La autenticación usa
 sesiones opacas en cookies `Secure` y una cookie CSRF separada, sincronizada con
 la cabecera HTTP y validada server-side. No se utilizan JWT ni tokens bearer.
 
-Las sesiones todavía no están asociadas a un tenant. El bloqueo de credenciales,
-los contadores, el último acceso y el rehash permanecen pendientes para I1B.2C.
-Las memberships tenant se implementarán en I1C y la migración de datos legacy
-todavía no se ha iniciado.
+## Estado de I1B.2C.1
+
+I1B.2C.1 está en desarrollo como fase expand. La política prevista aplica cinco
+fallos consecutivos y un bloqueo temporal de quince minutos usando el reloj de
+PostgreSQL. Los éxitos restablecen el contador, registran el último acceso y
+pueden actualizar técnicamente un hash Argon2id sin alterar la fecha de cambio
+de contraseña.
+
+El ledger `iam.authentication_attempts` conserva resultados exclusivamente para
+principals existentes y excluye correos introducidos, contraseñas, hashes,
+tokens, cookies e información HTTP. El `SELECT` actual de
+`iam.password_credentials` se mantiene temporalmente durante esta fase expand;
+I1B.2C.2 lo retirará mediante una revisión posterior.
+
+Las sesiones todavía no están asociadas a un tenant. El rate limiting y el uso
+de `must_change_password` siguen pendientes. Las memberships tenant se
+implementarán en I1C y la migración de datos legacy todavía no se ha iniciado.
