@@ -28,6 +28,7 @@ def test_correct_and_incorrect_password_verification() -> None:
     assert isinstance(valid_result.needs_rehash, bool)
     assert invalid_result.valid is False
     assert invalid_result.needs_rehash is False
+    assert invalid_result.malformed_hash is False
 
 
 def test_malformed_hash_does_not_escape_argon2_exceptions() -> None:
@@ -35,6 +36,15 @@ def test_malformed_hash_does_not_escape_argon2_exceptions() -> None:
 
     assert result.valid is False
     assert result.needs_rehash is False
+    assert result.malformed_hash is True
+
+
+def test_non_string_hash_is_classified_as_malformed() -> None:
+    result = verify_password(123, PASSWORD)  # type: ignore[arg-type]
+
+    assert result.valid is False
+    assert result.needs_rehash is False
+    assert result.malformed_hash is True
 
 
 @pytest.mark.parametrize("password", ["short", "x" * 129, "valid length\x00but nul"])

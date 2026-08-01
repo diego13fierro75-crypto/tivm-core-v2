@@ -11,7 +11,8 @@ def test_alembic_has_expected_single_head() -> None:
     config = Config(backend_root / "alembic.ini")
     scripts = ScriptDirectory.from_config(config)
 
-    assert scripts.get_heads() == ["20260731_0004"]
+    assert scripts.get_heads() == ["20260731_0005"]
+    assert scripts.get_revision("20260731_0005").down_revision == "20260731_0004"
     assert scripts.get_revision("20260731_0004").down_revision == "20260731_0003"
     assert scripts.get_revision("20260731_0003").down_revision == "20260731_0002"
     assert scripts.get_revision("20260731_0002").down_revision == "20260731_0001"
