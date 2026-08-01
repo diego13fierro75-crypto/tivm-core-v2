@@ -137,6 +137,56 @@ def test_tenant_a_cannot_update_or_delete_tenant_b(
     assert display_name == "I1A Tenant B"
 
 
+def test_tenant_cannot_change_own_id(
+    database_engines: tuple[Engine, Engine],
+    temporary_tenants: TemporaryTenants,
+) -> None:
+    app_engine, migration_engine = database_engines
+    replacement_id = uuid4()
+
+    with migration_engine.connect() as connection:
+        original_row = connection.execute(
+            text(
+                "SELECT id, slug, display_name, legal_name, status, "
+                "created_at, updated_at, version_no "
+                "FROM iam.tenants WHERE id = :tenant_a"
+            ),
+            {"tenant_a": temporary_tenants.tenant_a},
+        ).one()
+
+    with app_engine.connect() as connection:
+        transaction = connection.begin()
+        try:
+            set_tenant_context(connection, temporary_tenants.tenant_a)
+            with pytest.raises(DBAPIError):
+                connection.execute(
+                    text("UPDATE iam.tenants SET id = :replacement_id WHERE id = :tenant_a"),
+                    {
+                        "replacement_id": replacement_id,
+                        "tenant_a": temporary_tenants.tenant_a,
+                    },
+                )
+        finally:
+            transaction.rollback()
+
+    with migration_engine.connect() as connection:
+        persisted_row = connection.execute(
+            text(
+                "SELECT id, slug, display_name, legal_name, status, "
+                "created_at, updated_at, version_no "
+                "FROM iam.tenants WHERE id = :tenant_a"
+            ),
+            {"tenant_a": temporary_tenants.tenant_a},
+        ).one()
+        replacement_exists = connection.scalar(
+            text("SELECT EXISTS (SELECT 1 FROM iam.tenants WHERE id = :replacement_id)"),
+            {"replacement_id": replacement_id},
+        )
+
+    assert persisted_row == original_row
+    assert replacement_exists is False
+
+
 def test_application_cannot_insert_tenant(
     database_engines: tuple[Engine, Engine],
 ) -> None:
@@ -209,12 +259,15 @@ def test_tenant_security_catalog_state(
     _, migration_engine = database_engines
 
     with migration_engine.connect() as connection:
-        owner, rls_enabled = connection.execute(
+        owner, rls_enabled, force_rls_enabled = connection.execute(
             text(
-                "SELECT pg_get_userbyid(relowner), relrowsecurity "
+                "SELECT pg_get_userbyid(relowner), relrowsecurity, relforcerowsecurity "
                 "FROM pg_class "
                 "WHERE oid = 'iam.tenants'::regclass"
             )
+        ).one()
+        app_role_state = connection.execute(
+            text("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'tivm_core_app'")
         ).one()
         schema_usage, schema_create = connection.execute(
             text(
@@ -237,7 +290,7 @@ def test_tenant_security_catalog_state(
         ).all()
         function_state = connection.execute(
             text(
-                "SELECT p.prosecdef, p.provolatile, "
+                "SELECT p.prosecdef, p.provolatile, p.proconfig, "
                 "has_function_privilege('tivm_core_app', p.oid, 'EXECUTE'), "
                 "EXISTS ("
                 "SELECT 1 FROM aclexplode("
@@ -251,12 +304,21 @@ def test_tenant_security_catalog_state(
 
     assert owner == "tivm_core_migrator"
     assert rls_enabled is True
+    assert force_rls_enabled is False
+    assert app_role_state == (False, False)
+    assert owner != "tivm_core_app"
     assert schema_usage is True and schema_create is False
     assert set(table_privileges) == {"SELECT", "INSERT", "UPDATE", "DELETE"}
+    assert len(policies) == 3
     assert {(row.policyname, row.cmd) for row in policies} == {
         ("pol_tenants_select_tenant", "SELECT"),
         ("pol_tenants_update_tenant", "UPDATE"),
         ("pol_tenants_delete_tenant", "DELETE"),
     }
-    assert all(row.roles == ["tivm_core_app"] for row in policies)
-    assert function_state == (False, "s", True, False)
+    assert all(set(row.roles) == {"tivm_core_app"} for row in policies)
+    security_definer, volatility, function_config, app_execute, public_execute = function_state
+    assert security_definer is False
+    assert volatility == "s"
+    assert "search_path=pg_catalog" in set(function_config or [])
+    assert app_execute is True
+    assert public_execute is False
