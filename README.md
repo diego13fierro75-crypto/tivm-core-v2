@@ -113,11 +113,22 @@ aplicación. No se han migrado datos desde la implementación legacy.
 
 ## Estado de I1B.1
 
-I1B.1 está en desarrollo e incorpora el directorio global `iam.principals`,
+I1B.1 está completado e incorpora el directorio global `iam.principals`,
 credenciales separadas en `iam.password_credentials` y hashing de contraseñas
 mediante Argon2id. Estas tablas de autenticación no son tenant-scoped y no usan
 RLS.
 
-Las membresías tenant se implementarán en I1C. Las sesiones y los endpoints de
-autenticación permanecen pendientes para I1B.2. La migración de datos legacy
-todavía no se ha iniciado.
+## Estado de I1B.2A
+
+I1B.2A está en desarrollo e incorpora sesiones opacas persistidas server-side.
+Los tokens originales de sesión y CSRF se entregan una sola vez y nunca se
+almacenan: PostgreSQL conserva exclusivamente sus digests SHA-256.
+El rol de aplicación no accede directamente a la tabla: emisión, resolución,
+touch y revocación pasan por funciones PostgreSQL endurecidas que usan el reloj
+del servidor y limitan la vigencia idle a 30 minutos y la absoluta a 12 horas.
+
+Las sesiones todavía no están asociadas a un tenant. Las cookies y la
+protección CSRF HTTP permanecen pendientes para I1B.2B; el bloqueo de
+credenciales y el rehash permanecen pendientes para I1B.2C. Las memberships
+tenant se implementarán en I1C y la migración de datos legacy todavía no se ha
+iniciado.

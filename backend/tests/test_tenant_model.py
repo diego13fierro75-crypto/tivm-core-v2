@@ -11,6 +11,7 @@ from tivm_core.modules.iam.models import Tenant, TenantStatus
 
 def test_metadata_contains_tenant_and_authorized_authentication_models() -> None:
     assert set(Base.metadata.tables) == {
+        "iam.auth_sessions",
         "iam.password_credentials",
         "iam.principals",
         "iam.tenants",
