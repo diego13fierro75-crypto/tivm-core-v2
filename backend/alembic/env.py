@@ -9,6 +9,13 @@ from tivm_core.db.session import create_migration_engine
 from tivm_core.modules.iam.authentication_models import AuthenticationAttempt
 from tivm_core.modules.iam.membership_models import AuthorizationEvent, Membership
 from tivm_core.modules.iam.models import PasswordCredential, Principal, Tenant
+from tivm_core.modules.iam.role_models import (
+    AuthorizationRoleEvent,
+    Capability,
+    MembershipRole,
+    TenantRole,
+    TenantRoleCapability,
+)
 from tivm_core.modules.iam.session_models import AuthSession
 
 config = context.config
@@ -23,6 +30,11 @@ MODELS = (
     AuthenticationAttempt,
     Membership,
     AuthorizationEvent,
+    Capability,
+    TenantRole,
+    TenantRoleCapability,
+    MembershipRole,
+    AuthorizationRoleEvent,
 )
 target_metadata = Base.metadata
 

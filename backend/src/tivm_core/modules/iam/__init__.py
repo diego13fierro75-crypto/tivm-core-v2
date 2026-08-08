@@ -18,6 +18,19 @@ from tivm_core.modules.iam.models import (
     Tenant,
     TenantStatus,
 )
+from tivm_core.modules.iam.role_models import (
+    AuthorizationRoleEvent,
+    AuthorizationRoleEventType,
+    Capability,
+    CapabilityScope,
+    CapabilityStatus,
+    MembershipRole,
+    MembershipRoleStatus,
+    TenantRole,
+    TenantRoleCapability,
+    TenantRoleCode,
+    TenantRoleStatus,
+)
 from tivm_core.modules.iam.session_models import AuthSession, SessionRevokeReason
 
 __all__ = [
@@ -27,12 +40,23 @@ __all__ = [
     "AuthorizationEvent",
     "AuthorizationEventSource",
     "AuthorizationEventType",
+    "AuthorizationRoleEvent",
+    "AuthorizationRoleEventType",
+    "Capability",
+    "CapabilityScope",
+    "CapabilityStatus",
     "Membership",
     "MembershipStatus",
+    "MembershipRole",
+    "MembershipRoleStatus",
     "PasswordCredential",
     "Principal",
     "PrincipalStatus",
     "SessionRevokeReason",
     "Tenant",
+    "TenantRole",
+    "TenantRoleCapability",
+    "TenantRoleCode",
+    "TenantRoleStatus",
     "TenantStatus",
 ]

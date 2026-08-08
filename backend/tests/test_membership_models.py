@@ -16,12 +16,17 @@ from tivm_core.modules.iam.membership_models import (
 )
 
 EXPECTED_TABLES = {
+    "iam.authorization_role_events",
     "iam.authentication_attempts",
     "iam.auth_sessions",
     "iam.authorization_events",
+    "iam.capabilities",
     "iam.memberships",
+    "iam.membership_roles",
     "iam.password_credentials",
     "iam.principals",
+    "iam.tenant_role_capabilities",
+    "iam.tenant_roles",
     "iam.tenants",
 }
 
