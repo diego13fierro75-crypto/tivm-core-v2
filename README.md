@@ -105,9 +105,10 @@ Security para el rol de aplicación. El contexto tenant se establece de forma
 local a cada transacción mediante un UUID validado; sin contexto no se exponen
 filas.
 
-Actualmente existen principals, autenticación y memberships base. Todavía no
-existen roles funcionales, capabilities ni una API administrativa para
-aprovisionar tenants. Los privilegios predeterminados conceden `INSERT` a
+Actualmente existen principals, autenticación y memberships base. I1C.2 prepara
+roles tenant y capabilities internos, pero todavía no existe autorización HTTP
+ni una API administrativa expuesta a la aplicación. Los privilegios
+predeterminados conceden `INSERT` a
 `tivm_core_app`, pero la ausencia deliberada de una política RLS de inserción
 impide crear tenants desde la aplicación. No se han migrado datos desde la
 implementación legacy.
@@ -168,11 +169,24 @@ principal/tenant, junto con el ledger append-only
 Las mutaciones iniciales son primitivas internas exclusivas del migrator; el
 rol de aplicación no recibe acceso directo a las nuevas tablas ni ejecución de
 esas funciones. Las sesiones continúan siendo globales. Roles, capabilities y
-autorización HTTP pertenecen a fases posteriores; I1C.2 todavía no fue
-iniciado.
+autorización HTTP pertenecen a fases posteriores.
+
+## Estado de I1C.2
+
+I1C.2 está en desarrollo. El code head es `20260801_0009`, mientras el database
+current permanece en `20260801_0008` hasta aplicar y validar la nueva revisión.
+La revisión prepara el catálogo global de capabilities, roles de sistema por
+tenant, mappings inmutables, asignaciones durables y un ledger separado de
+eventos de roles. También prepara primitivas internas exclusivas del migrator y
+un comando administrativo offline para el bootstrap transaccional del primer
+OWNER.
+
+Las sesiones continúan siendo globales. La selección tenant por petición y la
+autorización HTTP siguen pendientes para I1C.3; el rol de aplicación no recibe
+acceso a las cinco tablas ni ejecución de sus funciones internas.
 
 Las sesiones todavía no están asociadas a un tenant. El rate limiting y el uso
 de `must_change_password` siguen pendientes. Los futuros flujos de cambio o
 reset de contraseña requerirán funciones controladas, sin restaurar lectura
-directa de credenciales. Los roles, capabilities y endpoints tenant todavía no
-existen. La migración de datos legacy no se ha iniciado.
+directa de credenciales. Los endpoints tenant todavía no existen y la migración
+de datos legacy no se ha iniciado.
