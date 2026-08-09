@@ -60,24 +60,20 @@ def temporary_tenants(
                 )
 
 
-def visible_tenant_ids(connection: object) -> set[UUID]:
-    rows = connection.execute(text("SELECT id FROM iam.tenants"))  # type: ignore[attr-defined]
-    return set(rows.scalars())
-
-
-def test_no_context_returns_no_rows(
+def test_no_context_has_no_effective_tenant_and_direct_table_access_is_denied(
     database_engines: tuple[Engine, Engine],
     temporary_tenants: TemporaryTenants,
 ) -> None:
     app_engine, _ = database_engines
 
-    with app_engine.begin() as connection:
+    with app_engine.connect() as connection:
         assert get_tenant_context(connection) is None
-        assert visible_tenant_ids(connection) == set()
+        with pytest.raises(DBAPIError):
+            connection.execute(text("SELECT id FROM iam.tenants"))
 
 
 @pytest.mark.parametrize("tenant_attribute", ["tenant_a", "tenant_b"])
-def test_each_context_sees_only_its_tenant(
+def test_low_level_context_alone_does_not_authorize_direct_table_access(
     database_engines: tuple[Engine, Engine],
     temporary_tenants: TemporaryTenants,
     tenant_attribute: str,
@@ -85,50 +81,66 @@ def test_each_context_sees_only_its_tenant(
     app_engine, _ = database_engines
     expected_id = getattr(temporary_tenants, tenant_attribute)
 
-    with app_engine.begin() as connection:
-        set_tenant_context(connection, expected_id)
-        assert visible_tenant_ids(connection) == {expected_id}
+    with app_engine.connect() as connection:
+        transaction = connection.begin()
+        try:
+            set_tenant_context(connection, expected_id)
+            assert get_tenant_context(connection) == expected_id
+            with pytest.raises(DBAPIError):
+                connection.execute(text("SELECT id FROM iam.tenants"))
+        finally:
+            transaction.rollback()
 
 
-def test_malformed_context_is_safe_and_returns_no_rows(
+def test_malformed_context_is_safe_and_direct_access_remains_denied(
     database_engines: tuple[Engine, Engine],
     temporary_tenants: TemporaryTenants,
 ) -> None:
     app_engine, _ = database_engines
 
-    with app_engine.begin() as connection:
-        connection.execute(
-            text("SELECT set_config('app.tenant_id', :tenant_id, true)"),
-            {"tenant_id": "malformed-tenant-id"},
-        )
-        assert get_tenant_context(connection) is None
-        assert visible_tenant_ids(connection) == set()
+    with app_engine.connect() as connection:
+        transaction = connection.begin()
+        try:
+            connection.execute(
+                text("SELECT set_config('app.tenant_id', :tenant_id, true)"),
+                {"tenant_id": "malformed-tenant-id"},
+            )
+            assert get_tenant_context(connection) is None
+            with pytest.raises(DBAPIError):
+                connection.execute(text("SELECT id FROM iam.tenants"))
+        finally:
+            transaction.rollback()
 
 
-def test_tenant_a_cannot_update_or_delete_tenant_b(
+def test_low_level_tenant_context_cannot_bypass_direct_dml_acl(
     database_engines: tuple[Engine, Engine],
     temporary_tenants: TemporaryTenants,
 ) -> None:
     app_engine, migration_engine = database_engines
 
-    with app_engine.begin() as connection:
-        set_tenant_context(connection, temporary_tenants.tenant_a)
-        update_result = connection.execute(
-            text("UPDATE iam.tenants SET display_name = 'Blocked' WHERE id = :tenant_b"),
+    operations = (
+        (
+            "UPDATE iam.tenants SET display_name = 'Blocked' WHERE id = :tenant_b",
             {"tenant_b": temporary_tenants.tenant_b},
-        )
-        id_update_result = connection.execute(
-            text("UPDATE iam.tenants SET id = :replacement_id WHERE id = :tenant_b"),
+        ),
+        (
+            "UPDATE iam.tenants SET id = :replacement_id WHERE id = :tenant_b",
             {"replacement_id": uuid4(), "tenant_b": temporary_tenants.tenant_b},
-        )
-        delete_result = connection.execute(
-            text("DELETE FROM iam.tenants WHERE id = :tenant_b"),
+        ),
+        (
+            "DELETE FROM iam.tenants WHERE id = :tenant_b",
             {"tenant_b": temporary_tenants.tenant_b},
-        )
-
-    assert update_result.rowcount == 0
-    assert id_update_result.rowcount == 0
-    assert delete_result.rowcount == 0
+        ),
+    )
+    for statement, parameters in operations:
+        with app_engine.connect() as connection:
+            transaction = connection.begin()
+            try:
+                set_tenant_context(connection, temporary_tenants.tenant_a)
+                with pytest.raises(DBAPIError):
+                    connection.execute(text(statement), parameters)
+            finally:
+                transaction.rollback()
     with migration_engine.connect() as connection:
         display_name = connection.scalar(
             text("SELECT display_name FROM iam.tenants WHERE id = :tenant_b"),
@@ -245,7 +257,6 @@ def test_transaction_local_context_does_not_leak_through_pool(
 
     with app_engine.begin() as connection:
         assert get_tenant_context(connection) is None
-        assert visible_tenant_ids(connection) == set()
 
 
 def test_generated_tenant_ids_are_uuidv7(temporary_tenants: TemporaryTenants) -> None:
@@ -308,7 +319,7 @@ def test_tenant_security_catalog_state(
     assert app_role_state == (False, False)
     assert owner != "tivm_core_app"
     assert schema_usage is True and schema_create is False
-    assert set(table_privileges) == {"SELECT", "INSERT", "UPDATE", "DELETE"}
+    assert set(table_privileges) == set()
     assert len(policies) == 3
     assert {(row.policyname, row.cmd) for row in policies} == {
         ("pol_tenants_select_tenant", "SELECT"),

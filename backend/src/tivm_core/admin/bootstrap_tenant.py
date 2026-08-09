@@ -111,7 +111,7 @@ def _require_database_contract(connection: Connection) -> None:
     revision, user = connection.execute(
         sa.text("SELECT (SELECT version_num FROM alembic_version), current_user")
     ).one()
-    if revision != "20260801_0009" or user != "tivm_core_migrator":
+    if revision != "20260801_0010" or user != "tivm_core_migrator":
         raise BootstrapConflict("database contract mismatch")
 
 

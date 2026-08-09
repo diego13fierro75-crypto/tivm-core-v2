@@ -161,9 +161,8 @@ cadena Alembic.
 
 ## Estado de I1C.1
 
-I1C.1 está completado. El code head y el database current son
-`20260801_0008`. Esta fase incorpora memberships durables y únicas por
-principal/tenant, junto con el ledger append-only
+I1C.1 se cerró con la revisión `20260801_0008`. Esta fase incorpora memberships
+durables y únicas por principal/tenant, junto con el ledger append-only
 `iam.authorization_events` para auditar atómicamente su lifecycle.
 
 Las mutaciones iniciales son primitivas internas exclusivas del migrator; el
@@ -173,20 +172,29 @@ autorización HTTP pertenecen a fases posteriores.
 
 ## Estado de I1C.2
 
-I1C.2 está en desarrollo. El code head es `20260801_0009`, mientras el database
-current permanece en `20260801_0008` hasta aplicar y validar la nueva revisión.
-La revisión prepara el catálogo global de capabilities, roles de sistema por
-tenant, mappings inmutables, asignaciones durables y un ledger separado de
-eventos de roles. También prepara primitivas internas exclusivas del migrator y
-un comando administrativo offline para el bootstrap transaccional del primer
-OWNER.
+I1C.2 está cerrado e integrado. La revisión `20260801_0009` incorpora el
+catálogo global de capabilities, roles de sistema por tenant, mappings
+inmutables, asignaciones durables y un ledger separado de eventos de roles.
+También conserva las primitivas de mutación como funciones internas exclusivas
+del migrator y proporciona un comando administrativo offline para el bootstrap
+transaccional del primer OWNER.
 
-Las sesiones continúan siendo globales. La selección tenant por petición y la
-autorización HTTP siguen pendientes para I1C.3; el rol de aplicación no recibe
-acceso a las cinco tablas ni ejecución de sus funciones internas.
+## Estado de I1C.3
 
-Las sesiones todavía no están asociadas a un tenant. El rate limiting y el uso
+I1C.3 tiene completa su implementación técnica y la promoción de la base
+original. El code head y la base original están en `20260801_0010`; su cierre Git
+está asociado al PR #10. La revisión introduce funciones mínimas para listar
+tenants accesibles y comenzar acceso tenant derivando principal y membership
+desde una sesión válida. La aplicación no obtiene lectura directa de
+memberships, roles o capabilities, y el contexto RLS continúa siendo local a
+cada transacción.
+
+La API incorpora listado explícito de tenants y consulta del acceso efectivo
+propio. La selección tenant no se persiste en la sesión ni se considera prueba
+de autorización; cada request vuelve a resolver sesión, principal, membership y
+capabilities antes de establecer el contexto tenant.
+
+Las sesiones no están asociadas a un tenant. El rate limiting y el uso
 de `must_change_password` siguen pendientes. Los futuros flujos de cambio o
 reset de contraseña requerirán funciones controladas, sin restaurar lectura
-directa de credenciales. Los endpoints tenant todavía no existen y la migración
-de datos legacy no se ha iniciado.
+directa de credenciales. La migración de datos legacy no se ha iniciado.

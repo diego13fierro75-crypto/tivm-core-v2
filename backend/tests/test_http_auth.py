@@ -1,5 +1,8 @@
 """Pruebas HTTP unitarias de rutas, cookies y protección CSRF."""
 
+import ast
+import inspect
+import textwrap
 from collections.abc import Iterator
 from contextlib import contextmanager
 from uuid import uuid4
@@ -18,10 +21,13 @@ from tivm_core.modules.iam.authentication_models import AuthenticationOutcome
 from tivm_core.modules.iam.http_auth import (
     COOKIE_MAX_AGE_SECONDS,
     CSRF_COOKIE_NAME,
+    CSRF_PROTECTED_METHODS,
     SESSION_COOKIE_NAME,
     AuthenticatedContext,
     csrf_tokens_match,
     delete_auth_cookies,
+    logout,
+    require_session_csrf,
     set_auth_cookies,
 )
 from tivm_core.modules.iam.models import PrincipalStatus
@@ -143,6 +149,38 @@ def test_csrf_comparison_is_constant_and_rejects_invalid_values(
     assert csrf_tokens_match("left", "x" * 1025) is False
     assert csrf_tokens_match("contains\x00nul", "contains\x00nul") is False
     assert calls == [("same", "same"), ("left", "right")]
+
+
+def test_csrf_reusable_contract_covers_all_authenticated_mutation_methods(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert {"POST", "PUT", "PATCH", "DELETE"} == CSRF_PROTECTED_METHODS
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.resolve_logout_session",
+        lambda *args: calls.append(("session", *args)),
+    )
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.validate_session_csrf",
+        lambda *args: calls.append(("server", *args)) or True,
+    )
+
+    require_session_csrf(object(), "session-token", "csrf-token", "csrf-token")  # type: ignore[arg-type]
+
+    assert [call[0] for call in calls] == ["session", "server"]
+
+
+def test_logout_delegates_csrf_to_the_reusable_same_transaction_guard() -> None:
+    tree = ast.parse(textwrap.dedent(inspect.getsource(logout)))
+    calls = [
+        node.func.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    ]
+
+    assert calls.count("require_session_csrf") == 1
+    assert "validate_session_csrf" not in calls
+    assert "csrf_tokens_match" not in calls
 
 
 def test_login_success_sets_secure_cookies_without_body(

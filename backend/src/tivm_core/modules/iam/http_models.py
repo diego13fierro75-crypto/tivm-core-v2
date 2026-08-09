@@ -40,3 +40,30 @@ class PrincipalResponse(BaseModel):
     email: str
     display_name: str
     status: PrincipalStatus
+
+
+class TenantSummaryResponse(BaseModel):
+    """Vista pública mínima de un tenant accesible."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    slug: str
+    display_name: str
+
+
+class TenantListResponse(BaseModel):
+    """Colección ordenada de tenants accesibles para la sesión."""
+
+    model_config = ConfigDict(frozen=True)
+
+    items: tuple[TenantSummaryResponse, ...]
+
+
+class TenantAccessResponse(BaseModel):
+    """Tenant autorizado y capabilities efectivas sin metadatos internos."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tenant: TenantSummaryResponse
+    capabilities: tuple[str, ...]

@@ -1,0 +1,150 @@
+"""Rutas y dependencies de autorización tenant por petición."""
+
+from collections.abc import Callable, Generator
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from tivm_core.db.session import get_db_session
+from tivm_core.modules.iam.authentication import AuthenticationPersistenceError
+from tivm_core.modules.iam.http_auth import (
+    NO_STORE_HEADERS,
+    SESSION_COOKIE_NAME,
+    InvalidSession,
+    resolve_authenticated_context,
+)
+from tivm_core.modules.iam.http_models import (
+    TenantAccessResponse,
+    TenantListResponse,
+    TenantSummaryResponse,
+)
+from tivm_core.modules.iam.role_models import CAPABILITY_CODES
+from tivm_core.modules.iam.sessions import SessionPersistenceError
+from tivm_core.modules.iam.tenant_access import (
+    TenantAccessContext,
+    TenantAccessPersistenceError,
+    begin_tenant_access,
+    list_accessible_tenants,
+)
+
+router = APIRouter(prefix="/api/v1/tenants", tags=["tenants"])
+
+DatabaseSession = Annotated[Session, Depends(get_db_session, scope="function")]
+SessionCookie = Annotated[str | None, Cookie(alias=SESSION_COOKIE_NAME)]
+
+
+def _request_error(status_code: int, detail: str) -> HTTPException:
+    return HTTPException(status_code=status_code, detail=detail, headers=NO_STORE_HEADERS)
+
+
+def get_tenant_access_context(
+    tenant_id: UUID,
+    db: DatabaseSession,
+    session_token: SessionCookie = None,
+) -> Generator[TenantAccessContext]:
+    """Mantiene auth, tenant context y operación dentro de una transacción."""
+    try:
+        with db.begin():
+            connection = db.connection()
+            authenticated = resolve_authenticated_context(connection, session_token)
+            if session_token is None:
+                raise TenantAccessPersistenceError("tenant access persistence unavailable")
+            access = begin_tenant_access(connection, session_token, tenant_id)
+            if access is None:
+                raise _request_error(status.HTTP_404_NOT_FOUND, "Not found")
+            if access.principal_id != authenticated.principal_id:
+                raise TenantAccessPersistenceError("tenant access persistence unavailable")
+            yield access
+    except HTTPException:
+        raise
+    except InvalidSession:
+        raise _request_error(status.HTTP_401_UNAUTHORIZED, "Authentication required") from None
+    except (
+        AuthenticationPersistenceError,
+        SessionPersistenceError,
+        TenantAccessPersistenceError,
+        SQLAlchemyError,
+        ValueError,
+    ):
+        raise _request_error(status.HTTP_503_SERVICE_UNAVAILABLE, "Service unavailable") from None
+
+
+def require_capability(
+    capability_code: str,
+) -> Callable[[TenantAccessContext], TenantAccessContext]:
+    """Construye una dependency fail-closed para un capability canónico."""
+    if capability_code not in CAPABILITY_CODES:
+        raise ValueError("unknown capability code")
+
+    def dependency(
+        access: Annotated[
+            TenantAccessContext,
+            Depends(get_tenant_access_context, scope="function"),
+        ],
+    ) -> TenantAccessContext:
+        if capability_code not in access.capability_codes:
+            raise _request_error(status.HTTP_403_FORBIDDEN, "Forbidden")
+        return access
+
+    return dependency
+
+
+@router.get("", response_model=TenantListResponse)
+def tenants(
+    response: Response,
+    db: DatabaseSession,
+    session_token: SessionCookie = None,
+) -> TenantListResponse:
+    """Lista tenants activos accesibles sin seleccionar uno implícitamente."""
+    try:
+        with db.begin():
+            connection = db.connection()
+            resolve_authenticated_context(connection, session_token)
+            if session_token is None:
+                raise TenantAccessPersistenceError("tenant access persistence unavailable")
+            accessible = list_accessible_tenants(connection, session_token)
+    except InvalidSession:
+        raise _request_error(status.HTTP_401_UNAUTHORIZED, "Authentication required") from None
+    except (
+        AuthenticationPersistenceError,
+        SessionPersistenceError,
+        TenantAccessPersistenceError,
+        SQLAlchemyError,
+        ValueError,
+    ):
+        raise _request_error(status.HTTP_503_SERVICE_UNAVAILABLE, "Service unavailable") from None
+
+    response.headers.update(NO_STORE_HEADERS)
+    return TenantListResponse(
+        items=tuple(
+            TenantSummaryResponse(
+                id=tenant.tenant_id,
+                slug=tenant.tenant_slug,
+                display_name=tenant.tenant_display_name,
+            )
+            for tenant in accessible
+        )
+    )
+
+
+@router.get("/{tenant_id}/access", response_model=TenantAccessResponse)
+def tenant_access(
+    response: Response,
+    access: Annotated[
+        TenantAccessContext,
+        Depends(get_tenant_access_context, scope="function"),
+    ],
+) -> TenantAccessResponse:
+    """Expone solo el tenant autorizado y sus capabilities efectivas."""
+    response.headers.update(NO_STORE_HEADERS)
+    return TenantAccessResponse(
+        tenant=TenantSummaryResponse(
+            id=access.tenant_id,
+            slug=access.tenant_slug,
+            display_name=access.tenant_display_name,
+        ),
+        capabilities=tuple(sorted(access.capability_codes)),
+    )
