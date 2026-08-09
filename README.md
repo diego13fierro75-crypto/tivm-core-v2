@@ -181,12 +181,13 @@ transaccional del primer OWNER.
 
 ## Estado de I1C.3
 
-I1C.3 está implementado en esta rama y pendiente de commit, PR y merge. El code
-head y la base original promovida están en `20260801_0010`. La revisión introduce
-funciones mínimas para listar tenants accesibles y comenzar acceso tenant
-derivando principal y membership desde una sesión válida. La aplicación no
-obtiene lectura directa de memberships, roles o capabilities, y el contexto RLS
-continúa siendo local a cada transacción.
+I1C.3 tiene completa su implementación técnica y la promoción de la base
+original. El code head y la base original están en `20260801_0010`; su cierre Git
+está asociado al PR #10. La revisión introduce funciones mínimas para listar
+tenants accesibles y comenzar acceso tenant derivando principal y membership
+desde una sesión válida. La aplicación no obtiene lectura directa de
+memberships, roles o capabilities, y el contexto RLS continúa siendo local a
+cada transacción.
 
 La API incorpora listado explícito de tenants y consulta del acceso efectivo
 propio. La selección tenant no se persiste en la sesión ni se considera prueba
