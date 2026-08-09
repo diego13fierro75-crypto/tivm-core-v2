@@ -512,11 +512,13 @@ def test_me_rejects_missing_fake_revoked_expired_and_disabled_sessions(
         with migration_engine.begin() as connection:
             connection.execute(
                 text(
+                    "WITH test_clock AS (SELECT clock_timestamp() AS now) "
                     "UPDATE iam.auth_sessions SET "
-                    "created_at = clock_timestamp() - INTERVAL '2 hours', "
-                    "last_seen_at = clock_timestamp() - INTERVAL '90 minutes', "
-                    "idle_expires_at = clock_timestamp() - INTERVAL '60 minutes', "
-                    "absolute_expires_at = clock_timestamp() + INTERVAL '60 minutes' "
+                    "created_at = test_clock.now - INTERVAL '2 hours', "
+                    "last_seen_at = test_clock.now - INTERVAL '90 minutes', "
+                    "idle_expires_at = test_clock.now - INTERVAL '60 minutes', "
+                    "absolute_expires_at = test_clock.now + INTERVAL '60 minutes' "
+                    "FROM test_clock "
                     "WHERE session_token_digest = :digest"
                 ),
                 {"digest": digest_token(client.cookies[SESSION_COOKIE_NAME])},

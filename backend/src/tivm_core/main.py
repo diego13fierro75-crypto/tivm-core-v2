@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse, Response
 from tivm_core.db.health import database_is_ready
 from tivm_core.modules.iam.http_auth import NO_STORE_HEADERS
 from tivm_core.modules.iam.http_auth import router as iam_auth_router
+from tivm_core.modules.iam.http_tenants import router as iam_tenant_router
 
 app = FastAPI(
     title="VulnPlatform",
@@ -18,6 +19,7 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 app.include_router(iam_auth_router)
+app.include_router(iam_tenant_router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -32,7 +34,10 @@ async def request_validation_error_handler(
             content={"detail": "Invalid request"},
             headers=NO_STORE_HEADERS,
         )
-    return await request_validation_exception_handler(request, error)
+    response = await request_validation_exception_handler(request, error)
+    if request.url.path.startswith("/api/v1/tenants/"):
+        response.headers.update(NO_STORE_HEADERS)
+    return response
 
 
 @app.get("/health", tags=["system"])

@@ -32,10 +32,12 @@ from tivm_core.modules.iam.role_models import (
     TenantRoleStatus,
 )
 from tivm_core.modules.iam.session_models import AuthSession, SessionRevokeReason
+from tivm_core.modules.iam.tenant_access import AccessibleTenant, TenantAccessContext
 
 __all__ = [
     "AuthenticationAttempt",
     "AuthenticationOutcome",
+    "AccessibleTenant",
     "AuthSession",
     "AuthorizationEvent",
     "AuthorizationEventSource",
@@ -54,6 +56,7 @@ __all__ = [
     "PrincipalStatus",
     "SessionRevokeReason",
     "Tenant",
+    "TenantAccessContext",
     "TenantRole",
     "TenantRoleCapability",
     "TenantRoleCode",

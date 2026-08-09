@@ -34,6 +34,7 @@ CSRF_COOKIE_NAME = "__Host-vulnplatform_csrf"
 CSRF_HEADER_NAME = "X-CSRF-Token"
 COOKIE_MAX_AGE_SECONDS = 43_200
 NO_STORE_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+CSRF_PROTECTED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 router = APIRouter(prefix="/api/v1/auth", tags=["authentication"])
 
@@ -115,6 +116,28 @@ def resolve_logout_session(connection: Connection, raw_session_token: str | None
         raise InvalidSession("invalid session") from None
     if resolved is None:
         raise InvalidSession("invalid session")
+
+
+def require_session_csrf(
+    connection: Connection,
+    raw_session_token: str | None,
+    csrf_cookie: str | None,
+    csrf_header: str | None,
+) -> None:
+    """Exige sesión activa y CSRF double-submit ligado server-side a esa sesión."""
+    resolve_logout_session(connection, raw_session_token)
+    if not csrf_tokens_match(csrf_cookie, csrf_header):
+        raise CsrfValidationError("invalid csrf")
+    if raw_session_token is None:
+        raise InvalidSession("invalid session")
+    if csrf_cookie is None:
+        raise CsrfValidationError("invalid csrf")
+    try:
+        valid_csrf = validate_session_csrf(connection, raw_session_token, csrf_cookie)
+    except ValueError:
+        raise CsrfValidationError("invalid csrf") from None
+    if not valid_csrf:
+        raise CsrfValidationError("invalid csrf")
 
 
 def resolve_authenticated_context(
@@ -238,17 +261,9 @@ def logout(
     try:
         with db.begin():
             connection = db.connection()
-            resolve_logout_session(connection, session_token)
-            if not csrf_tokens_match(csrf_cookie, csrf_header):
-                raise CsrfValidationError("invalid csrf")
-            assert session_token is not None
-            assert csrf_cookie is not None
-            try:
-                valid_csrf = validate_session_csrf(connection, session_token, csrf_cookie)
-            except ValueError:
-                raise CsrfValidationError("invalid csrf") from None
-            if not valid_csrf:
-                raise CsrfValidationError("invalid csrf")
+            require_session_csrf(connection, session_token, csrf_cookie, csrf_header)
+            if session_token is None:
+                raise InvalidSession("invalid session")
             if not revoke_session(connection, session_token, SessionRevokeReason.LOGOUT):
                 raise InvalidSession("invalid session")
     except InvalidSession:
