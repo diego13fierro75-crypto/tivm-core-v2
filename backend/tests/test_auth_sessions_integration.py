@@ -54,6 +54,11 @@ def session_principal(database_engines: tuple[Engine, Engine]) -> Iterator[Sessi
     finally:
         if principal_id is not None:
             with migration_engine.begin() as connection:
+                # This module fixture owns the principal and its isolated audit graph.
+                connection.execute(
+                    text("DELETE FROM iam.security_events WHERE target_principal_id=:principal_id"),
+                    {"principal_id": principal_id},
+                )
                 connection.execute(
                     text("DELETE FROM iam.auth_sessions WHERE principal_id = :principal_id"),
                     {"principal_id": principal_id},

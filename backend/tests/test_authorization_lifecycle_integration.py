@@ -287,6 +287,36 @@ def test_revoke_one_duplicate_concurrency_audits_once(
     assert events == 1
 
 
+def test_security_event_session_fk_restricts_historical_session_delete(
+    database_engines: tuple[Engine, Engine], lifecycle_principal: PrincipalFixture
+) -> None:
+    _, migrator = database_engines
+    with migrator.begin() as connection:
+        _token, issued = _internal_issue(connection, lifecycle_principal.principal_id)
+
+    with migrator.connect() as connection:
+        transaction = connection.begin()
+        try:
+            with pytest.raises(DBAPIError):
+                connection.execute(
+                    text("DELETE FROM iam.auth_sessions WHERE id=:id"),
+                    {"id": issued["session_id"]},
+                )
+        finally:
+            transaction.rollback()
+
+    with migrator.connect() as connection:
+        session_count, event_count = connection.execute(
+            text(
+                "SELECT "
+                "(SELECT count(*) FROM iam.auth_sessions WHERE id=:id), "
+                "(SELECT count(*) FROM iam.security_events WHERE target_session_id=:id)"
+            ),
+            {"id": issued["session_id"]},
+        ).one()
+    assert session_count == event_count == 1
+
+
 def test_app_cannot_execute_internal_lifecycle_boundaries(
     database_engines: tuple[Engine, Engine], lifecycle_principal: PrincipalFixture
 ) -> None:
