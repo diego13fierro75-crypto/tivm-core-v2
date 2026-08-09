@@ -3,7 +3,8 @@
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from threading import Barrier
+from threading import Barrier, Event
+from time import monotonic
 from uuid import UUID, uuid4
 
 import pytest
@@ -561,16 +562,21 @@ def test_password_change_vs_issue_captures_only_committed_new_epoch(
         )
     assert snapshot is not None
     prepared = prepare_password_change(snapshot, PASSWORD, "password changed before issue")
-    barrier = Barrier(2)
     state: dict[str, object] = {}
+    password_ready = Event()
+    issue_ready = Event()
+
+    with migrator.connect() as connection:
+        before = connection.execute(
+            text("SELECT security_epoch,version_no FROM iam.principals WHERE id=:id"),
+            {"id": lifecycle_principal.principal_id},
+        ).one()
 
     def password_worker() -> None:
         with app.begin() as connection:
-            connection.execute(
-                text("SELECT 1 FROM iam.principals WHERE id=:id FOR UPDATE"),
-                {"id": lifecycle_principal.principal_id},
-            )
-            barrier.wait(timeout=10)
+            connection.execute(text("SET LOCAL lock_timeout = '15s'"))
+            state["password_pid"] = connection.scalar(text("SELECT pg_backend_pid()"))
+            password_ready.set()
             result = apply_password_change(
                 connection,
                 prepared,
@@ -582,21 +588,77 @@ def test_password_change_vs_issue_captures_only_committed_new_epoch(
             assert result[0] == "APPLIED"
 
     def issue_worker() -> None:
-        barrier.wait(timeout=10)
         with migrator.begin() as connection:
+            connection.execute(text("SET LOCAL lock_timeout = '15s'"))
+            state["issue_pid"] = connection.scalar(text("SELECT pg_backend_pid()"))
+            issue_ready.set()
             _token, row = _internal_issue(connection, lifecycle_principal.principal_id)
             state.update(row)
 
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [executor.submit(password_worker), executor.submit(issue_worker)]
-        for future in futures:
-            future.result(timeout=25)
+    def wait_until_blocked(observer, waiting_pid: int, blocker_pid: int) -> None:
+        deadline = monotonic() + 10
+        poll = Event()
+        while monotonic() < deadline:
+            blockers = observer.scalar(text("SELECT pg_blocking_pids(:pid)"), {"pid": waiting_pid})
+            if blocker_pid in blockers:
+                return
+            poll.wait(0.01)
+        raise AssertionError(f"backend {waiting_pid} did not block on {blocker_pid}")
+
+    with migrator.connect() as coordinator, ThreadPoolExecutor(max_workers=2) as executor:
+        transaction = coordinator.begin()
+        coordinator_pid = coordinator.scalar(text("SELECT pg_backend_pid()"))
+        coordinator.execute(
+            text("SELECT 1 FROM iam.principals WHERE id=:id FOR UPDATE"),
+            {"id": lifecycle_principal.principal_id},
+        )
+        try:
+            password_future = executor.submit(password_worker)
+            assert password_ready.wait(timeout=10)
+            wait_until_blocked(coordinator, int(state["password_pid"]), coordinator_pid)
+
+            issue_future = executor.submit(issue_worker)
+            assert issue_ready.wait(timeout=10)
+            wait_until_blocked(coordinator, int(state["issue_pid"]), coordinator_pid)
+        finally:
+            transaction.commit()
+
+        password_future.result(timeout=25)
+        issue_future.result(timeout=25)
+
     with migrator.connect() as connection:
-        row = connection.execute(
-            text("SELECT security_epoch_snapshot,revoked_at FROM iam.auth_sessions WHERE id=:id"),
-            {"id": state["session_id"]},
+        principal = connection.execute(
+            text("SELECT security_epoch,version_no FROM iam.principals WHERE id=:id"),
+            {"id": lifecycle_principal.principal_id},
         ).one()
-    assert row.security_epoch_snapshot == 2 and row.revoked_at is None
+        sessions = connection.execute(
+            text(
+                "SELECT id,security_epoch_snapshot,revoked_at,revoke_reason "
+                "FROM iam.auth_sessions WHERE principal_id=:id ORDER BY created_at,id"
+            ),
+            {"id": lifecycle_principal.principal_id},
+        ).all()
+        events = dict(
+            connection.execute(
+                text(
+                    "SELECT event_type,count(*) FROM iam.security_events "
+                    "WHERE target_principal_id=:id GROUP BY event_type"
+                ),
+                {"id": lifecycle_principal.principal_id},
+            ).all()
+        )
+    assert principal.security_epoch == before.security_epoch + 1
+    assert principal.version_no == before.version_no + 1
+    assert len(sessions) == 2
+    old_session = next(row for row in sessions if row.id == initial.issued_session.session_id)
+    new_session = next(row for row in sessions if row.id == state["session_id"])
+    assert old_session.security_epoch_snapshot == before.security_epoch
+    assert old_session.revoked_at is not None
+    assert old_session.revoke_reason == "PASSWORD_CHANGE"
+    assert new_session.security_epoch_snapshot == principal.security_epoch
+    assert new_session.revoked_at is None
+    assert new_session.revoke_reason is None
+    assert events == {"PASSWORD_CHANGED": 1, "SESSION_ISSUED": 2}
 
 
 def test_touch_vs_revoke_never_resurrects_session(

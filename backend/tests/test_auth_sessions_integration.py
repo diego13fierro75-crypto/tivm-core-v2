@@ -1,5 +1,6 @@
 """Integraciones preparadas para sesiones opacas endurecidas de I1B.2A."""
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -240,20 +241,41 @@ def test_revoke_by_token_is_idempotent_and_prevents_resolution(
 def test_resolve_function_definition_filters_idle_absolute_and_revoked(
     database_engines: tuple[Engine, Engine],
 ) -> None:
-    """Revisa ambos filtros; absolute-only es imposible por idle <= absolute."""
+    """Both stable resolvers reject revoked and temporally expired sessions."""
     _, migration_engine = database_engines
 
     with migration_engine.connect() as connection:
-        definition = connection.scalar(
-            text("SELECT pg_get_functiondef('iam.resolve_auth_session(bytea)'::regprocedure)")
-        )
+        definitions = connection.execute(
+            text(
+                "SELECT p.proname, p.provolatile, pg_get_functiondef(p.oid) AS definition "
+                "FROM pg_proc p WHERE p.oid IN ("
+                "'iam.resolve_auth_session(bytea)'::regprocedure,"
+                "'iam.resolve_credential_remediation_session(bytea)'::regprocedure) "
+                "ORDER BY p.proname"
+            )
+        ).all()
 
-    normalized = " ".join(definition.lower().split())
-    assert "s.revoked_at is null" in normalized
-    assert "s.idle_expires_at > statement_timestamp()" in normalized
-    assert "s.absolute_expires_at > statement_timestamp()" in normalized
-    assert "s.security_epoch_snapshot=p.security_epoch" in normalized
-    assert "s.session_kind='normal'" in normalized
+    assert {row.proname for row in definitions} == {
+        "resolve_auth_session",
+        "resolve_credential_remediation_session",
+    }
+    expected_kinds = {
+        "resolve_auth_session": "normal",
+        "resolve_credential_remediation_session": "credential_remediation",
+    }
+    stable_now = (
+        r"(?:(?:pg_catalog\.)?(?:statement_timestamp|transaction_timestamp|now)\(\)"
+        r"|current_timestamp)"
+    )
+    for row in definitions:
+        normalized = " ".join(row.definition.lower().split())
+        assert row.provolatile == "s"
+        assert "s.revoked_at is null" in normalized
+        assert re.search(rf"s\.idle_expires_at\s*>\s*{stable_now}", normalized)
+        assert re.search(rf"s\.absolute_expires_at\s*>\s*{stable_now}", normalized)
+        assert "clock_timestamp()" not in normalized
+        assert "s.security_epoch_snapshot=p.security_epoch" in normalized
+        assert f"s.session_kind='{expected_kinds[row.proname]}'" in normalized
 
 
 def test_revoke_persists_timestamp_reason_and_version(

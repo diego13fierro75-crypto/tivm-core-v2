@@ -650,8 +650,12 @@ def test_invalid_session_logout_is_uniform_and_preserves_historical_state(
             elif invalid_state == "EXPIRED":
                 connection.execute(
                     text(
-                        "UPDATE iam.auth_sessions SET idle_expires_at = "
-                        "clock_timestamp() - INTERVAL '1 minute' "
+                        "WITH test_clock AS (SELECT clock_timestamp() AS now) "
+                        "UPDATE iam.auth_sessions SET "
+                        "created_at = test_clock.now - INTERVAL '3 minutes', "
+                        "last_seen_at = test_clock.now - INTERVAL '2 minutes', "
+                        "idle_expires_at = test_clock.now - INTERVAL '1 minute' "
+                        "FROM test_clock "
                         "WHERE session_token_digest = :digest"
                     ),
                     {"digest": session_digest},
