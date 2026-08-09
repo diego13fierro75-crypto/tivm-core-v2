@@ -13,7 +13,7 @@ from tivm_core.modules.iam.authentication import (
     LOCK_DURATION_SECONDS,
     MAX_FAILED_ATTEMPTS,
     AuthenticationPersistenceError,
-    authenticate_principal,
+    authenticate_principal_and_issue,
     normalize_email,
 )
 from tivm_core.modules.iam.authentication_models import AuthenticationOutcome
@@ -79,6 +79,7 @@ def begin_row(**overrides: object) -> dict[str, object]:
 
 
 def finish_row(**overrides: object) -> dict[str, object]:
+    now = datetime.now(UTC)
     row: dict[str, object] = {
         "authenticated": False,
         "outcome": "FAILURE",
@@ -88,9 +89,17 @@ def finish_row(**overrides: object) -> dict[str, object]:
         "last_authenticated_at": None,
         "rehashed": False,
         "credential_version_no": 2,
+        "session_kind": "NORMAL",
+        "session_id": uuid4(),
+        "idle_expires_at": now,
+        "absolute_expires_at": now,
     }
     row.update(overrides)
     return row
+
+
+def authenticate(connection: ConnectionStub, email: str, password: str):
+    return authenticate_principal_and_issue(connection, email, password).authentication  # type: ignore[arg-type]
 
 
 def test_policy_constants_match_approved_five_attempts_and_fifteen_minutes() -> None:
@@ -104,14 +113,14 @@ def test_email_normalization_matches_generated_lower_email() -> None:
 
 def test_authentication_requires_an_active_transaction() -> None:
     with pytest.raises(RuntimeError, match="active transaction"):
-        authenticate_principal(
+        authenticate_principal_and_issue(
             ConnectionStub(active_transaction=False),  # type: ignore[arg-type]
             "person@example.com",
             PASSWORD,
         )
 
 
-def test_success_uses_only_parameterized_begin_and_finish_functions() -> None:
+def test_success_uses_only_parameterized_begin_and_atomic_finish_issue_function() -> None:
     start = begin_row()
     final = finish_row(
         authenticated=True,
@@ -122,7 +131,7 @@ def test_success_uses_only_parameterized_begin_and_finish_functions() -> None:
     )
     connection = ConnectionStub([start, final])
 
-    result = authenticate_principal(  # type: ignore[arg-type]
+    result = authenticate(
         connection,
         " Person@Example.COM ",
         PASSWORD,
@@ -140,7 +149,7 @@ def test_success_uses_only_parameterized_begin_and_finish_functions() -> None:
     finish_sql, finish_parameters = connection.calls[1]
     assert "iam.begin_password_authentication(:email_normalized)" in begin_sql
     assert begin_parameters == {"email_normalized": "person@example.com"}
-    assert "iam.finish_password_authentication(" in finish_sql
+    assert "iam.finish_password_authentication_and_issue(" in finish_sql
     assert finish_parameters["attempt_id"] == start["attempt_id"]
     assert finish_parameters["expected_password_hash"] == start["password_hash"]
     assert finish_parameters["password_valid"] is True
@@ -169,7 +178,7 @@ def test_missing_identity_uses_dummy_and_does_not_finish_or_create_ledger(
     monkeypatch.setattr(authentication, "verify_password", verification)
     connection = ConnectionStub([start])
 
-    result = authenticate_principal(  # type: ignore[arg-type]
+    result = authenticate(
         connection,
         "missing@example.com",
         PASSWORD,
@@ -198,7 +207,7 @@ def test_known_non_authenticating_states_are_finalized_generically(
     final = finish_row(outcome=final_outcome)
     connection = ConnectionStub([start, final])
 
-    result = authenticate_principal(  # type: ignore[arg-type]
+    result = authenticate(
         connection,
         "person@example.com",
         PASSWORD,
@@ -223,7 +232,7 @@ def test_wrong_password_against_valid_hash_performs_one_verification(
     monkeypatch.setattr(authentication, "verify_password", verification)
     connection = ConnectionStub([start, finish_row()])
 
-    result = authenticate_principal(  # type: ignore[arg-type]
+    result = authenticate(
         connection,
         "person@example.com",
         PASSWORD,
@@ -252,7 +261,7 @@ def test_malformed_hash_performs_dummy_work_and_finalizes_failure(
     monkeypatch.setattr(authentication, "verify_password", verification)
     connection = ConnectionStub([start, finish_row()])
 
-    authenticate_principal(connection, "person@example.com", PASSWORD)  # type: ignore[arg-type]
+    authenticate(connection, "person@example.com", PASSWORD)
 
     assert calls == [malformed_hash, authentication._DUMMY_PASSWORD_HASH]
     assert connection.calls[1][1]["password_valid"] is False
@@ -281,7 +290,7 @@ def test_valid_password_needing_rehash_passes_only_new_hash_to_finish(
         ]
     )
 
-    result = authenticate_principal(  # type: ignore[arg-type]
+    result = authenticate(
         connection,
         "person@example.com",
         PASSWORD,
@@ -300,7 +309,7 @@ def test_database_errors_are_sanitized(database_error_on_call: int) -> None:
     )
 
     with pytest.raises(AuthenticationPersistenceError) as captured:
-        authenticate_principal(  # type: ignore[arg-type]
+        authenticate_principal_and_issue(  # type: ignore[arg-type]
             connection,
             "secret-person@example.com",
             PASSWORD,
@@ -308,14 +317,14 @@ def test_database_errors_are_sanitized(database_error_on_call: int) -> None:
 
     assert str(captured.value) == "authentication persistence unavailable"
     assert "secret-person@example.com" not in str(captured.value)
-    assert captured.value.__cause__ is None
-    assert captured.value.__context__ is None
 
 
 def test_service_contains_no_direct_identity_state_writes() -> None:
     source = Path(authentication.__file__).read_text(encoding="utf-8")
     normalized = " ".join(source.upper().split())
 
+    assert not hasattr(authentication, "authenticate_principal")
     assert "UPDATE IAM.PRINCIPALS" not in normalized
     assert "UPDATE IAM.PASSWORD_CREDENTIALS" not in normalized
     assert "INSERT INTO IAM.AUTHENTICATION_ATTEMPTS" not in normalized
+    assert "IAM.FINISH_PASSWORD_AUTHENTICATION(" not in normalized

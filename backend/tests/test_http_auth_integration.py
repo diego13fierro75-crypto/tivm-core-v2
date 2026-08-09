@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from tivm_core.main import app
+from tivm_core.modules.iam.authentication import authenticate_principal_and_issue
 from tivm_core.modules.iam.http_auth import CSRF_COOKIE_NAME, SESSION_COOKIE_NAME
 from tivm_core.modules.iam.passwords import hash_password
 from tivm_core.modules.iam.session_tokens import digest_token
@@ -330,23 +331,25 @@ def test_issue_session_failure_rolls_back_successful_authentication_state(
             {"principal_id": temporary_http_principal.principal_id},
         )
 
-    issue_reached = False
+    atomic_finish_reached = False
 
-    def unavailable_issue_session(*_args, **_kwargs):
-        nonlocal issue_reached
-        issue_reached = True
+    def unavailable_atomic_finish(*args, **kwargs):
+        nonlocal atomic_finish_reached
+        result = authenticate_principal_and_issue(*args, **kwargs)
+        assert result.issued_session is not None
+        atomic_finish_reached = True
         raise SessionPersistenceError("session persistence unavailable")
 
     monkeypatch.setattr(
-        "tivm_core.modules.iam.http_auth.issue_session",
-        unavailable_issue_session,
+        "tivm_core.modules.iam.http_auth.authenticate_principal_and_issue",
+        unavailable_atomic_finish,
     )
     with https_client() as client:
         response = login(client, temporary_http_principal)
         assert SESSION_COOKIE_NAME not in client.cookies
         assert CSRF_COOKIE_NAME not in client.cookies
 
-    assert issue_reached is True
+    assert atomic_finish_reached is True
     assert response.status_code == 503
     assert response.json() == {"detail": "Service unavailable"}
     assert response.headers["cache-control"] == "no-store"
@@ -697,7 +700,7 @@ def test_csrf_function_catalog_and_existing_table_privileges(
     assert tuple(function) == (
         "tivm_core_migrator",
         True,
-        "v",
+        "s",
         ["search_path=pg_catalog"],
         True,
         False,

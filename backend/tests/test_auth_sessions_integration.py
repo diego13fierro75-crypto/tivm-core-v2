@@ -1,6 +1,7 @@
 """Integraciones preparadas para sesiones opacas endurecidas de I1B.2A."""
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -8,25 +9,31 @@ import pytest
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
-from tivm_core.modules.iam.session_models import SessionRevokeReason
+from tivm_core.modules.iam.authentication import authenticate_principal_and_issue
+from tivm_core.modules.iam.passwords import hash_password
 from tivm_core.modules.iam.session_tokens import digest_token, generate_session_token
 from tivm_core.modules.iam.sessions import (
-    SessionPersistenceError,
-    SessionPolicy,
-    issue_session,
+    logout_session,
     resolve_session,
-    revoke_session,
     touch_session,
 )
 
 pytestmark = pytest.mark.integration
+PASSWORD = "correct horse battery staple"
+
+
+@dataclass(frozen=True, slots=True)
+class SessionPrincipal:
+    principal_id: UUID
+    email: str
 
 
 @pytest.fixture(scope="module")
-def session_principal(database_engines: tuple[Engine, Engine]) -> Iterator[UUID]:
+def session_principal(database_engines: tuple[Engine, Engine]) -> Iterator[SessionPrincipal]:
     """Crea un principal temporal y elimina todas sus sesiones en finally."""
     _, migration_engine = database_engines
     principal_id: UUID | None = None
+    email = f"i1b2a-{uuid4().hex}@example.com"
     try:
         with migration_engine.begin() as connection:
             principal_id = connection.scalar(
@@ -34,9 +41,16 @@ def session_principal(database_engines: tuple[Engine, Engine]) -> Iterator[UUID]
                     "INSERT INTO iam.principals (email, display_name) "
                     "VALUES (:email, 'I1B.2A Temporary Principal') RETURNING id"
                 ),
-                {"email": f"i1b2a-{uuid4().hex}@example.com"},
+                {"email": email},
             )
-        yield principal_id
+            connection.execute(
+                text(
+                    "INSERT INTO iam.password_credentials (principal_id,password_hash) "
+                    "VALUES (:principal_id,:password_hash)"
+                ),
+                {"principal_id": principal_id, "password_hash": hash_password(PASSWORD)},
+            )
+        yield SessionPrincipal(principal_id, email)
     finally:
         if principal_id is not None:
             with migration_engine.begin() as connection:
@@ -45,19 +59,31 @@ def session_principal(database_engines: tuple[Engine, Engine]) -> Iterator[UUID]
                     {"principal_id": principal_id},
                 )
                 connection.execute(
+                    text(
+                        "DELETE FROM iam.authentication_attempts WHERE principal_id=:principal_id"
+                    ),
+                    {"principal_id": principal_id},
+                )
+                connection.execute(
+                    text("DELETE FROM iam.password_credentials WHERE principal_id=:principal_id"),
+                    {"principal_id": principal_id},
+                )
+                connection.execute(
                     text("DELETE FROM iam.principals WHERE id = :principal_id"),
                     {"principal_id": principal_id},
                 )
 
 
-def emit_session(app_engine: Engine, principal_id: UUID):
+def emit_session(app_engine: Engine, principal: SessionPrincipal):
     with app_engine.begin() as connection:
-        return issue_session(connection, principal_id, SessionPolicy())
+        result = authenticate_principal_and_issue(connection, principal.email, PASSWORD)
+    assert result.issued_session is not None
+    return result.issued_session
 
 
 def test_issue_function_uses_uuidv7_digests_and_postgresql_clock(
     database_engines: tuple[Engine, Engine],
-    session_principal: UUID,
+    session_principal: SessionPrincipal,
 ) -> None:
     app_engine, migration_engine = database_engines
     issued = emit_session(app_engine, session_principal)
@@ -87,29 +113,9 @@ def test_issue_function_uses_uuidv7_digests_and_postgresql_clock(
     assert issued.absolute_expires_at == row.absolute_expires_at
 
 
-def test_policy_above_security_maximum_is_rejected_before_sql(
-    database_engines: tuple[Engine, Engine],
-    session_principal: UUID,
-) -> None:
-    app_engine, _ = database_engines
-
-    with pytest.raises(ValueError, match="30 minutes"), app_engine.begin() as connection:
-        issue_session(
-            connection,
-            session_principal,
-            SessionPolicy(idle_timeout=timedelta(minutes=31)),
-        )
-    with pytest.raises(ValueError, match="12 hours"), app_engine.begin() as connection:
-        issue_session(
-            connection,
-            session_principal,
-            SessionPolicy(absolute_timeout=timedelta(hours=13)),
-        )
-
-
 def test_resolve_by_token_and_wrong_token(
     database_engines: tuple[Engine, Engine],
-    session_principal: UUID,
+    session_principal: SessionPrincipal,
 ) -> None:
     app_engine, _ = database_engines
     issued = emit_session(app_engine, session_principal)
@@ -120,13 +126,13 @@ def test_resolve_by_token_and_wrong_token(
 
     assert resolved is not None
     assert resolved.session_id == issued.session_id
-    assert resolved.principal_id == session_principal
+    assert resolved.principal_id == session_principal.principal_id
     assert missing is None
 
 
 def test_expired_session_does_not_resolve_or_touch(
     database_engines: tuple[Engine, Engine],
-    session_principal: UUID,
+    session_principal: SessionPrincipal,
 ) -> None:
     _, migration_engine = database_engines
     token = generate_session_token()
@@ -139,13 +145,16 @@ def test_expired_session_does_not_resolve_or_touch(
             connection.execute(
                 text(
                     "INSERT INTO iam.auth_sessions "
-                    "(principal_id, session_token_digest, csrf_token_digest, created_at, "
+                    "(principal_id, security_epoch_snapshot, session_kind, "
+                    "session_token_digest, csrf_token_digest, created_at, "
                     "last_seen_at, idle_expires_at, absolute_expires_at, updated_at) "
-                    "VALUES (:principal_id, :session_digest, :csrf_digest, :created_at, "
-                    ":last_seen_at, :idle_expires_at, :absolute_expires_at, :updated_at)"
+                    "SELECT p.id,p.security_epoch,'NORMAL',:session_digest,:csrf_digest,"
+                    ":created_at, "
+                    ":last_seen_at, :idle_expires_at, :absolute_expires_at, :updated_at"
+                    " FROM iam.principals p WHERE p.id=:principal_id"
                 ),
                 {
-                    "principal_id": session_principal,
+                    "principal_id": session_principal.principal_id,
                     "session_digest": token.digest,
                     "csrf_digest": csrf.digest,
                     "created_at": now - timedelta(hours=2),
@@ -160,23 +169,21 @@ def test_expired_session_does_not_resolve_or_touch(
                 {"digest": token.digest},
             ).one_or_none()
             touched = connection.scalar(
-                text("SELECT iam.touch_auth_session(:digest, 1800)"),
+                text("SELECT iam.touch_auth_session(:digest)"),
                 {"digest": token.digest},
             )
             assert resolved is None
-            assert touched is False
+            assert touched == "INVALID"
         finally:
             transaction.rollback()
 
 
-def test_touch_by_token_updates_clock_and_version_without_exceeding_absolute(
+def test_touch_within_threshold_returns_valid_no_change(
     database_engines: tuple[Engine, Engine],
-    session_principal: UUID,
+    session_principal: SessionPrincipal,
 ) -> None:
     app_engine, migration_engine = database_engines
-    policy = SessionPolicy(idle_timeout=timedelta(minutes=5), absolute_timeout=timedelta(minutes=6))
-    with app_engine.begin() as connection:
-        issued = issue_session(connection, session_principal, policy)
+    issued = emit_session(app_engine, session_principal)
 
     with migration_engine.connect() as connection:
         initial = connection.execute(
@@ -197,30 +204,31 @@ def test_touch_by_token_updates_clock_and_version_without_exceeding_absolute(
             {"session_id": issued.session_id},
         ).one()
 
-    assert updated is True
-    assert missing is False
-    assert current.last_seen_at >= initial.last_seen_at
+    assert updated == "VALID_NO_CHANGE"
+    assert missing == "INVALID"
+    assert current.last_seen_at == initial.last_seen_at
     assert current.idle_expires_at <= current.absolute_expires_at
     assert current.idle_expires_at - current.last_seen_at <= timedelta(minutes=30)
-    assert current.version_no == initial.version_no + 1
+    assert current.version_no == initial.version_no
 
 
 def test_revoke_by_token_is_idempotent_and_prevents_resolution(
     database_engines: tuple[Engine, Engine],
-    session_principal: UUID,
+    session_principal: SessionPrincipal,
 ) -> None:
     app_engine, _ = database_engines
     issued = emit_session(app_engine, session_principal)
 
+    correlation_id = uuid4()
     with app_engine.begin() as connection:
-        first = revoke_session(connection, issued.session_token, SessionRevokeReason.LOGOUT)
+        first = logout_session(connection, issued.session_token, correlation_id)
     with app_engine.begin() as connection:
-        second = revoke_session(connection, issued.session_token, SessionRevokeReason.ADMIN)
+        second = logout_session(connection, issued.session_token, correlation_id)
     with app_engine.connect() as connection:
         resolved = resolve_session(connection, issued.session_token)
 
-    assert first is True
-    assert second is False
+    assert first == "APPLIED"
+    assert second == "NO_CHANGE"
     assert resolved is None
 
 
@@ -236,14 +244,16 @@ def test_resolve_function_definition_filters_idle_absolute_and_revoked(
         )
 
     normalized = " ".join(definition.lower().split())
-    assert "stored_session.revoked_at is null" in normalized
-    assert "stored_session.idle_expires_at > v_now" in normalized
-    assert "stored_session.absolute_expires_at > v_now" in normalized
+    assert "s.revoked_at is null" in normalized
+    assert "s.idle_expires_at > statement_timestamp()" in normalized
+    assert "s.absolute_expires_at > statement_timestamp()" in normalized
+    assert "s.security_epoch_snapshot=p.security_epoch" in normalized
+    assert "s.session_kind='normal'" in normalized
 
 
 def test_revoke_persists_timestamp_reason_and_version(
     database_engines: tuple[Engine, Engine],
-    session_principal: UUID,
+    session_principal: SessionPrincipal,
 ) -> None:
     app_engine, migration_engine = database_engines
     issued = emit_session(app_engine, session_principal)
@@ -256,11 +266,7 @@ def test_revoke_persists_timestamp_reason_and_version(
         before_revoke = connection.scalar(text("SELECT pg_catalog.clock_timestamp()"))
 
     with app_engine.begin() as connection:
-        revoked = revoke_session(
-            connection,
-            issued.session_token,
-            SessionRevokeReason.LOGOUT,
-        )
+        revoked = logout_session(connection, issued.session_token, uuid4())
 
     with migration_engine.connect() as connection:
         after_revoke = connection.scalar(text("SELECT pg_catalog.clock_timestamp()"))
@@ -274,8 +280,8 @@ def test_revoke_persists_timestamp_reason_and_version(
     with app_engine.connect() as connection:
         resolved = resolve_session(connection, issued.session_token)
 
-    assert revoked is True
-    assert persisted.revoke_reason == SessionRevokeReason.LOGOUT.value
+    assert revoked == "APPLIED"
+    assert persisted.revoke_reason == "LOGOUT"
     assert persisted.revoked_at is not None
     assert before_revoke <= persisted.revoked_at <= after_revoke
     assert before_revoke <= persisted.updated_at <= after_revoke
@@ -285,20 +291,13 @@ def test_revoke_persists_timestamp_reason_and_version(
 
 def test_touch_revoked_session_returns_false_without_mutation(
     database_engines: tuple[Engine, Engine],
-    session_principal: UUID,
+    session_principal: SessionPrincipal,
 ) -> None:
     app_engine, migration_engine = database_engines
     issued = emit_session(app_engine, session_principal)
 
     with app_engine.begin() as connection:
-        assert (
-            revoke_session(
-                connection,
-                issued.session_token,
-                SessionRevokeReason.LOGOUT,
-            )
-            is True
-        )
+        assert logout_session(connection, issued.session_token, uuid4()) == "APPLIED"
 
     state_query = text(
         "SELECT last_seen_at, idle_expires_at, updated_at, version_no, "
@@ -316,10 +315,10 @@ def test_touch_revoked_session_returns_false_without_mutation(
     with app_engine.connect() as connection:
         resolved = resolve_session(connection, issued.session_token)
 
-    assert touched is False
+    assert touched == "INVALID"
     assert tuple(after_touch) == tuple(before_touch)
     assert after_touch.revoked_at is not None
-    assert after_touch.revoke_reason == SessionRevokeReason.LOGOUT.value
+    assert after_touch.revoke_reason == "LOGOUT"
     assert resolved is None
 
 
@@ -329,9 +328,10 @@ def test_touch_revoked_session_returns_false_without_mutation(
         "SELECT * FROM iam.auth_sessions",
         (
             "INSERT INTO iam.auth_sessions "
-            "(principal_id, session_token_digest, csrf_token_digest, "
+            "(principal_id, security_epoch_snapshot, session_kind, "
+            "session_token_digest, csrf_token_digest, "
             "idle_expires_at, absolute_expires_at) "
-            "VALUES (:principal_id, :session_digest, :csrf_digest, "
+            "VALUES (:principal_id, 1, 'NORMAL', :session_digest, :csrf_digest, "
             ":idle_expires_at, :absolute_expires_at)"
         ),
         "UPDATE iam.auth_sessions SET last_seen_at = CURRENT_TIMESTAMP WHERE id = :session_id",
@@ -341,14 +341,14 @@ def test_touch_revoked_session_returns_false_without_mutation(
 )
 def test_app_has_no_direct_table_privileges(
     database_engines: tuple[Engine, Engine],
-    session_principal: UUID,
+    session_principal: SessionPrincipal,
     statement: str,
 ) -> None:
     app_engine, _ = database_engines
     issued = emit_session(app_engine, session_principal)
     now = datetime.now(UTC)
     parameters = {
-        "principal_id": session_principal,
+        "principal_id": session_principal.principal_id,
         "session_digest": b"s" * 32,
         "csrf_digest": b"c" * 32,
         "idle_expires_at": now + timedelta(minutes=30),
@@ -363,18 +363,6 @@ def test_app_has_no_direct_table_privileges(
                 connection.execute(text(statement), parameters)
         finally:
             transaction.rollback()
-
-
-def test_issue_rejects_nonexistent_principal_without_exposing_identifier(
-    database_engines: tuple[Engine, Engine],
-) -> None:
-    app_engine, _ = database_engines
-    missing_principal = uuid4()
-
-    with app_engine.begin() as connection, pytest.raises(SessionPersistenceError) as captured:
-        issue_session(connection, missing_principal, SessionPolicy())
-
-    assert str(missing_principal) not in str(captured.value)
 
 
 def test_foreign_key_rejects_nonexistent_principal_for_migrator(
@@ -392,9 +380,11 @@ def test_foreign_key_rejects_nonexistent_principal_for_migrator(
                 connection.execute(
                     text(
                         "INSERT INTO iam.auth_sessions "
-                        "(principal_id, session_token_digest, csrf_token_digest, created_at, "
+                        "(principal_id, security_epoch_snapshot, session_kind, "
+                        "session_token_digest, csrf_token_digest, created_at, "
                         "last_seen_at, idle_expires_at, absolute_expires_at, updated_at) "
-                        "VALUES (:principal_id, :session_digest, :csrf_digest, :created_at, "
+                        "VALUES (:principal_id, 1, 'NORMAL', :session_digest, :csrf_digest, "
+                        ":created_at, "
                         ":last_seen_at, :idle_expires_at, :absolute_expires_at, :updated_at)"
                     ),
                     {
@@ -456,7 +446,7 @@ def test_auth_session_catalog_security(database_engines: tuple[Engine, Engine]) 
                 "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
                 "WHERE n.nspname = 'iam' "
                 "AND p.proname IN ('issue_auth_session', 'resolve_auth_session', "
-                "'touch_auth_session', 'revoke_auth_session') "
+                "'touch_auth_session', 'revoke_auth_session', 'logout_auth_session') "
                 "ORDER BY p.proname"
             )
         ).all()
@@ -469,11 +459,18 @@ def test_auth_session_catalog_security(database_engines: tuple[Engine, Engine]) 
         (row.proname, row.pg_get_userbyid, row.prosecdef, row.provolatile) for row in functions
     } == {
         ("issue_auth_session", "tivm_core_migrator", True, "v"),
-        ("resolve_auth_session", "tivm_core_migrator", True, "v"),
+        ("logout_auth_session", "tivm_core_migrator", True, "v"),
+        ("resolve_auth_session", "tivm_core_migrator", True, "s"),
         ("revoke_auth_session", "tivm_core_migrator", True, "v"),
         ("touch_auth_session", "tivm_core_migrator", True, "v"),
     }
     assert all(row.proconfig == ["search_path=pg_catalog"] for row in functions)
-    assert all(row.has_function_privilege is True for row in functions)
+    assert {row.proname: row.has_function_privilege for row in functions} == {
+        "issue_auth_session": False,
+        "logout_auth_session": True,
+        "resolve_auth_session": True,
+        "revoke_auth_session": False,
+        "touch_auth_session": True,
+    }
     assert all(row.exists is False for row in functions)
     assert all("p_session_id" not in (row.proargnames or []) for row in functions)
