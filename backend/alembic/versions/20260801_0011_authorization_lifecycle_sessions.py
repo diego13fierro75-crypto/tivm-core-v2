@@ -129,7 +129,10 @@ def upgrade() -> None:
         schema="iam",
     )
     op.drop_constraint(
-        "ck_auth_sessions_revoke_reason", "auth_sessions", schema="iam", type_="check"
+        op.f("ck_auth_sessions_revoke_reason"),
+        "auth_sessions",
+        schema="iam",
+        type_="check",
     )
     op.create_check_constraint(
         "revoke_reason",
@@ -140,7 +143,7 @@ def upgrade() -> None:
         schema="iam",
     )
     op.create_index(
-        "ix_auth_sessions_principal_epoch",
+        op.f("ix_auth_sessions_principal_epoch"),
         "auth_sessions",
         ["principal_id", "security_epoch_snapshot"],
         schema="iam",
@@ -211,16 +214,22 @@ def upgrade() -> None:
         schema="iam",
     )
     op.create_index(
-        "ix_security_events_target_principal_occurred",
+        op.f("ix_security_events_target_principal_occurred"),
         "security_events",
         ["target_principal_id", "occurred_at"],
         schema="iam",
     )
     op.create_index(
-        "ix_security_events_target_session", "security_events", ["target_session_id"], schema="iam"
+        op.f("ix_security_events_target_session"),
+        "security_events",
+        ["target_session_id"],
+        schema="iam",
     )
     op.create_index(
-        "ix_security_events_correlation", "security_events", ["correlation_id"], schema="iam"
+        op.f("ix_security_events_correlation"),
+        "security_events",
+        ["correlation_id"],
+        schema="iam",
     )
     op.execute(f"ALTER TABLE iam.security_events OWNER TO {quoted_migrator}")
     op.execute("REVOKE ALL ON TABLE iam.security_events FROM PUBLIC")
@@ -872,15 +881,26 @@ SELECT EXISTS(SELECT 1 FROM iam.security_events)
     op.execute(
         f"GRANT EXECUTE ON FUNCTION iam.validate_auth_session_csrf(bytea, bytea) TO {quoted_app}"
     )
-    op.drop_index("ix_security_events_correlation", table_name="security_events", schema="iam")
-    op.drop_index("ix_security_events_target_session", table_name="security_events", schema="iam")
     op.drop_index(
-        "ix_security_events_target_principal_occurred", table_name="security_events", schema="iam"
+        op.f("ix_security_events_correlation"), table_name="security_events", schema="iam"
+    )
+    op.drop_index(
+        op.f("ix_security_events_target_session"), table_name="security_events", schema="iam"
+    )
+    op.drop_index(
+        op.f("ix_security_events_target_principal_occurred"),
+        table_name="security_events",
+        schema="iam",
     )
     op.drop_table("security_events", schema="iam")
-    op.drop_index("ix_auth_sessions_principal_epoch", table_name="auth_sessions", schema="iam")
+    op.drop_index(
+        op.f("ix_auth_sessions_principal_epoch"), table_name="auth_sessions", schema="iam"
+    )
     op.drop_constraint(
-        "ck_auth_sessions_revoke_reason", "auth_sessions", schema="iam", type_="check"
+        op.f("ck_auth_sessions_revoke_reason"),
+        "auth_sessions",
+        schema="iam",
+        type_="check",
     )
     op.create_check_constraint(
         "revoke_reason",
@@ -889,10 +909,13 @@ SELECT EXISTS(SELECT 1 FROM iam.security_events)
         schema="iam",
     )
     op.drop_constraint(
-        "ck_auth_sessions_session_kind", "auth_sessions", schema="iam", type_="check"
+        op.f("ck_auth_sessions_session_kind"),
+        "auth_sessions",
+        schema="iam",
+        type_="check",
     )
     op.drop_constraint(
-        "ck_auth_sessions_security_epoch_snapshot_gte_1",
+        op.f("ck_auth_sessions_security_epoch_snapshot_gte_1"),
         "auth_sessions",
         schema="iam",
         type_="check",
@@ -900,7 +923,10 @@ SELECT EXISTS(SELECT 1 FROM iam.security_events)
     op.drop_column("auth_sessions", "session_kind", schema="iam")
     op.drop_column("auth_sessions", "security_epoch_snapshot", schema="iam")
     op.drop_constraint(
-        "ck_principals_security_epoch_gte_1", "principals", schema="iam", type_="check"
+        op.f("ck_principals_security_epoch_gte_1"),
+        "principals",
+        schema="iam",
+        type_="check",
     )
     op.drop_column("principals", "security_epoch", schema="iam")
     op.execute(f"ALTER TABLE iam.auth_sessions OWNER TO {quoted_migrator}")
