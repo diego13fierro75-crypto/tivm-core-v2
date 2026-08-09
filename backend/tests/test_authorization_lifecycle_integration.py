@@ -8,10 +8,18 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import DBAPIError
 
 from tivm_core.modules.iam.authentication import authenticate_principal_and_issue
 from tivm_core.modules.iam.passwords import hash_password
-from tivm_core.modules.iam.security_lifecycle import revoke_all, revoke_one
+from tivm_core.modules.iam.security_lifecycle import (
+    LifecycleConflict,
+    apply_password_change,
+    prepare_password_change,
+    revoke_all,
+    revoke_one,
+    snapshot_password_change,
+)
 from tivm_core.modules.iam.session_models import SessionKind
 from tivm_core.modules.iam.session_tokens import generate_csrf_token, generate_session_token
 from tivm_core.modules.iam.sessions import resolve_session, touch_session
@@ -293,3 +301,335 @@ def test_app_cannot_execute_internal_lifecycle_boundaries(
         assert not connection.scalar(
             text("SELECT has_table_privilege(current_user,'iam.security_events','SELECT')")
         )
+
+
+def test_login_issue_vs_revoke_all_cannot_survive_old_epoch(
+    database_engines: tuple[Engine, Engine], lifecycle_principal: PrincipalFixture
+) -> None:
+    app, migrator = database_engines
+    barrier = Barrier(2)
+    issued: dict[str, object] = {}
+
+    def login_worker() -> None:
+        session = generate_session_token()
+        csrf = generate_csrf_token()
+        with app.begin() as connection:
+            start = (
+                connection.execute(
+                    text("SELECT * FROM iam.begin_password_authentication(:email)"),
+                    {"email": lifecycle_principal.email},
+                )
+                .mappings()
+                .one()
+            )
+            barrier.wait(timeout=10)
+            row = (
+                connection.execute(
+                    text(
+                        "SELECT * FROM iam.finish_password_authentication_and_issue("
+                        ":attempt,true,:hash,NULL,:session,:csrf)"
+                    ),
+                    {
+                        "attempt": start["attempt_id"],
+                        "hash": start["password_hash"],
+                        "session": session.digest,
+                        "csrf": csrf.digest,
+                    },
+                )
+                .mappings()
+                .one()
+            )
+            issued.update(row)
+
+    def revoke_worker() -> None:
+        barrier.wait(timeout=10)
+        with migrator.begin() as connection:
+            revoke_all(
+                connection,
+                lifecycle_principal.principal_id,
+                lifecycle_principal.principal_id,
+                "LOGIN_RACE",
+                uuid4(),
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(login_worker), executor.submit(revoke_worker)]
+        for future in futures:
+            future.result(timeout=20)
+    with migrator.connect() as connection:
+        row = connection.execute(
+            text(
+                "SELECT s.security_epoch_snapshot,s.revoked_at,p.security_epoch "
+                "FROM iam.auth_sessions s JOIN iam.principals p ON p.id=s.principal_id "
+                "WHERE s.id=:id"
+            ),
+            {"id": issued["session_id"]},
+        ).one()
+    assert row.security_epoch_snapshot == 1 and row.security_epoch == 2
+    assert row.revoked_at is not None
+
+
+def test_issue_vs_revoke_all_uses_principal_serialization_anchor(
+    database_engines: tuple[Engine, Engine], lifecycle_principal: PrincipalFixture
+) -> None:
+    _, migrator = database_engines
+    barrier = Barrier(2)
+    state: dict[str, object] = {}
+
+    def issue_worker() -> None:
+        with migrator.begin() as connection:
+            connection.execute(
+                text("SELECT 1 FROM iam.principals WHERE id=:id FOR UPDATE"),
+                {"id": lifecycle_principal.principal_id},
+            )
+            barrier.wait(timeout=10)
+            _token, row = _internal_issue(connection, lifecycle_principal.principal_id)
+            state.update(row)
+
+    def revoke_worker() -> None:
+        barrier.wait(timeout=10)
+        with migrator.begin() as connection:
+            revoke_all(
+                connection,
+                lifecycle_principal.principal_id,
+                lifecycle_principal.principal_id,
+                "ISSUE_RACE",
+                uuid4(),
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(issue_worker), executor.submit(revoke_worker)]
+        for future in futures:
+            future.result(timeout=20)
+    with migrator.connect() as connection:
+        row = connection.execute(
+            text("SELECT security_epoch_snapshot,revoked_at FROM iam.auth_sessions WHERE id=:id"),
+            {"id": state["session_id"]},
+        ).one()
+    assert row.security_epoch_snapshot == 1 and row.revoked_at is not None
+
+
+def test_password_change_vs_login_rejects_stale_credential_snapshot(
+    database_engines: tuple[Engine, Engine], lifecycle_principal: PrincipalFixture
+) -> None:
+    app, _ = database_engines
+    with app.begin() as connection:
+        initial = authenticate_principal_and_issue(connection, lifecycle_principal.email, PASSWORD)
+    assert initial.issued_session is not None
+    with app.begin() as connection:
+        snapshot = snapshot_password_change(
+            connection,
+            initial.issued_session.session_token,
+            initial.issued_session.csrf_token,
+            SessionKind.NORMAL,
+        )
+    assert snapshot is not None
+    prepared = prepare_password_change(snapshot, PASSWORD, "new password after race")
+    barrier = Barrier(2)
+    outcomes: list[str] = []
+
+    def login_worker() -> None:
+        with app.begin() as connection:
+            start = (
+                connection.execute(
+                    text("SELECT * FROM iam.begin_password_authentication(:email)"),
+                    {"email": lifecycle_principal.email},
+                )
+                .mappings()
+                .one()
+            )
+            barrier.wait(timeout=10)
+            token = generate_session_token()
+            csrf = generate_csrf_token()
+            connection.execute(
+                text(
+                    "SELECT * FROM iam.finish_password_authentication_and_issue("
+                    ":attempt,true,:hash,NULL,:session,:csrf)"
+                ),
+                {
+                    "attempt": start["attempt_id"],
+                    "hash": start["password_hash"],
+                    "session": token.digest,
+                    "csrf": csrf.digest,
+                },
+            ).one()
+            outcomes.append("LOGIN")
+
+    def password_worker() -> None:
+        barrier.wait(timeout=10)
+        try:
+            with app.begin() as connection:
+                apply_password_change(
+                    connection,
+                    prepared,
+                    initial.issued_session.session_token,
+                    initial.issued_session.csrf_token,
+                    SessionKind.NORMAL,
+                    uuid4(),
+                )
+        except LifecycleConflict:
+            outcomes.append("STALE_PRECONDITION")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(login_worker), executor.submit(password_worker)]
+        for future in futures:
+            future.result(timeout=25)
+    assert set(outcomes) == {"LOGIN", "STALE_PRECONDITION"}
+
+
+def test_principal_disable_vs_issue_fails_closed(
+    database_engines: tuple[Engine, Engine], lifecycle_principal: PrincipalFixture
+) -> None:
+    _, migrator = database_engines
+    barrier = Barrier(2)
+
+    def disable_worker() -> str:
+        with migrator.begin() as connection:
+            principal = connection.execute(
+                text("SELECT version_no FROM iam.principals WHERE id=:id FOR UPDATE"),
+                {"id": lifecycle_principal.principal_id},
+            ).one()
+            barrier.wait(timeout=10)
+            return connection.scalar(
+                text("SELECT iam.disable_principal(:id,:version,:id,:correlation,'RACE_DISABLE')"),
+                {
+                    "id": lifecycle_principal.principal_id,
+                    "version": principal.version_no,
+                    "correlation": uuid4(),
+                },
+            )
+
+    def issue_worker() -> str:
+        barrier.wait(timeout=10)
+        try:
+            with migrator.begin() as connection:
+                _internal_issue(connection, lifecycle_principal.principal_id)
+        except DBAPIError:
+            return "DENIED"
+        return "ISSUED"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        disabled = executor.submit(disable_worker)
+        issued = executor.submit(issue_worker)
+        assert disabled.result(timeout=20) == "APPLIED"
+        assert issued.result(timeout=20) == "DENIED"
+
+
+def test_password_change_vs_issue_captures_only_committed_new_epoch(
+    database_engines: tuple[Engine, Engine], lifecycle_principal: PrincipalFixture
+) -> None:
+    app, migrator = database_engines
+    with app.begin() as connection:
+        initial = authenticate_principal_and_issue(connection, lifecycle_principal.email, PASSWORD)
+    assert initial.issued_session is not None
+    with app.begin() as connection:
+        snapshot = snapshot_password_change(
+            connection,
+            initial.issued_session.session_token,
+            initial.issued_session.csrf_token,
+            SessionKind.NORMAL,
+        )
+    assert snapshot is not None
+    prepared = prepare_password_change(snapshot, PASSWORD, "password changed before issue")
+    barrier = Barrier(2)
+    state: dict[str, object] = {}
+
+    def password_worker() -> None:
+        with app.begin() as connection:
+            connection.execute(
+                text("SELECT 1 FROM iam.principals WHERE id=:id FOR UPDATE"),
+                {"id": lifecycle_principal.principal_id},
+            )
+            barrier.wait(timeout=10)
+            result = apply_password_change(
+                connection,
+                prepared,
+                initial.issued_session.session_token,
+                initial.issued_session.csrf_token,
+                SessionKind.NORMAL,
+                uuid4(),
+            )
+            assert result[0] == "APPLIED"
+
+    def issue_worker() -> None:
+        barrier.wait(timeout=10)
+        with migrator.begin() as connection:
+            _token, row = _internal_issue(connection, lifecycle_principal.principal_id)
+            state.update(row)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(password_worker), executor.submit(issue_worker)]
+        for future in futures:
+            future.result(timeout=25)
+    with migrator.connect() as connection:
+        row = connection.execute(
+            text("SELECT security_epoch_snapshot,revoked_at FROM iam.auth_sessions WHERE id=:id"),
+            {"id": state["session_id"]},
+        ).one()
+    assert row.security_epoch_snapshot == 2 and row.revoked_at is None
+
+
+def test_touch_vs_revoke_never_resurrects_session(
+    database_engines: tuple[Engine, Engine], lifecycle_principal: PrincipalFixture
+) -> None:
+    app, migrator = database_engines
+    with migrator.begin() as connection:
+        token, issued = _internal_issue(connection, lifecycle_principal.principal_id)
+        connection.execute(
+            text(
+                "UPDATE iam.auth_sessions SET created_at=clock_timestamp()-interval '7 minutes',"
+                "last_seen_at=clock_timestamp()-interval '6 minutes',"
+                "idle_expires_at=clock_timestamp()+interval '10 minutes',"
+                "absolute_expires_at=clock_timestamp()+interval '11 hours' WHERE id=:id"
+            ),
+            {"id": issued["session_id"]},
+        )
+    barrier = Barrier(2)
+
+    def touch_worker() -> str:
+        barrier.wait(timeout=10)
+        with app.begin() as connection:
+            return touch_session(connection, token)
+
+    def revoke_worker() -> str:
+        barrier.wait(timeout=10)
+        with migrator.begin() as connection:
+            return revoke_one(
+                connection,
+                lifecycle_principal.principal_id,
+                issued["session_id"],
+                "TOUCH_RACE",
+                uuid4(),
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        touched = executor.submit(touch_worker)
+        revoked = executor.submit(revoke_worker)
+        assert touched.result(timeout=20) in {"TOUCHED", "INVALID"}
+        assert revoked.result(timeout=20) == "APPLIED"
+    with app.connect() as connection:
+        assert resolve_session(connection, token) is None
+
+
+def test_conflicting_correlation_does_not_advance_epoch_twice(
+    database_engines: tuple[Engine, Engine], lifecycle_principal: PrincipalFixture
+) -> None:
+    _, migrator = database_engines
+    correlation = uuid4()
+    with migrator.begin() as connection:
+        first = revoke_all(
+            connection,
+            lifecycle_principal.principal_id,
+            lifecycle_principal.principal_id,
+            "FIRST",
+            correlation,
+        )
+        conflict = revoke_all(
+            connection,
+            lifecycle_principal.principal_id,
+            lifecycle_principal.principal_id,
+            "DIFFERENT",
+            correlation,
+        )
+    assert first.result == "APPLIED" and conflict.result == "CORRELATION_CONFLICT"
+    assert conflict.new_epoch == first.new_epoch
