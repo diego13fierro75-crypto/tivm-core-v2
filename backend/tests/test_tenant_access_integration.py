@@ -336,7 +336,7 @@ def tenant_access_case(database_engines: tuple[Engine, Engine]) -> Iterator[Tena
         )
 
 
-def test_0010_catalog_acl_and_tenant_direct_access_are_exact(
+def test_current_head_catalog_acl_and_tenant_direct_access_are_exact(
     database_engines: tuple[Engine, Engine],
 ) -> None:
     app_engine, migration_engine = database_engines
@@ -388,7 +388,7 @@ def test_0010_catalog_acl_and_tenant_direct_access_are_exact(
             False,
         ),
     ]
-    assert tenant_privileges == (False, False, False, False, True, False)
+    assert tenant_privileges == (False, False, False, False, False, False)
     for statement in (
         "SELECT count(*) FROM iam.tenants",
         "INSERT INTO iam.tenants (slug,display_name) VALUES ('blocked-i1c3','blocked')",
