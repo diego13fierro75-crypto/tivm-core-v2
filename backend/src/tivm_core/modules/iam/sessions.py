@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import DBAPIError
 
-from tivm_core.modules.iam.session_models import SessionRevokeReason
+from tivm_core.modules.iam.session_models import SessionKind, SessionRevokeReason
 from tivm_core.modules.iam.session_tokens import (
     digest_token,
     generate_csrf_token,
@@ -63,9 +63,48 @@ class ResolvedSession:
 
     session_id: UUID
     principal_id: UUID
+    email: str
+    display_name: str
+    session_kind: SessionKind
+    version_no: int
+    security_epoch: int
     last_seen_at: datetime
     idle_expires_at: datetime
     absolute_expires_at: datetime
+
+
+def resolve_remediation_session(connection: Connection, raw_token: str) -> ResolvedSession | None:
+    """Resuelve exclusivamente una sesión restringida vigente."""
+    token_digest = digest_token(raw_token)
+    try:
+        row = (
+            connection.execute(
+                text(
+                    "SELECT session_id,principal_id,session_kind,version_no,security_epoch,"
+                    "last_seen_at,idle_expires_at,absolute_expires_at "
+                    "FROM iam.resolve_credential_remediation_session(:digest)"
+                ),
+                {"digest": token_digest},
+            )
+            .mappings()
+            .one_or_none()
+        )
+    except DBAPIError as error:
+        raise SessionPersistenceError("session persistence operation failed") from error
+    if row is None:
+        return None
+    return ResolvedSession(
+        session_id=row["session_id"],
+        principal_id=row["principal_id"],
+        email="",
+        display_name="",
+        session_kind=SessionKind(row["session_kind"]),
+        version_no=row["version_no"],
+        security_epoch=row["security_epoch"],
+        last_seen_at=row["last_seen_at"],
+        idle_expires_at=row["idle_expires_at"],
+        absolute_expires_at=row["absolute_expires_at"],
+    )
 
 
 def _require_transaction(connection: Connection) -> None:
@@ -144,7 +183,8 @@ def resolve_session(connection: Connection, raw_token: str) -> ResolvedSession |
             connection.execute(
                 text(
                     "SELECT session_id, principal_id, last_seen_at, idle_expires_at, "
-                    "absolute_expires_at "
+                    "absolute_expires_at, email, display_name, session_kind, version_no, "
+                    "security_epoch "
                     "FROM iam.resolve_auth_session(:session_token_digest)"
                 ),
                 {"session_token_digest": token_digest},
@@ -163,6 +203,11 @@ def resolve_session(connection: Connection, raw_token: str) -> ResolvedSession |
     return ResolvedSession(
         session_id=row["session_id"],
         principal_id=row["principal_id"],
+        email=row["email"],
+        display_name=row["display_name"],
+        session_kind=SessionKind(row["session_kind"]),
+        version_no=row["version_no"],
+        security_epoch=row["security_epoch"],
         last_seen_at=row["last_seen_at"],
         idle_expires_at=row["idle_expires_at"],
         absolute_expires_at=row["absolute_expires_at"],
@@ -172,26 +217,21 @@ def resolve_session(connection: Connection, raw_token: str) -> ResolvedSession |
 def touch_session(
     connection: Connection,
     raw_token: str,
-    idle_timeout: timedelta = DEFAULT_IDLE_TIMEOUT,
-) -> bool:
+) -> str:
     """Extiende mediante digest una sesión sin aceptar timestamps del llamador."""
     _require_transaction(connection)
     token_digest = digest_token(raw_token)
-    idle_timeout_seconds = _timeout_seconds(idle_timeout, MAX_IDLE_TIMEOUT, "idle timeout")
     persistence_failed = False
     try:
-        result = bool(
+        result = str(
             connection.execute(
-                text("SELECT iam.touch_auth_session(:session_token_digest, :idle_timeout_seconds)"),
-                {
-                    "session_token_digest": token_digest,
-                    "idle_timeout_seconds": idle_timeout_seconds,
-                },
+                text("SELECT iam.touch_auth_session(:session_token_digest)"),
+                {"session_token_digest": token_digest},
             ).scalar_one()
         )
     except DBAPIError:
         persistence_failed = True
-        result = False
+        result = "INVALID"
     if persistence_failed:
         raise SessionPersistenceError("session persistence operation failed")
     return result
@@ -226,6 +266,22 @@ def revoke_session(
     if persistence_failed:
         raise SessionPersistenceError("session persistence operation failed")
     return result
+
+
+def logout_session(connection: Connection, raw_token: str, correlation_id: UUID | str) -> str:
+    """Revoca la sesión actual con evento SESSION_LOGOUT exactamente una vez."""
+    _require_transaction(connection)
+    token_digest = digest_token(raw_token)
+    correlation = _validated_uuid(correlation_id, "correlation_id")
+    try:
+        return str(
+            connection.execute(
+                text("SELECT iam.logout_auth_session(:digest,:correlation_id)"),
+                {"digest": token_digest, "correlation_id": correlation},
+            ).scalar_one()
+        )
+    except DBAPIError as error:
+        raise SessionPersistenceError("session persistence operation failed") from error
 
 
 def validate_session_csrf(

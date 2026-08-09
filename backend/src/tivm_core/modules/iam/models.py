@@ -156,6 +156,7 @@ class Principal(Base):
         ),
         sa.CheckConstraint("status IN ('ACTIVE', 'DISABLED')", name="status"),
         sa.CheckConstraint("version_no >= 1", name="version_no_gte_1"),
+        sa.CheckConstraint("security_epoch >= 1", name="security_epoch_gte_1"),
         {"schema": "iam"},
     )
 
@@ -191,6 +192,12 @@ class Principal(Base):
         nullable=False,
     )
     version_no: Mapped[int] = mapped_column(
+        sa.BigInteger,
+        default=1,
+        server_default=sa.text("1"),
+        nullable=False,
+    )
+    security_epoch: Mapped[int] = mapped_column(
         sa.BigInteger,
         default=1,
         server_default=sa.text("1"),
@@ -244,6 +251,13 @@ class Principal(Base):
         """Mantiene una versión positiva."""
         if value < 1:
             raise ValueError("principal version_no must be at least 1")
+        return value
+
+    @validates("security_epoch")
+    def validate_security_epoch(self, _key: str, value: int) -> int:
+        """Mantiene positivo el epoch global de seguridad."""
+        if value < 1:
+            raise ValueError("principal security_epoch must be at least 1")
         return value
 
 

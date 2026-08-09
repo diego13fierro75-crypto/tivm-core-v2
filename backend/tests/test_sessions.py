@@ -150,6 +150,11 @@ def test_resolve_uses_digest_function_without_direct_table_access() -> None:
             mapping={
                 "session_id": session_id,
                 "principal_id": principal_id,
+                "email": "person@example.com",
+                "display_name": "Person",
+                "session_kind": "NORMAL",
+                "version_no": 1,
+                "security_epoch": 1,
                 "last_seen_at": now,
                 "idle_expires_at": now + timedelta(minutes=30),
                 "absolute_expires_at": now + timedelta(hours=12),
@@ -170,22 +175,16 @@ def test_resolve_uses_digest_function_without_direct_table_access() -> None:
     assert resolve_session(unavailable, "valid-token") is None  # type: ignore[arg-type]
 
 
-def test_touch_uses_digest_and_validated_timeout() -> None:
-    connection = ConnectionStub(ResultStub(True))
+def test_touch_uses_digest_and_server_owned_policy() -> None:
+    connection = ConnectionStub(ResultStub("TOUCHED"))
 
-    updated = touch_session(connection, "valid-token", timedelta(minutes=15))  # type: ignore[arg-type]
+    updated = touch_session(connection, "valid-token")  # type: ignore[arg-type]
 
     sql, parameters = connection.calls[0]
-    assert updated is True
+    assert updated == "TOUCHED"
     assert "iam.touch_auth_session" in sql
     assert "session_id" not in sql
-    assert parameters == {
-        "session_token_digest": digest_token("valid-token"),
-        "idle_timeout_seconds": 900,
-    }
-
-    with pytest.raises(ValueError, match="idle timeout"):
-        touch_session(ConnectionStub(), "valid-token", timedelta(minutes=31))  # type: ignore[arg-type]
+    assert parameters == {"session_token_digest": digest_token("valid-token")}
 
 
 def test_revoke_uses_digest_and_validates_reason() -> None:

@@ -197,6 +197,7 @@ def test_foundation_has_only_the_authorized_iam_models() -> None:
         "iam.membership_roles",
         "iam.password_credentials",
         "iam.principals",
+        "iam.security_events",
         "iam.tenant_role_capabilities",
         "iam.tenant_roles",
         "iam.tenants",

@@ -16,6 +16,7 @@ from tivm_core.modules.iam.role_models import (
     TenantRole,
     TenantRoleCapability,
 )
+from tivm_core.modules.iam.security_event_models import SecurityEvent
 from tivm_core.modules.iam.session_models import AuthSession
 
 config = context.config
@@ -35,6 +36,7 @@ MODELS = (
     TenantRoleCapability,
     MembershipRole,
     AuthorizationRoleEvent,
+    SecurityEvent,
 )
 target_metadata = Base.metadata
 

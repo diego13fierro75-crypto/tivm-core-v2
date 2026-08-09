@@ -25,6 +25,7 @@ EXPECTED_TABLES = {
     "iam.membership_roles",
     "iam.password_credentials",
     "iam.principals",
+    "iam.security_events",
     "iam.tenant_role_capabilities",
     "iam.tenant_roles",
     "iam.tenants",

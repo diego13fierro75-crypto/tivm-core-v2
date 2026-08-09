@@ -76,10 +76,17 @@ class CommitFailingSessionStub(SessionStub):
 @contextmanager
 def client_for_session(session: SessionStub) -> Iterator[TestClient]:
     app.dependency_overrides[get_db_session] = lambda: session
+    original_touch = app.state.session_touch
+
+    async def no_touch(_token: str) -> None:
+        return None
+
+    app.state.session_touch = no_touch
     try:
         with TestClient(app, base_url="https://testserver") as client:
             yield client
     finally:
+        app.state.session_touch = original_touch
         app.dependency_overrides.clear()
 
 
