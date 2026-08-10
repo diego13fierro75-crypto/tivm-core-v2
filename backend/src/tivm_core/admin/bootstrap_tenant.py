@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, TextIO
 from uuid import UUID, uuid5
 
 import sqlalchemy as sa
@@ -16,6 +17,7 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from tivm_core.core.config import get_settings
 from tivm_core.db.session import create_migration_engine
 from tivm_core.modules.iam.models import Principal, Tenant
+from tivm_core.modules.iam.passwords import hash_password, validate_password, verify_password
 
 SOURCE = "BOOTSTRAP"
 ALLOWED_SUCCESS_RESULTS = {"APPLIED", "NO_CHANGE"}
@@ -39,6 +41,16 @@ class BootstrapArguments:
     tenant_display_name: str
     tenant_legal_name: str | None
     reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class InitialPassword:
+    """Secreto de bootstrap validado y excluido de representaciones accidentales."""
+
+    value: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        validate_password(self.value)
 
 
 def _uuidv7(value: str, field_name: str) -> UUID:
@@ -73,6 +85,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--tenant-display-name", required=True)
     parser.add_argument("--tenant-legal-name")
     parser.add_argument("--reason", required=True)
+    parser.add_argument(
+        "--initial-password-stdin",
+        action="store_true",
+        help="read the initial OWNER password from one stdin line instead of prompting",
+    )
     return parser
 
 
@@ -106,6 +123,29 @@ def _validated_arguments(namespace: argparse.Namespace) -> BootstrapArguments:
 
 def _subcorrelation(operation_id: UUID, label: str) -> UUID:
     return uuid5(operation_id, label)
+
+
+def _read_initial_password(
+    *,
+    from_stdin: bool,
+    stdin: TextIO | None = None,
+) -> InitialPassword:
+    """Lee el secreto sin argumentos CLI y conserva espacios significativos."""
+    if from_stdin:
+        stream = sys.stdin if stdin is None else stdin
+        password = stream.readline()
+        if password.endswith("\n"):
+            password = password[:-1]
+            if password.endswith("\r"):
+                password = password[:-1]
+        if stream.read(1) != "":
+            raise ValueError("stdin must contain exactly one password line")
+    else:
+        password = getpass.getpass("Initial OWNER password: ")
+        confirmation = getpass.getpass("Confirm initial OWNER password: ")
+        if password != confirmation:
+            raise ValueError("initial passwords do not match")
+    return InitialPassword(password)
 
 
 def _require_database_contract(connection: Connection) -> None:
@@ -146,6 +186,36 @@ def _create_or_compare_principal(connection: Connection, values: BootstrapArgume
             "principal_id": values.principal_id,
             "email": values.principal_email,
             "display_name": values.principal_display_name,
+        },
+    )
+    return True
+
+
+def _create_or_verify_credential(
+    connection: Connection,
+    principal_id: UUID,
+    initial_password: InitialPassword,
+) -> bool:
+    stored_hash = connection.scalar(
+        sa.text(
+            "SELECT password_hash FROM iam.password_credentials "
+            "WHERE principal_id=:principal_id FOR UPDATE"
+        ),
+        {"principal_id": principal_id},
+    )
+    if stored_hash is not None:
+        if not verify_password(stored_hash, initial_password.value).valid:
+            raise BootstrapConflict("credential conflicts with existing state")
+        return False
+    connection.execute(
+        sa.text(
+            "INSERT INTO iam.password_credentials "
+            "(principal_id,password_hash,must_change_password) "
+            "VALUES (:principal_id,:password_hash,false)"
+        ),
+        {
+            "principal_id": principal_id,
+            "password_hash": hash_password(initial_password.value),
         },
     )
     return True
@@ -199,10 +269,18 @@ def _expect(result: dict[str, Any], allowed: set[str]) -> bool:
     return code == "APPLIED"
 
 
-def bootstrap(connection: Connection, values: BootstrapArguments) -> dict[str, Any]:
+def bootstrap(
+    connection: Connection,
+    values: BootstrapArguments,
+    initial_password: InitialPassword,
+) -> dict[str, Any]:
     """Apply or replay the complete bootstrap within the caller's transaction."""
     _require_database_contract(connection)
     applied = _create_or_compare_principal(connection, values)
+    credential_applied = _create_or_verify_credential(
+        connection, values.principal_id, initial_password
+    )
+    applied = credential_applied or applied
     applied = _create_or_compare_tenant(connection, values) or applied
     common = {
         "tenant_id": values.tenant_id,
@@ -267,19 +345,22 @@ def bootstrap(connection: Connection, values: BootstrapArguments) -> dict[str, A
         "tenant_id": str(values.tenant_id),
         "principal_id": str(values.principal_id),
         "membership_id": str(membership_id),
+        "credential_result": "APPLIED" if credential_applied else "NO_CHANGE",
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     try:
-        values = _validated_arguments(parser.parse_args(argv))
+        namespace = parser.parse_args(argv)
+        values = _validated_arguments(namespace)
+        initial_password = _read_initial_password(from_stdin=namespace.initial_password_stdin)
     except (ValueError, argparse.ArgumentTypeError) as exc:
         parser.error(str(exc))
     engine = create_migration_engine(get_settings())
     try:
         with engine.begin() as connection:
-            result = bootstrap(connection, values)
+            result = bootstrap(connection, values, initial_password)
     except BootstrapConflict:
         print(json.dumps({"result": "CONFLICT"}), file=sys.stderr)
         return 3

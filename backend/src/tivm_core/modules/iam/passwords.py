@@ -32,7 +32,8 @@ class PasswordVerification:
     malformed_hash: bool = False
 
 
-def _validate_password_input(password: str) -> None:
+def validate_password(password: str) -> None:
+    """Valida un secreto con la política canónica sin transformarlo ni hashearlo."""
     if not isinstance(password, str):
         raise ValueError("password must be a string")
     if not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH:
@@ -43,14 +44,14 @@ def _validate_password_input(password: str) -> None:
 
 def hash_password(password: str) -> str:
     """Genera un hash Argon2id codificado con una sal aleatoria."""
-    _validate_password_input(password)
+    validate_password(password)
     return PASSWORD_HASHER.hash(password)
 
 
 def verify_password(password_hash: str, candidate_password: str) -> PasswordVerification:
     """Verifica sin propagar detalles internos de hashes inválidos o no coincidentes."""
     try:
-        _validate_password_input(candidate_password)
+        validate_password(candidate_password)
     except (ValueError, TypeError):
         return PasswordVerification(valid=False, needs_rehash=False)
 

@@ -181,20 +181,73 @@ transaccional del primer OWNER.
 
 ## Estado de I1C.3
 
-I1C.3 tiene completa su implementación técnica y la promoción de la base
-original. El code head y la base original están en `20260801_0010`; su cierre Git
-está asociado al PR #10. La revisión introduce funciones mínimas para listar
-tenants accesibles y comenzar acceso tenant derivando principal y membership
-desde una sesión válida. La aplicación no obtiene lectura directa de
-memberships, roles o capabilities, y el contexto RLS continúa siendo local a
-cada transacción.
+I1C.3 está cerrado e integrado. La revisión `20260801_0010` introdujo funciones
+mínimas para listar tenants accesibles y comenzar acceso tenant derivando
+principal y membership desde una sesión válida. La aplicación no obtiene
+lectura directa de memberships, roles o capabilities, y el contexto RLS
+continúa siendo local a cada transacción.
 
 La API incorpora listado explícito de tenants y consulta del acceso efectivo
 propio. La selección tenant no se persiste en la sesión ni se considera prueba
 de autorización; cada request vuelve a resolver sesión, principal, membership y
 capabilities antes de establecer el contexto tenant.
 
-Las sesiones no están asociadas a un tenant. El rate limiting y el uso
-de `must_change_password` siguen pendientes. Los futuros flujos de cambio o
-reset de contraseña requerirán funciones controladas, sin restaurar lectura
-directa de credenciales. La migración de datos legacy no se ha iniciado.
+## Estado actual de IAM/Core
+
+IAM/Core está cerrado, endurecido y promovido hasta la revisión
+`20260809_0012`. Las sesiones siguen siendo globales y el acceso tenant se
+resuelve de nuevo por petición. El lifecycle de credenciales y sesiones usa
+funciones controladas sin restaurar lectura directa de credenciales al rol de
+aplicación. La migración de datos legacy no se ha iniciado.
+
+## Contrato canónico Cliente/Tenant
+
+En TIVM Core v2, un Cliente operativo corresponde exactamente a un Tenant
+canónico en una relación 1:1. Cliente es el término funcional del producto y
+tenant es el término técnico de aislamiento. La identidad estable y de
+seguridad es `iam.tenants.id`, referenciada como `tenant_id`.
+
+No se creará una tabla paralela `clients` o `customers`. `slug`, `display_name`
+y `legal_name` son atributos descriptivos y nunca sustituyen al UUID como FK o
+identidad de seguridad. Si en el futuro se necesita agrupar varios tenants, la
+agrupación será una entidad superior explícita y no reemplazará `tenant_id`.
+
+## Contrato tenant-aware para módulos futuros
+
+Toda tabla tenant-aware debe declarar `tenant_id UUID NOT NULL`, FK a
+`iam.tenants(id)` con `ON DELETE RESTRICT`, restricciones únicas con alcance
+tenant y FKs compuestas que incluyan `tenant_id` cuando eviten relaciones entre
+tenants. Debe habilitar RLS usando el contexto autorizado, pertenecer a
+`tivm_core_migrator`, negar privilegios a `PUBLIC` y conceder a
+`tivm_core_app` únicamente los privilegios mínimos del módulo.
+
+Las rutas tenant-aware usan `/api/v1/tenants/{tenant_id}/...`, dependen de
+`get_tenant_access_context`, declaran un capability explícito y aplican CSRF en
+mutaciones. El `tenant_id` autorizado proviene del path y no se reemplaza con
+valores de body, query, slug, nombre visible o estado del frontend.
+
+Los servicios llamados desde HTTP reciben `TenantAccessContext` y reutilizan la
+misma `Session`, conexión y transacción que estableció el contexto PostgreSQL.
+No abren otra conexión ni aceptan un `tenant_id` alternativo.
+
+Los jobs e importadores no pueden escribir tablas tenant-aware hasta contar con
+una frontera controlada de ejecución. `set_tenant_context` no es autorización y
+no debe llamarse directamente. El trabajo futuro conservará al menos el UUID
+`tenant_id` y un `correlation_id`; si nace de una acción humana, conservará el
+`actor_principal_id` como iniciador sin inventar identidades técnicas.
+
+## Onboarding inicial y administración diferida
+
+El alta inicial de tenant y OWNER se realiza mediante el comando offline
+`python -m tivm_core.admin.bootstrap_tenant`, ejecutado con el rol migrator y el
+head exacto. El comando crea o valida atómicamente principal, credencial,
+tenant, roles, membership activa y asignación OWNER. La contraseña se solicita
+de forma interactiva o se lee desde una sola línea de stdin mediante
+`--initial-password-stdin`; nunca se acepta como argumento de línea de comandos
+ni se imprime en la salida.
+
+Este bootstrap no es un endpoint administrativo, no debe llamarse desde la web
+y no habilita al rol de aplicación para modificar credenciales. La edición,
+suspensión, archivado y administración runtime de tenants, memberships y roles
+quedan diferidos a un bloque futuro. El primer módulo de negocio no debe crear
+ni modificar tenants ni conectarse como migrator.

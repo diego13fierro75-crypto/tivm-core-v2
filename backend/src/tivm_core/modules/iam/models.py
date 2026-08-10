@@ -30,7 +30,7 @@ class PrincipalStatus(StrEnum):
 
 
 class Tenant(Base):
-    """Raíz de aislamiento organizacional de VulnPlatform."""
+    """Cliente operativo canónico y raíz técnica de aislamiento de TIVM Core v2."""
 
     __tablename__ = "tenants"
     __table_args__ = (

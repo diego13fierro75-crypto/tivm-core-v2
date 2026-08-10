@@ -1,6 +1,7 @@
 """Static and unit contracts for the offline tenant bootstrap command."""
 
 import json
+from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID, uuid5
@@ -11,8 +12,10 @@ from tivm_core.admin.bootstrap_tenant import (
     REQUIRED_DATABASE_REVISION,
     BootstrapArguments,
     BootstrapConflict,
+    InitialPassword,
     _operation_uuid,
     _parser,
+    _read_initial_password,
     _require_database_contract,
     _subcorrelation,
     _validated_arguments,
@@ -22,6 +25,7 @@ COMMAND_FILE = Path(__file__).resolve().parents[1] / "src/tivm_core/admin/bootst
 OPERATION_ID = UUID("018f0000-0000-7000-8000-000000000001")
 PRINCIPAL_ID = UUID("018f0000-0000-7000-8000-000000000002")
 TENANT_ID = UUID("018f0000-0000-7000-8000-000000000003")
+PASSWORD = "correct horse battery staple"
 
 
 def _arguments() -> list[str]:
@@ -60,7 +64,70 @@ def test_parser_exposes_exact_required_arguments() -> None:
         "tenant_display_name",
         "reason",
     }
-    assert "tenant_legal_name" in {action.dest for action in parser._actions}
+    destinations = {action.dest for action in parser._actions}
+    assert "tenant_legal_name" in destinations
+    assert "initial_password_stdin" in destinations
+    assert parser.parse_args(_arguments()).initial_password_stdin is False
+    assert parser.parse_args([*_arguments(), "--initial-password-stdin"]).initial_password_stdin
+
+
+def test_initial_password_repr_never_contains_secret() -> None:
+    secret = InitialPassword(PASSWORD)
+
+    assert PASSWORD not in repr(secret)
+
+
+def test_stdin_password_removes_only_the_line_ending(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    expected = "  password with spaces  "
+
+    lf = _read_initial_password(from_stdin=True, stdin=StringIO(f"{expected}\n"))
+    crlf = _read_initial_password(from_stdin=True, stdin=StringIO(f"{expected}\r\n"))
+    no_newline = _read_initial_password(from_stdin=True, stdin=StringIO(expected))
+
+    assert lf.value == crlf.value == no_newline.value == expected
+    captured = capsys.readouterr()
+    assert expected not in captured.out
+    assert expected not in captured.err
+
+
+def test_stdin_password_rejects_more_than_one_line() -> None:
+    with pytest.raises(ValueError, match="exactly one password line"):
+        _read_initial_password(from_stdin=True, stdin=StringIO(f"{PASSWORD}\nsecond line\n"))
+
+
+def test_interactive_password_requires_matching_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prompts: list[str] = []
+
+    def read_secret(prompt: str) -> str:
+        prompts.append(prompt)
+        return PASSWORD
+
+    monkeypatch.setattr("tivm_core.admin.bootstrap_tenant.getpass.getpass", read_secret)
+
+    secret = _read_initial_password(from_stdin=False)
+
+    assert secret.value == PASSWORD
+    assert len(prompts) == 2
+
+
+def test_interactive_password_rejects_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = iter((PASSWORD, "a different valid password"))
+    monkeypatch.setattr(
+        "tivm_core.admin.bootstrap_tenant.getpass.getpass", lambda _prompt: next(answers)
+    )
+
+    with pytest.raises(ValueError, match="passwords do not match"):
+        _read_initial_password(from_stdin=False)
+
+
+@pytest.mark.parametrize("password", ("short", "x" * 129, "valid password\x00bad"))
+def test_initial_password_uses_canonical_policy(password: str) -> None:
+    with pytest.raises(ValueError):
+        InitialPassword(password)
 
 
 def test_arguments_are_normalized_by_existing_models() -> None:
@@ -122,7 +189,11 @@ def test_command_uses_one_migrator_transaction_and_no_endpoint() -> None:
     assert "commit(" not in source
     assert "FastAPI" not in source
     assert "APIRouter" not in source
-    assert "password_credentials" not in source
+    assert "--initial-password-stdin" in source
+    assert "--initial-password" not in source.replace("--initial-password-stdin", "")
+    assert "os.environ" not in source
+    assert "password_credentials" in source
+    assert "must_change_password" in source
 
 
 def test_database_contract_accepts_current_head_with_migrator() -> None:
@@ -170,6 +241,7 @@ def test_output_contract_is_sanitized() -> None:
     assert '"tenant_id"' in source
     assert '"principal_id"' in source
     assert '"membership_id"' in source
+    assert '"credential_result"' in source
     assert '"result": "CONFLICT"' in source
     assert '"result": "INTERNAL_ERROR"' in source
     assert "print(values.principal_email" not in source
@@ -182,5 +254,6 @@ def test_output_contract_is_sanitized() -> None:
             "tenant_id": str(TENANT_ID),
             "principal_id": str(PRINCIPAL_ID),
             "membership_id": str(PRINCIPAL_ID),
+            "credential_result": "APPLIED",
         }
     )

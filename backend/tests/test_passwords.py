@@ -11,6 +11,7 @@ from tivm_core.modules.iam.passwords import (
     ARGON2_TIME_COST,
     PASSWORD_HASHER,
     hash_password,
+    validate_password,
     verify_password,
 )
 
@@ -31,6 +32,10 @@ def test_hash_password_uses_argon2id_without_plaintext() -> None:
 
     assert password_hash.startswith("$argon2id$")
     assert PASSWORD not in password_hash
+
+
+def test_validate_password_checks_policy_without_transforming_secret() -> None:
+    assert validate_password("  password with spaces  ") is None
 
 
 def test_hash_password_uses_a_random_salt() -> None:
