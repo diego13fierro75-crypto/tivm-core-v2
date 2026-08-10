@@ -627,11 +627,14 @@ BEGIN
   OR (p_expected_kind='NORMAL' AND p_expected_must_change)
   OR (p_expected_kind='CREDENTIAL_REMEDIATION' AND NOT p_expected_must_change) THEN
    RETURN QUERY SELECT 'STALE_PRECONDITION',v_p.id,v_p.security_epoch; RETURN; END IF;
- UPDATE iam.password_credentials SET password_hash=p_new_password_hash,password_changed_at=v_now,
-  must_change_password=false,failed_attempts=0,locked_until=NULL,updated_at=v_now,version_no=version_no+1
- WHERE principal_id=v_p.id;
- UPDATE iam.principals SET security_epoch=v_p.security_epoch+1,version_no=v_p.version_no+1,updated_at=v_now
- WHERE id=v_p.id;
+ UPDATE iam.password_credentials AS credential
+ SET password_hash=p_new_password_hash,password_changed_at=v_now,
+  must_change_password=false,failed_attempts=0,locked_until=NULL,updated_at=v_now,
+  version_no=credential.version_no+1
+ WHERE credential.principal_id=v_p.id;
+ UPDATE iam.principals AS principal
+ SET security_epoch=v_p.security_epoch+1,version_no=v_p.version_no+1,updated_at=v_now
+ WHERE principal.id=v_p.id;
  v_count:=iam.internal_invalidate_principal_sessions(v_p.id,v_p.security_epoch,'PASSWORD_CHANGE');
  INSERT INTO iam.security_events(event_type,actor_principal_id,target_principal_id,target_session_id,
   reason,correlation_id,source,previous_security_epoch,new_security_epoch,

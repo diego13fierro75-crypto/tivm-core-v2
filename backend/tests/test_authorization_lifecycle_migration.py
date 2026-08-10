@@ -99,6 +99,18 @@ def test_locking_and_time_contracts_are_explicit() -> None:
     assert "LEAST(v_now+interval '30 minutes',v_absolute)" in text
 
 
+def test_apply_password_change_qualifies_mutation_identifiers_against_out_parameters() -> None:
+    text = source()
+    apply_sql = text.split('APPLY_PASSWORD_SQL = r"""', 1)[1].split('"""', 1)[0]
+
+    assert "UPDATE iam.password_credentials AS credential" in apply_sql
+    assert "version_no=credential.version_no+1" in apply_sql
+    assert "WHERE credential.principal_id=v_p.id" in apply_sql
+    assert "UPDATE iam.principals AS principal" in apply_sql
+    assert "WHERE principal.id=v_p.id" in apply_sql
+    assert "WHERE principal_id=v_p.id" not in apply_sql
+
+
 def test_historical_revoke_reason_constraint_identity_is_frozen() -> None:
     text = source()
     assert text.count('op.f("ck_auth_sessions_revoke_reason")') == 2
