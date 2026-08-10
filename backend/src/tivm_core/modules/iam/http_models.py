@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from tivm_core.modules.iam.authentication import normalize_email
 from tivm_core.modules.iam.models import PrincipalStatus
-from tivm_core.modules.iam.passwords import MAX_PASSWORD_LENGTH
+from tivm_core.modules.iam.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 
 
 class LoginRequest(BaseModel):
@@ -40,6 +40,28 @@ class PrincipalResponse(BaseModel):
     email: str
     display_name: str
     status: PrincipalStatus
+
+
+class PasswordChangeRequest(BaseModel):
+    """Secretos necesarios para cambio o remediación de credencial."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: SecretStr = Field(max_length=MAX_PASSWORD_LENGTH)
+    new_password: SecretStr = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+
+    @field_validator("current_password", "new_password")
+    @classmethod
+    def validate_password_input(cls, value: SecretStr) -> SecretStr:
+        if "\x00" in value.get_secret_value():
+            raise ValueError("invalid password input")
+        return value
+
+
+class RemediationLoginResponse(BaseModel):
+    """Estado accionable que no expone detalles de la credencial."""
+
+    state: str = "CREDENTIAL_REMEDIATION_REQUIRED"
 
 
 class TenantSummaryResponse(BaseModel):

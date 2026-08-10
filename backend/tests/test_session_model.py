@@ -39,6 +39,7 @@ def test_metadata_contains_exactly_authorized_iam_tables() -> None:
         "iam.membership_roles",
         "iam.password_credentials",
         "iam.principals",
+        "iam.security_events",
         "iam.tenant_role_capabilities",
         "iam.tenant_roles",
         "iam.tenants",
@@ -58,6 +59,8 @@ def test_auth_session_constraints_are_deterministic() -> None:
         "ck_auth_sessions_revoke_reason",
         "ck_auth_sessions_revoked_not_before_created",
         "ck_auth_sessions_session_token_digest_length",
+        "ck_auth_sessions_session_kind",
+        "ck_auth_sessions_security_epoch_snapshot_gte_1",
         "ck_auth_sessions_version_no_gte_1",
         "fk_auth_sessions_principal_id_principals",
         "pk_auth_sessions",
@@ -70,6 +73,7 @@ def test_auth_session_indexes_are_deterministic() -> None:
         "ix_auth_sessions_absolute_expires_at",
         "ix_auth_sessions_idle_expires_at",
         "ix_auth_sessions_principal_id",
+        "ix_auth_sessions_principal_epoch",
         "ix_auth_sessions_revoked_at",
     }
 
@@ -90,6 +94,8 @@ def test_auth_session_columns_defaults_and_fk() -> None:
     assert columns.revoke_reason.type.length == 32
     assert str(columns.updated_at.server_default.arg) == "CURRENT_TIMESTAMP"
     assert str(columns.version_no.server_default.arg) == "1"
+    assert columns.security_epoch_snapshot.nullable is False
+    assert columns.session_kind.type.length == 32
     assert foreign_key.name == "fk_auth_sessions_principal_id_principals"
     assert foreign_key.ondelete == "RESTRICT"
     assert {element.target_fullname for element in foreign_key.elements} == {"iam.principals.id"}

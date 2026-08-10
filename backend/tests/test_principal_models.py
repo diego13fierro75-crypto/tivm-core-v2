@@ -25,6 +25,7 @@ def test_metadata_contains_only_authorized_iam_tables() -> None:
         "iam.membership_roles",
         "iam.password_credentials",
         "iam.principals",
+        "iam.security_events",
         "iam.tenant_role_capabilities",
         "iam.tenant_roles",
         "iam.tenants",
@@ -39,6 +40,7 @@ def test_principal_constraints_are_deterministic() -> None:
         "ck_principals_email_structure",
         "ck_principals_email_trimmed",
         "ck_principals_status",
+        "ck_principals_security_epoch_gte_1",
         "ck_principals_version_no_gte_1",
         "pk_principals",
         "uq_principals_email_normalized",
@@ -59,6 +61,7 @@ def test_principal_column_types_and_defaults() -> None:
     assert str(columns.status.server_default.arg) == "'ACTIVE'"
     assert columns.last_authenticated_at.nullable is True
     assert str(columns.version_no.server_default.arg) == "1"
+    assert str(columns.security_epoch.server_default.arg) == "1"
 
 
 def test_principal_email_is_trimmed_without_changing_readable_case() -> None:

@@ -4,7 +4,7 @@ from collections.abc import Callable, Generator
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -13,7 +13,10 @@ from tivm_core.modules.iam.authentication import AuthenticationPersistenceError
 from tivm_core.modules.iam.http_auth import (
     NO_STORE_HEADERS,
     SESSION_COOKIE_NAME,
+    AuthenticationRequired,
+    CredentialRemediationRequired,
     InvalidSession,
+    _is_restricted_session,
     resolve_authenticated_context,
 )
 from tivm_core.modules.iam.http_models import (
@@ -42,6 +45,7 @@ def _request_error(status_code: int, detail: str) -> HTTPException:
 
 def get_tenant_access_context(
     tenant_id: UUID,
+    request: Request,
     db: DatabaseSession,
     session_token: SessionCookie = None,
 ) -> Generator[TenantAccessContext]:
@@ -50,6 +54,7 @@ def get_tenant_access_context(
         with db.begin():
             connection = db.connection()
             authenticated = resolve_authenticated_context(connection, session_token)
+            request.state.authenticated_activity = True
             if session_token is None:
                 raise TenantAccessPersistenceError("tenant access persistence unavailable")
             access = begin_tenant_access(connection, session_token, tenant_id)
@@ -61,7 +66,10 @@ def get_tenant_access_context(
     except HTTPException:
         raise
     except InvalidSession:
-        raise _request_error(status.HTTP_401_UNAUTHORIZED, "Authentication required") from None
+        if _is_restricted_session(db.connection(), session_token):
+            request.state.authenticated_activity = True
+            raise CredentialRemediationRequired("restricted session") from None
+        raise AuthenticationRequired("invalid session") from None
     except (
         AuthenticationPersistenceError,
         SessionPersistenceError,
@@ -94,6 +102,7 @@ def require_capability(
 
 @router.get("", response_model=TenantListResponse)
 def tenants(
+    request: Request,
     response: Response,
     db: DatabaseSession,
     session_token: SessionCookie = None,
@@ -103,11 +112,15 @@ def tenants(
         with db.begin():
             connection = db.connection()
             resolve_authenticated_context(connection, session_token)
+            request.state.authenticated_activity = True
             if session_token is None:
                 raise TenantAccessPersistenceError("tenant access persistence unavailable")
             accessible = list_accessible_tenants(connection, session_token)
     except InvalidSession:
-        raise _request_error(status.HTTP_401_UNAUTHORIZED, "Authentication required") from None
+        if _is_restricted_session(db.connection(), session_token):
+            request.state.authenticated_activity = True
+            raise CredentialRemediationRequired("restricted session") from None
+        raise AuthenticationRequired("invalid session") from None
     except (
         AuthenticationPersistenceError,
         SessionPersistenceError,

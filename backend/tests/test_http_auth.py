@@ -16,6 +16,7 @@ from tivm_core.main import app
 from tivm_core.modules.iam.authentication import (
     AuthenticationPersistenceError,
     AuthenticationResult,
+    LoginResult,
 )
 from tivm_core.modules.iam.authentication_models import AuthenticationOutcome
 from tivm_core.modules.iam.http_auth import (
@@ -24,6 +25,7 @@ from tivm_core.modules.iam.http_auth import (
     CSRF_PROTECTED_METHODS,
     SESSION_COOKIE_NAME,
     AuthenticatedContext,
+    InvalidSession,
     csrf_tokens_match,
     delete_auth_cookies,
     logout,
@@ -31,6 +33,8 @@ from tivm_core.modules.iam.http_auth import (
     set_auth_cookies,
 )
 from tivm_core.modules.iam.models import PrincipalStatus
+from tivm_core.modules.iam.security_lifecycle import LifecyclePersistenceError
+from tivm_core.modules.iam.session_models import SessionKind
 from tivm_core.modules.iam.sessions import IssuedSession, SessionPersistenceError
 
 
@@ -60,10 +64,17 @@ def client() -> TestClient:
 @contextmanager
 def client_for_session(session: SessionStub) -> Iterator[TestClient]:
     app.dependency_overrides[get_db_session] = lambda: session
+    original_touch = app.state.session_touch
+
+    async def no_touch(_token: str) -> None:
+        return None
+
+    app.state.session_touch = no_touch
     try:
         with TestClient(app, base_url="https://testserver") as test_client:
             yield test_client
     finally:
+        app.state.session_touch = original_touch
         app.dependency_overrides.clear()
 
 
@@ -85,9 +96,13 @@ def test_auth_routes_are_registered_once_with_exact_contract() -> None:
     assert list(schema["paths"]).count("/api/v1/auth/login") == 1
     assert list(schema["paths"]).count("/api/v1/auth/logout") == 1
     assert list(schema["paths"]).count("/api/v1/auth/me") == 1
+    assert list(schema["paths"]).count("/api/v1/auth/password/change") == 1
+    assert list(schema["paths"]).count("/api/v1/auth/password/remediate") == 1
     assert set(schema["paths"]["/api/v1/auth/login"]) == {"post"}
     assert set(schema["paths"]["/api/v1/auth/logout"]) == {"post"}
     assert set(schema["paths"]["/api/v1/auth/me"]) == {"get"}
+    assert set(schema["paths"]["/api/v1/auth/password/change"]) == {"post"}
+    assert set(schema["paths"]["/api/v1/auth/password/remediate"]) == {"post"}
     me_parameters = schema["paths"]["/api/v1/auth/me"]["get"]["parameters"]
     logout_parameters = schema["paths"]["/api/v1/auth/logout"]["post"]["parameters"]
     assert {(item["name"], item["in"]) for item in me_parameters} == {
@@ -190,14 +205,13 @@ def test_login_success_sets_secure_cookies_without_body(
     principal_id = uuid4()
     issued = issued_session()
     monkeypatch.setattr(
-        "tivm_core.modules.iam.http_auth.authenticate_principal",
-        lambda *_args: AuthenticationResult(
-            True,
-            principal_id,
-            AuthenticationOutcome.SUCCESS,
+        "tivm_core.modules.iam.http_auth.authenticate_principal_and_issue",
+        lambda *_args: LoginResult(
+            AuthenticationResult(True, principal_id, AuthenticationOutcome.SUCCESS),
+            SessionKind.NORMAL,
+            issued,
         ),
     )
-    monkeypatch.setattr("tivm_core.modules.iam.http_auth.issue_session", lambda *_args: issued)
 
     response = client.post(
         "/api/v1/auth/login",
@@ -217,11 +231,9 @@ def test_login_failure_is_generic_and_sets_no_cookies(
 ) -> None:
     session = SessionStub()
     monkeypatch.setattr(
-        "tivm_core.modules.iam.http_auth.authenticate_principal",
-        lambda *_args: AuthenticationResult(
-            False,
-            None,
-            AuthenticationOutcome.FAILURE,
+        "tivm_core.modules.iam.http_auth.authenticate_principal_and_issue",
+        lambda *_args: LoginResult(
+            AuthenticationResult(False, None, AuthenticationOutcome.FAILURE), None, None
         ),
     )
 
@@ -240,6 +252,46 @@ def test_login_failure_is_generic_and_sets_no_cookies(
     assert session.completed_transactions == 1
 
 
+def test_login_must_change_issues_only_restricted_state(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issued = issued_session()
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.authenticate_principal_and_issue",
+        lambda *_args: LoginResult(
+            AuthenticationResult(True, uuid4(), AuthenticationOutcome.SUCCESS),
+            SessionKind.CREDENTIAL_REMEDIATION,
+            issued,
+        ),
+    )
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"email": "person@example.com", "password": "secret value"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"state": "CREDENTIAL_REMEDIATION_REQUIRED"}
+    assert response.cookies[SESSION_COOKIE_NAME] == issued.session_token
+
+
+def test_restricted_session_on_me_is_actionable_forbidden(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.resolve_authenticated_context",
+        lambda *_args: (_ for _ in ()).throw(InvalidSession("restricted")),
+    )
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth._is_restricted_session", lambda *_args: True
+    )
+    client.cookies.set(SESSION_COOKIE_NAME, "restricted-session")
+    response = client.get("/api/v1/auth/me")
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": "Credential remediation required",
+        "code": "CREDENTIAL_REMEDIATION_REQUIRED",
+    }
+
+
 def test_login_persistence_failure_is_generic_service_unavailable(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -247,7 +299,9 @@ def test_login_persistence_failure_is_generic_service_unavailable(
     def unavailable(*_args):
         raise AuthenticationPersistenceError("hidden database detail")
 
-    monkeypatch.setattr("tivm_core.modules.iam.http_auth.authenticate_principal", unavailable)
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.authenticate_principal_and_issue", unavailable
+    )
 
     response = client.post(
         "/api/v1/auth/login",
@@ -302,14 +356,13 @@ def test_login_commit_failure_sets_no_cookies(
     internal_id = uuid4()
     hidden_detail = f"commit failed {internal_id} {issued.session_token}"
     monkeypatch.setattr(
-        "tivm_core.modules.iam.http_auth.authenticate_principal",
-        lambda *_args: AuthenticationResult(
-            True,
-            internal_id,
-            AuthenticationOutcome.SUCCESS,
+        "tivm_core.modules.iam.http_auth.authenticate_principal_and_issue",
+        lambda *_args: LoginResult(
+            AuthenticationResult(True, internal_id, AuthenticationOutcome.SUCCESS),
+            SessionKind.NORMAL,
+            issued,
         ),
     )
-    monkeypatch.setattr("tivm_core.modules.iam.http_auth.issue_session", lambda *_args: issued)
 
     with client_for_session(SessionStub(SQLAlchemyError(hidden_detail))) as test_client:
         response = test_client.post(
@@ -332,20 +385,14 @@ def test_login_session_issue_failure_rolls_back_authentication_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = SessionStub()
-    principal_id = uuid4()
-    monkeypatch.setattr(
-        "tivm_core.modules.iam.http_auth.authenticate_principal",
-        lambda *_args: AuthenticationResult(
-            True,
-            principal_id,
-            AuthenticationOutcome.SUCCESS,
-        ),
-    )
 
     def unavailable(*_args):
         raise SessionPersistenceError("hidden session detail")
 
-    monkeypatch.setattr("tivm_core.modules.iam.http_auth.issue_session", unavailable)
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.authenticate_principal_and_issue",
+        unavailable,
+    )
 
     with client_for_session(session) as test_client:
         response = test_client.post(
@@ -412,9 +459,9 @@ def test_logout_requires_matching_and_server_validated_csrf(
 
     def revoke(*args):
         revoke_calls.append(args)
-        return True
+        return "APPLIED"
 
-    monkeypatch.setattr("tivm_core.modules.iam.http_auth.revoke_session", revoke)
+    monkeypatch.setattr("tivm_core.modules.iam.http_auth.logout_session", revoke)
 
     client.cookies.set(SESSION_COOKIE_NAME, "runtime-session-token")
     client.cookies.set(CSRF_COOKIE_NAME, "runtime-csrf-token")
@@ -444,7 +491,7 @@ def test_logout_csrf_mismatch_does_not_validate_or_revoke(
         lambda *args: validate_calls.append(args),
     )
     monkeypatch.setattr(
-        "tivm_core.modules.iam.http_auth.revoke_session",
+        "tivm_core.modules.iam.http_auth.logout_session",
         lambda *args: revoke_calls.append(args),
     )
 
@@ -472,7 +519,7 @@ def test_logout_rejects_server_side_csrf_mismatch_without_revoking(
     )
     revoke_calls: list[object] = []
     monkeypatch.setattr(
-        "tivm_core.modules.iam.http_auth.revoke_session",
+        "tivm_core.modules.iam.http_auth.logout_session",
         lambda *args: revoke_calls.append(args),
     )
     client.cookies.set(SESSION_COOKIE_NAME, "runtime-session-token")
@@ -519,7 +566,7 @@ def test_logout_invalid_csrf_values_return_403_without_persistence_calls(
         lambda *args: validate_calls.append(args),
     )
     monkeypatch.setattr(
-        "tivm_core.modules.iam.http_auth.revoke_session",
+        "tivm_core.modules.iam.http_auth.logout_session",
         lambda *args: revoke_calls.append(args),
     )
     client.cookies.set(SESSION_COOKIE_NAME, "runtime-session-token")
@@ -563,7 +610,7 @@ def test_logout_commit_failure_does_not_delete_cookies(
     monkeypatch.setattr(
         "tivm_core.modules.iam.http_auth.validate_session_csrf", lambda *_args: True
     )
-    monkeypatch.setattr("tivm_core.modules.iam.http_auth.revoke_session", lambda *_args: True)
+    monkeypatch.setattr("tivm_core.modules.iam.http_auth.logout_session", lambda *_args: "APPLIED")
 
     with client_for_session(SessionStub(SQLAlchemyError(hidden_detail))) as test_client:
         test_client.cookies.set(SESSION_COOKIE_NAME, session_token)
@@ -582,3 +629,44 @@ def test_logout_commit_failure_does_not_delete_cookies(
     for sensitive in (str(internal_id), session_token, csrf_token, hidden_detail):
         assert sensitive not in response.text
         assert sensitive not in str(response.headers)
+
+
+def test_password_change_post_commit_issue_failure_keeps_mutation_success(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    principal_id = uuid4()
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.snapshot_password_change",
+        lambda *_args: object(),
+    )
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.prepare_password_change",
+        lambda *_args: object(),
+    )
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.apply_password_change",
+        lambda *_args: ("APPLIED", principal_id, 2),
+    )
+
+    def issue_failure(*_args):
+        raise LifecyclePersistenceError("hidden post-commit failure")
+
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_auth.issue_after_password_change", issue_failure
+    )
+    client.cookies.set(SESSION_COOKIE_NAME, "session-token")
+    client.cookies.set(CSRF_COOKIE_NAME, "csrf-token")
+    response = client.post(
+        "/api/v1/auth/password/change",
+        headers={"X-CSRF-Token": "csrf-token", "X-Correlation-ID": str(uuid4())},
+        json={
+            "current_password": "current-password-value",
+            "new_password": "new-password-value",
+        },
+    )
+    assert response.status_code == 204
+    assert response.content == b""
+    deletion_headers = response.headers.get_list("set-cookie")
+    assert len(deletion_headers) == 2
+    assert all("Max-Age=0" in value for value in deletion_headers)
+    assert "hidden post-commit failure" not in str(response.headers)

@@ -20,6 +20,19 @@ class SessionRevokeReason(StrEnum):
     PASSWORD_CHANGE = "PASSWORD_CHANGE"
     ADMIN = "ADMIN"
     EXPIRED = "EXPIRED"
+    PASSWORD_RESET = "PASSWORD_RESET"
+    PRINCIPAL_DISABLED = "PRINCIPAL_DISABLED"
+    CREDENTIAL_REMEDIATION = "CREDENTIAL_REMEDIATION"
+    REVOKE_ONE = "REVOKE_ONE"
+    REVOKE_ALL = "REVOKE_ALL"
+    SECURITY_UPGRADE = "SECURITY_UPGRADE"
+
+
+class SessionKind(StrEnum):
+    """Modos de sesión mutuamente excluyentes."""
+
+    NORMAL = "NORMAL"
+    CREDENTIAL_REMEDIATION = "CREDENTIAL_REMEDIATION"
 
 
 class AuthSession(Base):
@@ -81,11 +94,19 @@ class AuthSession(Base):
         ),
         sa.CheckConstraint(
             "revoke_reason IS NULL OR revoke_reason IN "
-            "('LOGOUT', 'REPLACED', 'PASSWORD_CHANGE', 'ADMIN', 'EXPIRED')",
+            "('LOGOUT', 'REPLACED', 'PASSWORD_CHANGE', 'ADMIN', 'EXPIRED', "
+            "'PASSWORD_RESET', 'PRINCIPAL_DISABLED', 'CREDENTIAL_REMEDIATION', "
+            "'REVOKE_ONE', 'REVOKE_ALL', 'SECURITY_UPGRADE')",
             name="revoke_reason",
         ),
+        sa.CheckConstraint(
+            "session_kind IN ('NORMAL', 'CREDENTIAL_REMEDIATION')",
+            name="session_kind",
+        ),
+        sa.CheckConstraint("security_epoch_snapshot >= 1", name="security_epoch_snapshot_gte_1"),
         sa.CheckConstraint("version_no >= 1", name="version_no_gte_1"),
         sa.Index("ix_auth_sessions_principal_id", "principal_id"),
+        sa.Index("ix_auth_sessions_principal_epoch", "principal_id", "security_epoch_snapshot"),
         sa.Index("ix_auth_sessions_idle_expires_at", "idle_expires_at"),
         sa.Index("ix_auth_sessions_absolute_expires_at", "absolute_expires_at"),
         sa.Index("ix_auth_sessions_revoked_at", "revoked_at"),
@@ -98,6 +119,12 @@ class AuthSession(Base):
         nullable=False,
     )
     principal_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    security_epoch_snapshot: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    session_kind: Mapped[str] = mapped_column(
+        sa.String(32),
+        default=SessionKind.NORMAL.value,
+        nullable=False,
+    )
     session_token_digest: Mapped[bytes] = mapped_column(BYTEA, nullable=False)
     csrf_token_digest: Mapped[bytes] = mapped_column(BYTEA, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -163,6 +190,23 @@ class AuthSession(Base):
         """Acepta solo motivos explícitos de revocación."""
         if value is not None and value not in SessionRevokeReason:
             raise ValueError("invalid session revoke reason")
+        return value
+
+    @validates("session_kind")
+    def validate_session_kind(self, _key: str, value: str) -> str:
+        """Acepta únicamente clases cerradas de sesión."""
+        if value not in SessionKind:
+            raise ValueError("invalid session kind")
+        return value
+
+    @validates("security_epoch_snapshot")
+    def validate_security_epoch_snapshot(self, _key: str, value: int) -> int:
+        """Valida el snapshot inmutable del epoch del principal."""
+        if value < 1:
+            raise ValueError("session security epoch must be at least 1")
+        current_value = getattr(self, "security_epoch_snapshot", None)
+        if current_value is not None and current_value != value:
+            raise ValueError("session security epoch is immutable")
         return value
 
     @validates("version_no")

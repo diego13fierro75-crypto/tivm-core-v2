@@ -2,14 +2,18 @@
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import UUID, uuid5
 
 import pytest
 
 from tivm_core.admin.bootstrap_tenant import (
+    REQUIRED_DATABASE_REVISION,
     BootstrapArguments,
+    BootstrapConflict,
     _operation_uuid,
     _parser,
+    _require_database_contract,
     _subcorrelation,
     _validated_arguments,
 )
@@ -112,12 +116,38 @@ def test_command_uses_one_migrator_transaction_and_no_endpoint() -> None:
     source = COMMAND_FILE.read_text(encoding="utf-8")
     assert source.count("with engine.begin() as connection") == 1
     assert "create_migration_engine" in source
-    assert "20260801_0010" in source
+    assert REQUIRED_DATABASE_REVISION == "20260801_0011"
+    assert "REQUIRED_DATABASE_REVISION" in source
     assert "tivm_core_migrator" in source
     assert "commit(" not in source
     assert "FastAPI" not in source
     assert "APIRouter" not in source
     assert "password_credentials" not in source
+
+
+def test_database_contract_accepts_current_head_with_migrator() -> None:
+    connection = Mock()
+    connection.execute.return_value.one.return_value = (
+        REQUIRED_DATABASE_REVISION,
+        "tivm_core_migrator",
+    )
+
+    _require_database_contract(connection)
+
+
+@pytest.mark.parametrize(
+    ("revision", "user"),
+    [
+        ("20260801_0010", "tivm_core_migrator"),
+        (REQUIRED_DATABASE_REVISION, "tivm_core_app"),
+    ],
+)
+def test_database_contract_rejects_stale_head_or_non_migrator(revision: str, user: str) -> None:
+    connection = Mock()
+    connection.execute.return_value.one.return_value = (revision, user)
+
+    with pytest.raises(BootstrapConflict, match="database contract mismatch"):
+        _require_database_contract(connection)
 
 
 def test_command_reuses_lifecycle_functions_in_required_order() -> None:

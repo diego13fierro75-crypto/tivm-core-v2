@@ -31,7 +31,12 @@ from tivm_core.modules.iam.role_models import (
     TenantRoleCode,
     TenantRoleStatus,
 )
-from tivm_core.modules.iam.session_models import AuthSession, SessionRevokeReason
+from tivm_core.modules.iam.security_event_models import (
+    SecurityEvent,
+    SecurityEventSource,
+    SecurityEventType,
+)
+from tivm_core.modules.iam.session_models import AuthSession, SessionKind, SessionRevokeReason
 from tivm_core.modules.iam.tenant_access import AccessibleTenant, TenantAccessContext
 
 __all__ = [
@@ -55,6 +60,10 @@ __all__ = [
     "Principal",
     "PrincipalStatus",
     "SessionRevokeReason",
+    "SessionKind",
+    "SecurityEvent",
+    "SecurityEventSource",
+    "SecurityEventType",
     "Tenant",
     "TenantAccessContext",
     "TenantRole",

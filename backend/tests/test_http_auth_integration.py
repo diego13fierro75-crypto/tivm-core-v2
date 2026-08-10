@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from tivm_core.main import app
+from tivm_core.modules.iam.authentication import authenticate_principal_and_issue
 from tivm_core.modules.iam.http_auth import CSRF_COOKIE_NAME, SESSION_COOKIE_NAME
 from tivm_core.modules.iam.passwords import hash_password
 from tivm_core.modules.iam.session_tokens import digest_token
@@ -57,6 +58,13 @@ def temporary_http_principal(
     finally:
         if principal_id is not None:
             with migration_engine.begin() as connection:
+                # This fixture owns the principal and its complete isolated audit graph.
+                connection.execute(
+                    text(
+                        "DELETE FROM iam.security_events WHERE target_principal_id = :principal_id"
+                    ),
+                    {"principal_id": principal_id},
+                )
                 connection.execute(
                     text(
                         "DELETE FROM iam.authentication_attempts WHERE principal_id = :principal_id"
@@ -330,23 +338,25 @@ def test_issue_session_failure_rolls_back_successful_authentication_state(
             {"principal_id": temporary_http_principal.principal_id},
         )
 
-    issue_reached = False
+    atomic_finish_reached = False
 
-    def unavailable_issue_session(*_args, **_kwargs):
-        nonlocal issue_reached
-        issue_reached = True
+    def unavailable_atomic_finish(*args, **kwargs):
+        nonlocal atomic_finish_reached
+        result = authenticate_principal_and_issue(*args, **kwargs)
+        assert result.issued_session is not None
+        atomic_finish_reached = True
         raise SessionPersistenceError("session persistence unavailable")
 
     monkeypatch.setattr(
-        "tivm_core.modules.iam.http_auth.issue_session",
-        unavailable_issue_session,
+        "tivm_core.modules.iam.http_auth.authenticate_principal_and_issue",
+        unavailable_atomic_finish,
     )
     with https_client() as client:
         response = login(client, temporary_http_principal)
         assert SESSION_COOKIE_NAME not in client.cookies
         assert CSRF_COOKIE_NAME not in client.cookies
 
-    assert issue_reached is True
+    assert atomic_finish_reached is True
     assert response.status_code == 503
     assert response.json() == {"detail": "Service unavailable"}
     assert response.headers["cache-control"] == "no-store"
@@ -502,11 +512,6 @@ def test_me_rejects_missing_fake_revoked_expired_and_disabled_sessions(
             )
         assert client.get("/api/v1/auth/me").status_code == 401
 
-        with migration_engine.begin() as connection:
-            connection.execute(
-                text("DELETE FROM iam.auth_sessions WHERE principal_id = :principal_id"),
-                {"principal_id": temporary_http_principal.principal_id},
-            )
         client.cookies.clear()
         assert login(client, temporary_http_principal).status_code == 204
         with migration_engine.begin() as connection:
@@ -525,11 +530,6 @@ def test_me_rejects_missing_fake_revoked_expired_and_disabled_sessions(
             )
         assert client.get("/api/v1/auth/me").status_code == 401
 
-        with migration_engine.begin() as connection:
-            connection.execute(
-                text("DELETE FROM iam.auth_sessions WHERE principal_id = :principal_id"),
-                {"principal_id": temporary_http_principal.principal_id},
-            )
         client.cookies.clear()
         assert login(client, temporary_http_principal).status_code == 204
         with migration_engine.begin() as connection:
@@ -581,14 +581,13 @@ def test_logout_revokes_with_logout_reason_and_deletes_cookies(
         assert resolve_session(connection, session_token) is None
 
 
-def test_disabled_principal_can_logout_without_becoming_authenticated(
+def test_disabled_principal_logout_is_unauthorized_and_deletes_cookies(
     database_engines: tuple[Engine, Engine],
     temporary_http_principal: TemporaryPrincipal,
 ) -> None:
-    app_engine, migration_engine = database_engines
+    _, migration_engine = database_engines
     with https_client() as client:
         assert login(client, temporary_http_principal).status_code == 204
-        session_token = client.cookies[SESSION_COOKIE_NAME]
         csrf_token = client.cookies[CSRF_COOKIE_NAME]
         with migration_engine.begin() as connection:
             connection.execute(
@@ -596,7 +595,6 @@ def test_disabled_principal_can_logout_without_becoming_authenticated(
                 {"principal_id": temporary_http_principal.principal_id},
             )
 
-        assert client.get("/api/v1/auth/me").status_code == 401
         response = client.post(
             "/api/v1/auth/logout",
             headers={"X-CSRF-Token": csrf_token},
@@ -604,7 +602,8 @@ def test_disabled_principal_can_logout_without_becoming_authenticated(
         assert SESSION_COOKIE_NAME not in client.cookies
         assert CSRF_COOKIE_NAME not in client.cookies
 
-    assert response.status_code == 204
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Authentication required"}
     with migration_engine.connect() as connection:
         state = connection.execute(
             text(
@@ -613,10 +612,143 @@ def test_disabled_principal_can_logout_without_becoming_authenticated(
             ),
             {"principal_id": temporary_http_principal.principal_id},
         ).one()
+        logout_events = connection.scalar(
+            text(
+                "SELECT count(*) FROM iam.security_events "
+                "WHERE target_principal_id = :principal_id "
+                "AND event_type = 'SESSION_LOGOUT'"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        )
+    assert state.revoked_at is None
+    assert state.revoke_reason is None
+    assert logout_events == 0
+
+
+@pytest.mark.parametrize("invalid_state", ["REVOKED", "EXPIRED", "STALE_EPOCH"])
+def test_invalid_session_logout_is_uniform_and_preserves_historical_state(
+    database_engines: tuple[Engine, Engine],
+    temporary_http_principal: TemporaryPrincipal,
+    invalid_state: str,
+) -> None:
+    _, migration_engine = database_engines
+    with https_client() as client:
+        assert login(client, temporary_http_principal).status_code == 204
+        session_token = client.cookies[SESSION_COOKIE_NAME]
+        csrf_token = client.cookies[CSRF_COOKIE_NAME]
+        session_digest = digest_token(session_token)
+        with migration_engine.begin() as connection:
+            if invalid_state == "REVOKED":
+                connection.execute(
+                    text(
+                        "UPDATE iam.auth_sessions SET revoked_at = clock_timestamp(), "
+                        "revoke_reason = 'ADMIN', updated_at = clock_timestamp(), "
+                        "version_no = version_no + 1 WHERE session_token_digest = :digest"
+                    ),
+                    {"digest": session_digest},
+                )
+            elif invalid_state == "EXPIRED":
+                connection.execute(
+                    text(
+                        "WITH test_clock AS (SELECT clock_timestamp() AS now) "
+                        "UPDATE iam.auth_sessions SET "
+                        "created_at = test_clock.now - INTERVAL '3 minutes', "
+                        "last_seen_at = test_clock.now - INTERVAL '2 minutes', "
+                        "idle_expires_at = test_clock.now - INTERVAL '1 minute', "
+                        "absolute_expires_at = test_clock.now + INTERVAL '1 hour' "
+                        "FROM test_clock "
+                        "WHERE session_token_digest = :digest"
+                    ),
+                    {"digest": session_digest},
+                )
+            else:
+                connection.execute(
+                    text(
+                        "UPDATE iam.principals SET security_epoch = security_epoch + 1, "
+                        "version_no = version_no + 1 WHERE id = :principal_id"
+                    ),
+                    {"principal_id": temporary_http_principal.principal_id},
+                )
+
+        response = client.post(
+            "/api/v1/auth/logout",
+            headers={"X-CSRF-Token": csrf_token},
+        )
+        assert SESSION_COOKIE_NAME not in client.cookies
+        assert CSRF_COOKIE_NAME not in client.cookies
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Authentication required"}
+    with migration_engine.connect() as connection:
+        state = connection.execute(
+            text(
+                "SELECT revoked_at, revoke_reason FROM iam.auth_sessions "
+                "WHERE session_token_digest = :digest"
+            ),
+            {"digest": session_digest},
+        ).one()
+        logout_events = connection.scalar(
+            text(
+                "SELECT count(*) FROM iam.security_events "
+                "WHERE target_principal_id = :principal_id "
+                "AND event_type = 'SESSION_LOGOUT'"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        )
+    if invalid_state == "REVOKED":
+        assert state.revoked_at is not None
+        assert state.revoke_reason == "ADMIN"
+    else:
+        assert state.revoked_at is None
+        assert state.revoke_reason is None
+    assert logout_events == 0
+
+
+def test_valid_restricted_session_can_logout(
+    database_engines: tuple[Engine, Engine],
+    temporary_http_principal: TemporaryPrincipal,
+) -> None:
+    _, migration_engine = database_engines
+    with migration_engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE iam.password_credentials SET must_change_password = true, "
+                "version_no = version_no + 1 WHERE principal_id = :principal_id"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        )
+
+    with https_client() as client:
+        login_response = login(client, temporary_http_principal)
+        assert login_response.status_code == 200
+        assert login_response.json() == {"state": "CREDENTIAL_REMEDIATION_REQUIRED"}
+        csrf_token = client.cookies[CSRF_COOKIE_NAME]
+        response = client.post(
+            "/api/v1/auth/logout",
+            headers={"X-CSRF-Token": csrf_token},
+        )
+
+    assert response.status_code == 204
+    with migration_engine.connect() as connection:
+        state = connection.execute(
+            text(
+                "SELECT session_kind, revoked_at, revoke_reason FROM iam.auth_sessions "
+                "WHERE principal_id = :principal_id"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        ).one()
+        logout_events = connection.scalar(
+            text(
+                "SELECT count(*) FROM iam.security_events "
+                "WHERE target_principal_id = :principal_id "
+                "AND event_type = 'SESSION_LOGOUT'"
+            ),
+            {"principal_id": temporary_http_principal.principal_id},
+        )
+    assert state.session_kind == "CREDENTIAL_REMEDIATION"
     assert state.revoked_at is not None
     assert state.revoke_reason == "LOGOUT"
-    with app_engine.connect() as connection:
-        assert resolve_session(connection, session_token) is None
+    assert logout_events == 1
 
 
 @pytest.mark.parametrize("case", ["missing_header", "missing_cookie", "mismatch"])
@@ -697,7 +829,7 @@ def test_csrf_function_catalog_and_existing_table_privileges(
     assert tuple(function) == (
         "tivm_core_migrator",
         True,
-        "v",
+        "s",
         ["search_path=pg_catalog"],
         True,
         False,

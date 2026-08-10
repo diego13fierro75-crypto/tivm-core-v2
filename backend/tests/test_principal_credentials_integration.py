@@ -169,19 +169,22 @@ def test_direct_sql_rejects_invalid_password_hash(
             transaction.rollback()
 
 
-def test_application_can_still_read_principal(
+def test_application_cannot_read_principal_directly(
     database_engines: tuple[Engine, Engine],
     temporary_principal: TemporaryPrincipal,
 ) -> None:
     app_engine, _ = database_engines
 
     with app_engine.connect() as connection:
-        principal_id = connection.scalar(
-            text("SELECT id FROM iam.principals WHERE id = :principal_id"),
-            {"principal_id": temporary_principal.principal_id},
-        )
-
-    assert principal_id == temporary_principal.principal_id
+        transaction = connection.begin()
+        try:
+            with pytest.raises(DBAPIError):
+                connection.execute(
+                    text("SELECT id FROM iam.principals WHERE id = :principal_id"),
+                    {"principal_id": temporary_principal.principal_id},
+                )
+        finally:
+            transaction.rollback()
 
 
 @pytest.mark.parametrize(
@@ -394,9 +397,7 @@ def test_authentication_table_catalog_security(
         ("principals", "tivm_core_migrator", False, False),
     }
     assert all(row.public_has_privilege is False for row in table_state)
-    assert {(row.table_name, row.privilege_type) for row in app_privileges} == {
-        ("principals", "SELECT"),
-    }
+    assert {(row.table_name, row.privilege_type) for row in app_privileges} == set()
     assert credential_privileges == {
         "SELECT": False,
         "INSERT": False,

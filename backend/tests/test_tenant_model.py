@@ -20,6 +20,7 @@ def test_metadata_contains_tenant_and_authorized_authentication_models() -> None
         "iam.membership_roles",
         "iam.password_credentials",
         "iam.principals",
+        "iam.security_events",
         "iam.tenant_role_capabilities",
         "iam.tenant_roles",
         "iam.tenants",

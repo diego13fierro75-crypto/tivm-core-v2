@@ -6,9 +6,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from tivm_core.db.health import database_is_ready
-from tivm_core.modules.iam.http_auth import NO_STORE_HEADERS
+from tivm_core.modules.iam.http_auth import (
+    NO_STORE_HEADERS,
+    AuthenticationRequired,
+    CredentialRemediationRequired,
+    authentication_required_response,
+)
 from tivm_core.modules.iam.http_auth import router as iam_auth_router
 from tivm_core.modules.iam.http_tenants import router as iam_tenant_router
+from tivm_core.modules.iam.session_touch import SlidingSessionTouchMiddleware, _touch
 
 app = FastAPI(
     title="VulnPlatform",
@@ -18,8 +24,33 @@ app = FastAPI(
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
 )
+app.add_middleware(SlidingSessionTouchMiddleware)
+app.state.session_touch = _touch
 app.include_router(iam_auth_router)
 app.include_router(iam_tenant_router)
+
+
+@app.exception_handler(AuthenticationRequired)
+async def authentication_required_handler(
+    _request: Request, _error: AuthenticationRequired
+) -> Response:
+    """Uniforma sesión inválida y elimina cookies en rutas tenant."""
+    return authentication_required_response()
+
+
+@app.exception_handler(CredentialRemediationRequired)
+async def credential_remediation_handler(
+    _request: Request, _error: CredentialRemediationRequired
+) -> Response:
+    """Expone el único estado restringido accionable aprobado."""
+    return JSONResponse(
+        status_code=403,
+        content={
+            "detail": "Credential remediation required",
+            "code": "CREDENTIAL_REMEDIATION_REQUIRED",
+        },
+        headers=NO_STORE_HEADERS,
+    )
 
 
 @app.exception_handler(RequestValidationError)

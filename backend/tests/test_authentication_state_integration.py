@@ -15,11 +15,10 @@ from sqlalchemy.exc import DBAPIError
 
 from tivm_core.modules.iam.authentication import (
     AuthenticationPersistenceError,
-    authenticate_principal,
+    authenticate_principal_and_issue,
 )
 from tivm_core.modules.iam.authentication_models import AuthenticationOutcome
 from tivm_core.modules.iam.passwords import hash_password, verify_password
-from tivm_core.modules.iam.sessions import SessionPolicy, issue_session
 
 pytestmark = pytest.mark.integration
 
@@ -67,6 +66,13 @@ def authentication_principal(
     finally:
         if principal_id is not None:
             with migration_engine.begin() as connection:
+                # This fixture owns the principal and its complete isolated audit graph.
+                connection.execute(
+                    text(
+                        "DELETE FROM iam.security_events WHERE target_principal_id = :principal_id"
+                    ),
+                    {"principal_id": principal_id},
+                )
                 connection.execute(
                     text(
                         "DELETE FROM iam.authentication_attempts WHERE principal_id = :principal_id"
@@ -93,7 +99,16 @@ def authenticate(
     password: str,
 ):
     with app_engine.begin() as connection:
-        return authenticate_principal(connection, principal.email, password)
+        return authenticate_principal_and_issue(
+            connection, principal.email, password
+        ).authentication
+
+
+def session_digests() -> dict[str, bytes]:
+    return {
+        "session_digest": uuid4().bytes + uuid4().bytes,
+        "csrf_digest": uuid4().bytes + uuid4().bytes,
+    }
 
 
 def credential_state(migration_engine: Engine, principal_id: UUID):
@@ -325,14 +340,16 @@ def test_distinct_rehash_increments_credential_version_exactly_once(
         )
 
     with app_engine.begin() as connection:
-        result = authenticate_principal(
+        login_result = authenticate_principal_and_issue(
             connection,
             authentication_principal.email,
             PASSWORD,
         )
+        result = login_result.authentication
         assert result.authenticated is True
         assert result.principal_id is not None
-        issued = issue_session(connection, result.principal_id, SessionPolicy())
+        assert login_result.issued_session is not None
+        issued = login_result.issued_session
 
     after_credential = credential_state(migration_engine, authentication_principal.principal_id)
     with migration_engine.connect() as connection:
@@ -399,8 +416,8 @@ def test_identical_replacement_hash_is_not_recorded_as_rehash(
             .one()
         )
         statement = text(
-            "SELECT * FROM iam.finish_password_authentication("
-            ":attempt_id, true, :expected_hash, :new_hash)"
+            "SELECT * FROM iam.finish_password_authentication_and_issue("
+            ":attempt_id, true, :expected_hash, :new_hash, :session_digest, :csrf_digest)"
         )
         first = connection.execute(
             statement,
@@ -408,6 +425,7 @@ def test_identical_replacement_hash_is_not_recorded_as_rehash(
                 "attempt_id": started["attempt_id"],
                 "expected_hash": started["password_hash"],
                 "new_hash": started["password_hash"],
+                **session_digests(),
             },
         ).one()
         second = connection.execute(
@@ -416,12 +434,20 @@ def test_identical_replacement_hash_is_not_recorded_as_rehash(
                 "attempt_id": started["attempt_id"],
                 "expected_hash": started["password_hash"],
                 "new_hash": hash_password("a different valid replacement"),
+                **session_digests(),
             },
         ).one()
 
     after = credential_state(migration_engine, authentication_principal.principal_id)
-    assert tuple(second) == tuple(first)
-    assert first.rehashed is False
+    with migration_engine.connect() as connection:
+        rehashed = connection.scalar(
+            text("SELECT rehashed FROM iam.authentication_attempts WHERE id=:attempt_id"),
+            {"attempt_id": started["attempt_id"]},
+        )
+    assert first.authenticated is True
+    assert second.authenticated is False
+    assert second.outcome == "STALE_CREDENTIAL"
+    assert rehashed is False
     assert after.password_hash == before.password_hash
     assert after.password_changed_at == before.password_changed_at
     assert after.version_no == before.version_no + 1
@@ -495,13 +521,15 @@ def test_finish_rejects_noncanonical_replacement_hashes(
             with pytest.raises(DBAPIError):
                 connection.execute(
                     text(
-                        "SELECT * FROM iam.finish_password_authentication("
-                        ":attempt_id, true, :expected_hash, :new_hash)"
+                        "SELECT * FROM iam.finish_password_authentication_and_issue("
+                        ":attempt_id, true, :expected_hash, :new_hash, "
+                        ":session_digest, :csrf_digest)"
                     ),
                     {
                         "attempt_id": started["attempt_id"],
                         "expected_hash": started["password_hash"],
                         "new_hash": replacement_hash,
+                        **session_digests(),
                     },
                 )
         finally:
@@ -539,13 +567,15 @@ def test_changed_hash_is_reported_as_stale_and_not_overwritten(
         finalized = (
             connection.execute(
                 text(
-                    "SELECT * FROM iam.finish_password_authentication("
-                    ":attempt_id, true, :expected_hash, :new_hash)"
+                    "SELECT * FROM iam.finish_password_authentication_and_issue("
+                    ":attempt_id, true, :expected_hash, :new_hash, "
+                    ":session_digest, :csrf_digest)"
                 ),
                 {
                     "attempt_id": started["attempt_id"],
                     "expected_hash": started["password_hash"],
                     "new_hash": hash_password(PASSWORD),
+                    **session_digests(),
                 },
             )
             .mappings()
@@ -575,17 +605,19 @@ def test_finalization_is_idempotent(
             .one()
         )
         statement = text(
-            "SELECT * FROM iam.finish_password_authentication("
-            ":attempt_id, false, :expected_hash, NULL)"
+            "SELECT * FROM iam.finish_password_authentication_and_issue("
+            ":attempt_id, false, :expected_hash, NULL, :session_digest, :csrf_digest)"
         )
         parameters = {
             "attempt_id": started["attempt_id"],
             "expected_hash": started["password_hash"],
+            **session_digests(),
         }
         first = connection.execute(statement, parameters).one()
         second = connection.execute(statement, parameters).one()
 
-    assert tuple(second) == tuple(first)
+    assert first.outcome == "FAILURE"
+    assert second.outcome == "STALE_CREDENTIAL"
     assert (
         credential_state(migration_engine, authentication_principal.principal_id).failed_attempts
         == 1
@@ -637,20 +669,17 @@ def test_concurrent_attempts_are_serialized_without_lost_updates(
             )
             backend_pid = connection.scalar(text("SELECT pg_backend_pid()"))
             barrier.wait(timeout=BARRIER_TIMEOUT_SECONDS)
-            result = authenticate_principal(
+            login_result = authenticate_principal_and_issue(
                 connection,
                 authentication_principal.email,
                 password,
             )
-            session_id = None
-            if result.authenticated:
-                assert result.principal_id is not None
-                session_id = issue_session(
-                    connection,
-                    result.principal_id,
-                    SessionPolicy(),
-                ).session_id
-            return backend_pid, result, session_id
+            session_id = (
+                login_result.issued_session.session_id
+                if login_result.issued_session is not None
+                else None
+            )
+            return backend_pid, login_result.authentication, session_id
 
     with ThreadPoolExecutor(max_workers=len(passwords)) as executor:
         futures = [executor.submit(attempt, password) for password in passwords]
@@ -718,11 +747,11 @@ def test_unknown_identity_has_no_ledger_and_app_cannot_read_ledger(
     with migration_engine.connect() as connection:
         before = connection.scalar(text("SELECT count(*) FROM iam.authentication_attempts"))
     with app_engine.begin() as connection:
-        result = authenticate_principal(
+        result = authenticate_principal_and_issue(
             connection,
             f"missing-{uuid4().hex}@example.com",
             WRONG_PASSWORD,
-        )
+        ).authentication
     with migration_engine.connect() as connection:
         after = connection.scalar(text("SELECT count(*) FROM iam.authentication_attempts"))
 
@@ -763,7 +792,9 @@ def test_authentication_state_catalog_security(
                 "AND acl.privilege_type = 'EXECUTE') "
                 "FROM pg_proc p WHERE p.oid IN ("
                 "'iam.begin_password_authentication(text)'::regprocedure, "
-                "'iam.finish_password_authentication(uuid,boolean,text,text)'::regprocedure) "
+                "'iam.finish_password_authentication(uuid,boolean,text,text)'::regprocedure, "
+                "'iam.finish_password_authentication_and_issue"
+                "(uuid,boolean,text,text,bytea,bytea)'::regprocedure) "
                 "ORDER BY 1"
             )
         ).all()
@@ -774,16 +805,14 @@ def test_authentication_state_catalog_security(
         )
 
     assert tuple(table) == ("tivm_core_migrator", False, False)
-    assert all(
-        tuple(row)[1:]
-        == (
-            "tivm_core_migrator",
-            True,
-            "v",
-            ["search_path=pg_catalog"],
-            True,
-            False,
-        )
-        for row in functions
+    by_signature = {row[0]: tuple(row)[1:] for row in functions}
+    common = ("tivm_core_migrator", True, "v", ["search_path=pg_catalog"])
+    assert by_signature["iam.begin_password_authentication(text)"] == common + (True, False)
+    assert by_signature[
+        "iam.finish_password_authentication_and_issue(uuid,boolean,text,text,bytea,bytea)"
+    ] == common + (True, False)
+    assert by_signature["iam.finish_password_authentication(uuid,boolean,text,text)"] == common + (
+        False,
+        False,
     )
     assert credential_select is False

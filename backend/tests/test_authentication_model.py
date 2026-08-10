@@ -24,6 +24,7 @@ def test_metadata_contains_exactly_authorized_iam_tables() -> None:
         "iam.membership_roles",
         "iam.password_credentials",
         "iam.principals",
+        "iam.security_events",
         "iam.tenant_role_capabilities",
         "iam.tenant_roles",
         "iam.tenants",

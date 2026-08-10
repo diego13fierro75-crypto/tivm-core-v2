@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError
 from tivm_core.main import app
 from tivm_core.modules.iam.http_auth import SESSION_COOKIE_NAME
 from tivm_core.modules.iam.models import SLUG_PATTERN
+from tivm_core.modules.iam.passwords import hash_password
 from tivm_core.modules.iam.role_models import CAPABILITY_CODES
 from tivm_core.modules.iam.session_tokens import generate_csrf_token, generate_session_token
 from tivm_core.modules.iam.tenant_access import begin_tenant_access, list_accessible_tenants
@@ -57,10 +58,13 @@ def _insert_session(
     connection.execute(
         text(
             "INSERT INTO iam.auth_sessions ("
-            "principal_id,session_token_digest,csrf_token_digest,created_at,last_seen_at,"
+            "principal_id,security_epoch_snapshot,session_kind,"
+            "session_token_digest,csrf_token_digest,created_at,last_seen_at,"
             "idle_expires_at,absolute_expires_at,revoked_at,revoke_reason,updated_at) "
-            "VALUES (:principal_id,:session_digest,:csrf_digest,:created_at,:last_seen_at,"
-            ":idle_expires_at,:absolute_expires_at,:revoked_at,:revoke_reason,:updated_at)"
+            "SELECT p.id,p.security_epoch,'NORMAL',:session_digest,:csrf_digest,"
+            ":created_at,:last_seen_at,"
+            ":idle_expires_at,:absolute_expires_at,:revoked_at,:revoke_reason,:updated_at"
+            " FROM iam.principals p WHERE p.id=:principal_id"
         ),
         {
             "principal_id": principal_id,
@@ -225,6 +229,15 @@ def tenant_access_case(database_engines: tuple[Engine, Engine]) -> Iterator[Tena
                 )
             )
         principal_id, one_principal_id, zero_principal_id, disabled_principal_id = principal_ids
+        password_hash = hash_password("tenant-access-fixture-password")
+        connection.execute(
+            text(
+                "INSERT INTO iam.password_credentials (principal_id,password_hash) "
+                "SELECT p_id,:password_hash "
+                "FROM unnest(CAST(:principal_ids AS uuid[])) AS p_id"
+            ),
+            {"principal_ids": principal_ids, "password_hash": password_hash},
+        )
 
         for key, role in (
             ("owner", "OWNER"),
@@ -310,6 +323,10 @@ def tenant_access_case(database_engines: tuple[Engine, Engine]) -> Iterator[Tena
             {"principal_ids": principal_ids},
         )
         connection.execute(
+            text("DELETE FROM iam.password_credentials WHERE principal_id=ANY(:principal_ids)"),
+            {"principal_ids": principal_ids},
+        )
+        connection.execute(
             text("DELETE FROM iam.tenants WHERE id=ANY(:tenant_ids)"),
             {"tenant_ids": tenant_ids},
         )
@@ -319,7 +336,7 @@ def tenant_access_case(database_engines: tuple[Engine, Engine]) -> Iterator[Tena
         )
 
 
-def test_0010_catalog_acl_and_tenant_direct_access_are_exact(
+def test_current_head_catalog_acl_and_tenant_direct_access_are_exact(
     database_engines: tuple[Engine, Engine],
 ) -> None:
     app_engine, migration_engine = database_engines
@@ -371,7 +388,7 @@ def test_0010_catalog_acl_and_tenant_direct_access_are_exact(
             False,
         ),
     ]
-    assert tenant_privileges == (False, False, False, False, True, False)
+    assert tenant_privileges == (False, False, False, False, False, False)
     for statement in (
         "SELECT count(*) FROM iam.tenants",
         "INSERT INTO iam.tenants (slug,display_name) VALUES ('blocked-i1c3','blocked')",

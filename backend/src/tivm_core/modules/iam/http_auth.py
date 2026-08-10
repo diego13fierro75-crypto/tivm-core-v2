@@ -3,29 +3,42 @@
 import hmac
 from dataclasses import dataclass
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Cookie, Depends, Header, Response, status
+from fastapi import APIRouter, Cookie, Depends, Header, Request, Response, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import Connection, text
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy import Connection
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from tivm_core.db.session import get_db_session
 from tivm_core.modules.iam.authentication import (
     AuthenticationPersistenceError,
-    authenticate_principal,
+    authenticate_principal_and_issue,
 )
-from tivm_core.modules.iam.http_models import LoginRequest, PrincipalResponse
+from tivm_core.modules.iam.http_models import (
+    LoginRequest,
+    PasswordChangeRequest,
+    PrincipalResponse,
+    RemediationLoginResponse,
+)
 from tivm_core.modules.iam.models import PrincipalStatus
-from tivm_core.modules.iam.session_models import SessionRevokeReason
+from tivm_core.modules.iam.security_lifecycle import (
+    CredentialVerificationError,
+    LifecycleConflict,
+    LifecyclePersistenceError,
+    apply_password_change,
+    issue_after_password_change,
+    prepare_password_change,
+    snapshot_password_change,
+)
+from tivm_core.modules.iam.session_models import SessionKind
 from tivm_core.modules.iam.session_tokens import is_valid_token_value
 from tivm_core.modules.iam.sessions import (
     SessionPersistenceError,
-    SessionPolicy,
-    issue_session,
+    logout_session,
+    resolve_remediation_session,
     resolve_session,
-    revoke_session,
     validate_session_csrf,
 )
 
@@ -43,8 +56,16 @@ class InvalidSession(RuntimeError):
     """Sesión ausente o no válida sin detalles observables."""
 
 
+class AuthenticationRequired(RuntimeError):
+    """Categoría pública uniforme para sesión no utilizable."""
+
+
 class CsrfValidationError(RuntimeError):
     """Validación CSRF fallida sin revelar qué comprobación falló."""
+
+
+class CredentialRemediationRequired(RuntimeError):
+    """La sesión es válida, pero está restringida a remediación."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +136,11 @@ def resolve_logout_session(connection: Connection, raw_session_token: str | None
     except ValueError:
         raise InvalidSession("invalid session") from None
     if resolved is None:
+        try:
+            resolved = resolve_remediation_session(connection, raw_session_token)
+        except ValueError:
+            raise InvalidSession("invalid session") from None
+    if resolved is None:
         raise InvalidSession("invalid session")
 
 
@@ -154,33 +180,21 @@ def resolve_authenticated_context(
     if resolved is None:
         raise InvalidSession("invalid session")
 
-    persistence_failed = False
-    try:
-        principal = (
-            connection.execute(
-                text(
-                    "SELECT id, email, display_name, status "
-                    "FROM iam.principals WHERE id = :principal_id"
-                ),
-                {"principal_id": resolved.principal_id},
-            )
-            .mappings()
-            .one_or_none()
-        )
-    except DBAPIError:
-        persistence_failed = True
-        principal = None
-    if persistence_failed:
-        raise AuthenticationPersistenceError("authentication persistence unavailable")
-
-    if principal is None or principal["status"] != PrincipalStatus.ACTIVE.value:
-        raise InvalidSession("invalid session")
     return AuthenticatedContext(
-        principal_id=principal["id"],
-        email=principal["email"],
-        display_name=principal["display_name"],
-        status=PrincipalStatus(principal["status"]),
+        principal_id=resolved.principal_id,
+        email=resolved.email,
+        display_name=resolved.display_name,
+        status=PrincipalStatus.ACTIVE,
     )
+
+
+def _is_restricted_session(connection: Connection, raw_token: str | None) -> bool:
+    if raw_token is None:
+        return False
+    try:
+        return resolve_remediation_session(connection, raw_token) is not None
+    except ValueError:
+        return False
 
 
 def _error_response(status_code: int, detail: str) -> JSONResponse:
@@ -191,42 +205,51 @@ def _error_response(status_code: int, detail: str) -> JSONResponse:
     )
 
 
+def authentication_required_response() -> JSONResponse:
+    """Uniforma el 401 y elimina ambas cookies opacas."""
+    response = _error_response(status.HTTP_401_UNAUTHORIZED, "Authentication required")
+    delete_auth_cookies(response)
+    return response
+
+
 @router.post("/login", status_code=status.HTTP_204_NO_CONTENT)
 def login(payload: LoginRequest, db: Annotated[Session, Depends(get_db_session)]) -> Response:
     """Autentica un principal y emite cookies opacas sin tokens en el cuerpo."""
-    issued = None
-    authentication = None
+    result = None
     try:
         with db.begin():
             connection = db.connection()
-            authentication = authenticate_principal(
+            result = authenticate_principal_and_issue(
                 connection,
                 payload.email,
                 payload.password.get_secret_value(),
             )
-            if authentication.authenticated:
-                assert authentication.principal_id is not None
-                issued = issue_session(
-                    connection,
-                    authentication.principal_id,
-                    SessionPolicy(),
-                )
     except (AuthenticationPersistenceError, SessionPersistenceError):
         return _error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Service unavailable")
     except SQLAlchemyError:
         return _error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Service unavailable")
 
-    assert authentication is not None
-    if not authentication.authenticated:
+    assert result is not None
+    if not result.authentication.authenticated:
         return _error_response(status.HTTP_401_UNAUTHORIZED, "Invalid credentials")
-    assert issued is not None
-    response = Response(status_code=status.HTTP_204_NO_CONTENT, headers=NO_STORE_HEADERS)
-    set_auth_cookies(response, issued.session_token, issued.csrf_token)
+    assert result.issued_session is not None and result.session_kind is not None
+    if result.session_kind is SessionKind.CREDENTIAL_REMEDIATION:
+        response = JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content=RemediationLoginResponse().model_dump(),
+            headers=NO_STORE_HEADERS,
+        )
+    else:
+        response = Response(status_code=status.HTTP_204_NO_CONTENT, headers=NO_STORE_HEADERS)
+    set_auth_cookies(
+        response, result.issued_session.session_token, result.issued_session.csrf_token
+    )
     return response
 
 
 @router.get("/me", response_model=PrincipalResponse)
 def me(
+    request: Request,
     response: Response,
     db: Annotated[Session, Depends(get_db_session)],
     session_token: Annotated[str | None, Cookie(alias=SESSION_COOKIE_NAME)] = None,
@@ -234,8 +257,19 @@ def me(
     """Devuelve exclusivamente la vista segura del principal autenticado."""
     try:
         context = resolve_authenticated_context(db.connection(), session_token)
+        request.state.authenticated_activity = True
     except InvalidSession:
-        return _error_response(status.HTTP_401_UNAUTHORIZED, "Authentication required")
+        if _is_restricted_session(db.connection(), session_token):
+            request.state.authenticated_activity = True
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={
+                    "detail": "Credential remediation required",
+                    "code": "CREDENTIAL_REMEDIATION_REQUIRED",
+                },
+                headers=NO_STORE_HEADERS,
+            )
+        return authentication_required_response()
     except (AuthenticationPersistenceError, SessionPersistenceError):
         return _error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Service unavailable")
     except SQLAlchemyError:
@@ -264,10 +298,10 @@ def logout(
             require_session_csrf(connection, session_token, csrf_cookie, csrf_header)
             if session_token is None:
                 raise InvalidSession("invalid session")
-            if not revoke_session(connection, session_token, SessionRevokeReason.LOGOUT):
+            if logout_session(connection, session_token, uuid4()) not in {"APPLIED", "NO_CHANGE"}:
                 raise InvalidSession("invalid session")
     except InvalidSession:
-        return _error_response(status.HTTP_401_UNAUTHORIZED, "Authentication required")
+        return authentication_required_response()
     except CsrfValidationError:
         return _error_response(status.HTTP_403_FORBIDDEN, "CSRF validation failed")
     except (AuthenticationPersistenceError, SessionPersistenceError):
@@ -278,3 +312,91 @@ def logout(
     response = Response(status_code=status.HTTP_204_NO_CONTENT, headers=NO_STORE_HEADERS)
     delete_auth_cookies(response)
     return response
+
+
+def _password_mutation(
+    *,
+    payload: PasswordChangeRequest,
+    db: Session,
+    session_token: str | None,
+    csrf_cookie: str | None,
+    csrf_header: str | None,
+    correlation_id: UUID,
+    kind: SessionKind,
+) -> Response:
+    if session_token is None:
+        return authentication_required_response()
+    if not csrf_tokens_match(csrf_cookie, csrf_header) or csrf_cookie is None:
+        return _error_response(status.HTTP_403_FORBIDDEN, "CSRF validation failed")
+    try:
+        with db.begin():
+            snapshot = snapshot_password_change(db.connection(), session_token, csrf_cookie, kind)
+        if snapshot is None:
+            return authentication_required_response()
+        prepared = prepare_password_change(
+            snapshot,
+            payload.current_password.get_secret_value(),
+            payload.new_password.get_secret_value(),
+        )
+        with db.begin():
+            result, principal_id, _new_epoch = apply_password_change(
+                db.connection(), prepared, session_token, csrf_cookie, kind, correlation_id
+            )
+        if result not in {"APPLIED", "NO_CHANGE"} or principal_id is None:
+            raise LifecycleConflict("operation conflict")
+    except CredentialVerificationError:
+        return _error_response(status.HTTP_403_FORBIDDEN, "Credential verification failed")
+    except LifecycleConflict:
+        return _error_response(status.HTTP_409_CONFLICT, "Operation conflict")
+    except (LifecyclePersistenceError, SQLAlchemyError):
+        return _error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Service unavailable")
+
+    response = Response(status_code=status.HTTP_204_NO_CONTENT, headers=NO_STORE_HEADERS)
+    delete_auth_cookies(response)
+    try:
+        with db.begin():
+            issued = issue_after_password_change(db.connection(), principal_id, correlation_id)
+    except (LifecyclePersistenceError, SQLAlchemyError):
+        return response
+    set_auth_cookies(response, issued.session_token, issued.csrf_token)
+    return response
+
+
+@router.post("/password/change", status_code=status.HTTP_204_NO_CONTENT)
+def password_change(
+    payload: PasswordChangeRequest,
+    db: Annotated[Session, Depends(get_db_session)],
+    correlation_id: Annotated[UUID, Header(alias="X-Correlation-ID")],
+    session_token: Annotated[str | None, Cookie(alias=SESSION_COOKIE_NAME)] = None,
+    csrf_cookie: Annotated[str | None, Cookie(alias=CSRF_COOKIE_NAME)] = None,
+    csrf_header: Annotated[str | None, Header(alias=CSRF_HEADER_NAME)] = None,
+) -> Response:
+    return _password_mutation(
+        payload=payload,
+        db=db,
+        session_token=session_token,
+        csrf_cookie=csrf_cookie,
+        csrf_header=csrf_header,
+        correlation_id=correlation_id,
+        kind=SessionKind.NORMAL,
+    )
+
+
+@router.post("/password/remediate", status_code=status.HTTP_204_NO_CONTENT)
+def password_remediate(
+    payload: PasswordChangeRequest,
+    db: Annotated[Session, Depends(get_db_session)],
+    correlation_id: Annotated[UUID, Header(alias="X-Correlation-ID")],
+    session_token: Annotated[str | None, Cookie(alias=SESSION_COOKIE_NAME)] = None,
+    csrf_cookie: Annotated[str | None, Cookie(alias=CSRF_COOKIE_NAME)] = None,
+    csrf_header: Annotated[str | None, Header(alias=CSRF_HEADER_NAME)] = None,
+) -> Response:
+    return _password_mutation(
+        payload=payload,
+        db=db,
+        session_token=session_token,
+        csrf_cookie=csrf_cookie,
+        csrf_header=csrf_header,
+        correlation_id=correlation_id,
+        kind=SessionKind.CREDENTIAL_REMEDIATION,
+    )
