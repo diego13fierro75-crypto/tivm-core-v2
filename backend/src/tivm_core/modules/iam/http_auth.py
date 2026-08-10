@@ -346,6 +346,8 @@ def _password_mutation(
             raise LifecycleConflict("operation conflict")
     except CredentialVerificationError:
         return _error_response(status.HTTP_403_FORBIDDEN, "Credential verification failed")
+    except ValueError:
+        return _error_response(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid request")
     except LifecycleConflict:
         return _error_response(status.HTTP_409_CONFLICT, "Operation conflict")
     except (LifecyclePersistenceError, SQLAlchemyError):

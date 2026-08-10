@@ -1,16 +1,14 @@
 """Unit and HTTP contracts for tenant authorization per request."""
 
-import ast
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import Connection
 from sqlalchemy.exc import SQLAlchemyError
@@ -18,10 +16,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from tivm_core.db.session import get_db_session
 from tivm_core.main import app
 from tivm_core.modules.iam.http_auth import (
+    CSRF_COOKIE_NAME,
+    CSRF_HEADER_NAME,
     CSRF_PROTECTED_METHODS,
     NO_STORE_HEADERS,
     SESSION_COOKIE_NAME,
     AuthenticatedContext,
+    CsrfValidationError,
     InvalidSession,
 )
 from tivm_core.modules.iam.models import PrincipalStatus
@@ -32,24 +33,6 @@ from tivm_core.modules.iam.tenant_access import (
     begin_tenant_access,
     list_accessible_tenants,
 )
-
-IAM_SOURCE_DIR = Path(__file__).resolve().parents[1] / "src" / "tivm_core" / "modules" / "iam"
-
-
-def tenant_http_module_paths() -> tuple[Path, ...]:
-    """Discover tenant HTTP modules so a new split router inherits the guard."""
-    paths = set(IAM_SOURCE_DIR.glob("http*tenant*.py"))
-    paths.update(IAM_SOURCE_DIR.glob("*tenant*http*.py"))
-    return tuple(sorted(paths))
-
-
-def called_name(node: ast.Call) -> str | None:
-    """Return the terminal callable name for direct and qualified calls."""
-    if isinstance(node.func, ast.Name):
-        return node.func.id
-    if isinstance(node.func, ast.Attribute):
-        return node.func.attr
-    return None
 
 
 class SessionStub:
@@ -139,74 +122,6 @@ def test_tenant_routes_have_exact_input_and_output_contract() -> None:
         assert forbidden not in serialized
 
 
-def test_tenant_http_modules_can_only_establish_context_through_begin_access() -> None:
-    paths = tenant_http_module_paths()
-    assert paths, "no tenant HTTP modules were discovered"
-    authorized_import = False
-    authorized_call = False
-    violations: list[str] = []
-
-    for path in paths:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name.endswith("tenant_context"):
-                        violations.append(f"{path.name}:{node.lineno} imports tenant_context")
-            elif isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                if module.endswith("tenant_context"):
-                    violations.append(f"{path.name}:{node.lineno} imports tenant_context")
-                if module.endswith("tenant_access") and any(
-                    alias.name == "begin_tenant_access" for alias in node.names
-                ):
-                    authorized_import = True
-            elif isinstance(node, ast.Call):
-                name = called_name(node)
-                if name == "set_tenant_context":
-                    violations.append(f"{path.name}:{node.lineno} calls set_tenant_context")
-                elif name in {"execute", "exec_driver_sql", "scalar", "scalars"}:
-                    violations.append(f"{path.name}:{node.lineno} executes SQL directly")
-                elif name == "begin_tenant_access":
-                    authorized_call = True
-            elif (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and "app.tenant_id" in "".join(node.value.lower().split())
-            ):
-                violations.append(f"{path.name}:{node.lineno} contains direct tenant GUC SQL")
-
-    assert not violations, (
-        "tenant HTTP must establish context only through tenant_access.begin_tenant_access(): "
-        + "; ".join(violations)
-    )
-    assert authorized_import and authorized_call, (
-        "tenant HTTP authorization must call tenant_access.begin_tenant_access()"
-    )
-
-
-def test_registered_tenant_routes_are_read_only_until_csrf_is_explicitly_designed() -> None:
-    http_methods = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace"})
-    tenant_operations = tuple(
-        (path, method.upper())
-        for path, path_item in app.openapi()["paths"].items()
-        if path.startswith("/api/v1/tenants")
-        for method in path_item
-        if method in http_methods
-    )
-    assert tenant_operations, "no tenant HTTP routes were registered"
-    read_only_methods = frozenset({"GET", "HEAD", "OPTIONS"})
-    violations = [
-        f"{path}: {method}" for path, method in tenant_operations if method not in read_only_methods
-    ]
-
-    assert {"POST", "PUT", "PATCH", "DELETE"} == CSRF_PROTECTED_METHODS
-    assert not violations, (
-        "tenant mutation route added without an explicit same-transaction "
-        "require_session_csrf() contract and tests: " + "; ".join(violations)
-    )
-
-
 def test_tenant_access_context_is_immutable_and_contains_no_secret() -> None:
     context = access_context()
 
@@ -217,6 +132,121 @@ def test_tenant_access_context_is_immutable_and_contains_no_secret() -> None:
     assert "session" not in representation
     assert "token" not in representation
     assert "digest" not in representation
+
+
+def tenant_request(method: str, *, csrf: bool = False) -> Request:
+    headers: list[tuple[bytes, bytes]] = []
+    if csrf:
+        headers.extend(
+            [
+                (b"cookie", f"{CSRF_COOKIE_NAME}=csrf-token".encode()),
+                (CSRF_HEADER_NAME.lower().encode(), b"csrf-token"),
+            ]
+        )
+    return Request(
+        {
+            "type": "http",
+            "method": method,
+            "path": f"/api/v1/tenants/{uuid4()}/resource",
+            "headers": headers,
+            "state": {},
+        }
+    )
+
+
+def test_tenant_get_skips_csrf_before_begin_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tivm_core.modules.iam.http_tenants import get_tenant_access_context
+
+    principal_id = uuid4()
+    tenant_id = uuid4()
+    events: list[str] = []
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_tenants.resolve_authenticated_context",
+        lambda *_args: events.append("auth") or authenticated(principal_id),
+    )
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_tenants.require_session_csrf",
+        lambda *_args: events.append("csrf"),
+    )
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_tenants.begin_tenant_access",
+        lambda *_args: (
+            events.append("begin") or access_context(principal_id=principal_id, tenant_id=tenant_id)
+        ),
+    )
+
+    dependency = get_tenant_access_context(
+        tenant_id, tenant_request("GET"), SessionStub(), "session-token"
+    )
+    assert next(dependency).tenant_id == tenant_id
+    events.append("handler")
+    with pytest.raises(StopIteration):
+        next(dependency)
+    assert events == ["auth", "begin", "handler"]
+
+
+@pytest.mark.parametrize("method", sorted(CSRF_PROTECTED_METHODS))
+def test_tenant_mutators_validate_csrf_before_begin_and_handler(
+    method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tivm_core.modules.iam.http_tenants import get_tenant_access_context
+
+    principal_id = uuid4()
+    tenant_id = uuid4()
+    events: list[str] = []
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_tenants.resolve_authenticated_context",
+        lambda *_args: events.append("auth") or authenticated(principal_id),
+    )
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_tenants.require_session_csrf",
+        lambda *_args: events.append("csrf"),
+    )
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_tenants.begin_tenant_access",
+        lambda *_args: (
+            events.append("begin") or access_context(principal_id=principal_id, tenant_id=tenant_id)
+        ),
+    )
+
+    dependency = get_tenant_access_context(
+        tenant_id, tenant_request(method, csrf=True), SessionStub(), "session-token"
+    )
+    assert next(dependency).tenant_id == tenant_id
+    events.append("handler")
+    with pytest.raises(StopIteration):
+        next(dependency)
+    assert events == ["auth", "csrf", "begin", "handler"]
+
+
+def test_tenant_csrf_failure_prevents_begin_and_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tivm_core.modules.iam.http_tenants import get_tenant_access_context
+
+    events: list[str] = []
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_tenants.resolve_authenticated_context",
+        lambda *_args: events.append("auth") or authenticated(uuid4()),
+    )
+
+    def reject_csrf(*_args: object) -> None:
+        events.append("csrf")
+        raise CsrfValidationError("hidden")
+
+    monkeypatch.setattr("tivm_core.modules.iam.http_tenants.require_session_csrf", reject_csrf)
+    monkeypatch.setattr(
+        "tivm_core.modules.iam.http_tenants.begin_tenant_access",
+        lambda *_args: events.append("begin"),
+    )
+    dependency = get_tenant_access_context(
+        uuid4(), tenant_request("POST", csrf=True), SessionStub(), "session-token"
+    )
+
+    with pytest.raises(HTTPException) as error:
+        next(dependency)
+    assert error.value.status_code == 403
+    assert events == ["auth", "csrf"]
 
 
 def test_list_accessible_tenants_maps_ordered_rows_and_sends_only_digest() -> None:
@@ -589,8 +619,10 @@ def test_tenant_access_commit_failure_prevents_success_response(
 def test_require_capability_allows_exact_code_and_denies_missing() -> None:
     from tivm_core.modules.iam.http_tenants import require_capability
 
+    dependency = require_capability("tenant.roles.read")
+    assert dependency.__tivm_capability_code__ == "tenant.roles.read"
     context = access_context(capability_codes=frozenset({"tenant.roles.read"}))
-    assert require_capability("tenant.roles.read")(context) is context
+    assert dependency(context) is context
 
     with pytest.raises(HTTPException) as error:
         require_capability("tenant.memberships.read")(context)

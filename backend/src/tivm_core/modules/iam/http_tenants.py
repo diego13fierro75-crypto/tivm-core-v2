@@ -11,12 +11,17 @@ from sqlalchemy.orm import Session
 from tivm_core.db.session import get_db_session
 from tivm_core.modules.iam.authentication import AuthenticationPersistenceError
 from tivm_core.modules.iam.http_auth import (
+    CSRF_COOKIE_NAME,
+    CSRF_HEADER_NAME,
+    CSRF_PROTECTED_METHODS,
     NO_STORE_HEADERS,
     SESSION_COOKIE_NAME,
     AuthenticationRequired,
     CredentialRemediationRequired,
+    CsrfValidationError,
     InvalidSession,
     _is_restricted_session,
+    require_session_csrf,
     resolve_authenticated_context,
 )
 from tivm_core.modules.iam.http_models import (
@@ -57,6 +62,13 @@ def get_tenant_access_context(
             request.state.authenticated_activity = True
             if session_token is None:
                 raise TenantAccessPersistenceError("tenant access persistence unavailable")
+            if request.method in CSRF_PROTECTED_METHODS:
+                require_session_csrf(
+                    connection,
+                    session_token,
+                    request.cookies.get(CSRF_COOKIE_NAME),
+                    request.headers.get(CSRF_HEADER_NAME),
+                )
             access = begin_tenant_access(connection, session_token, tenant_id)
             if access is None:
                 raise _request_error(status.HTTP_404_NOT_FOUND, "Not found")
@@ -70,6 +82,8 @@ def get_tenant_access_context(
             request.state.authenticated_activity = True
             raise CredentialRemediationRequired("restricted session") from None
         raise AuthenticationRequired("invalid session") from None
+    except CsrfValidationError:
+        raise _request_error(status.HTTP_403_FORBIDDEN, "CSRF validation failed") from None
     except (
         AuthenticationPersistenceError,
         SessionPersistenceError,
@@ -97,6 +111,7 @@ def require_capability(
             raise _request_error(status.HTTP_403_FORBIDDEN, "Forbidden")
         return access
 
+    dependency.__tivm_capability_code__ = capability_code  # type: ignore[attr-defined]
     return dependency
 
 

@@ -9,12 +9,10 @@ import pytest
 from sqlalchemy.exc import DBAPIError
 
 from tivm_core.modules.iam import sessions as session_service
-from tivm_core.modules.iam.session_models import SessionRevokeReason
 from tivm_core.modules.iam.session_tokens import digest_token
 from tivm_core.modules.iam.sessions import (
     SessionPersistenceError,
     resolve_session,
-    revoke_session,
     touch_session,
     validate_session_csrf,
 )
@@ -74,19 +72,15 @@ def test_generic_session_issuance_is_not_exposed() -> None:
 
 
 def test_public_operations_do_not_accept_caller_controlled_now() -> None:
-    for operation in (resolve_session, touch_session, revoke_session):
+    for operation in (resolve_session, touch_session):
         assert "now" not in inspect.signature(operation).parameters
 
 
-@pytest.mark.parametrize("operation", ["touch", "revoke"])
-def test_write_operations_require_active_transaction(operation: str) -> None:
+def test_write_operations_require_active_transaction() -> None:
     connection = ConnectionStub(active_transaction=False)
 
     with pytest.raises(RuntimeError, match="active transaction"):
-        if operation == "touch":
-            touch_session(connection, "valid-token")  # type: ignore[arg-type]
-        else:
-            revoke_session(connection, "valid-token", SessionRevokeReason.LOGOUT)  # type: ignore[arg-type]
+        touch_session(connection, "valid-token")  # type: ignore[arg-type]
 
 
 def test_resolve_uses_digest_function_without_direct_table_access() -> None:
@@ -133,22 +127,6 @@ def test_touch_uses_digest_and_server_owned_policy() -> None:
     assert "iam.touch_auth_session" in sql
     assert "session_id" not in sql
     assert parameters == {"session_token_digest": digest_token("valid-token")}
-
-
-def test_revoke_uses_digest_and_validates_reason() -> None:
-    connection = ConnectionStub(ResultStub(True))
-
-    assert revoke_session(connection, "valid-token", SessionRevokeReason.LOGOUT) is True  # type: ignore[arg-type]
-    sql, parameters = connection.calls[0]
-    assert "iam.revoke_auth_session" in sql
-    assert "session_id" not in sql
-    assert parameters == {
-        "session_token_digest": digest_token("valid-token"),
-        "reason": "LOGOUT",
-    }
-
-    with pytest.raises(ValueError, match="revoke reason"):
-        revoke_session(ConnectionStub(), "valid-token", "INVALID")  # type: ignore[arg-type]
 
 
 def test_service_contains_no_direct_auth_sessions_dml_or_select() -> None:
@@ -199,7 +177,7 @@ def test_validate_csrf_database_error_is_sanitized() -> None:
     assert captured.value.__context__ is None
 
 
-@pytest.mark.parametrize("operation", ["resolve", "touch", "revoke"])
+@pytest.mark.parametrize("operation", ["resolve", "touch"])
 def test_database_errors_are_sanitized_without_bound_parameters(
     operation: str,
 ) -> None:
@@ -218,8 +196,6 @@ def test_database_errors_are_sanitized_without_bound_parameters(
             resolve_session(connection, raw_token)  # type: ignore[arg-type]
         elif operation == "touch":
             touch_session(connection, raw_token)  # type: ignore[arg-type]
-        else:
-            revoke_session(connection, raw_token, SessionRevokeReason.LOGOUT)  # type: ignore[arg-type]
 
     message = str(captured.value)
     assert message == "session persistence operation failed"

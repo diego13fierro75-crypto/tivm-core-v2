@@ -19,7 +19,7 @@ from tivm_core.modules.iam.models import Principal, Tenant
 
 SOURCE = "BOOTSTRAP"
 ALLOWED_SUCCESS_RESULTS = {"APPLIED", "NO_CHANGE"}
-REQUIRED_DATABASE_REVISION = "20260801_0011"
+REQUIRED_DATABASE_REVISION = "20260809_0012"
 
 
 class BootstrapConflict(RuntimeError):

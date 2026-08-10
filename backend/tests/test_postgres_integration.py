@@ -115,4 +115,4 @@ def test_database_is_at_current_alembic_revision(
     with migration_engine.connect() as connection:
         current_revision = MigrationContext.configure(connection).get_current_revision()
 
-    assert current_revision == scripts.get_current_head() == "20260801_0011"
+    assert current_revision == scripts.get_current_head() == "20260809_0012"

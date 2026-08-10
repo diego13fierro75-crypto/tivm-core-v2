@@ -12,18 +12,25 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
 from tivm_core.modules.iam.authentication import authenticate_principal_and_issue
+from tivm_core.modules.iam.authentication_models import AuthenticationOutcome
 from tivm_core.modules.iam.passwords import hash_password
 from tivm_core.modules.iam.security_lifecycle import (
     LifecycleConflict,
     apply_password_change,
+    disable_principal,
     prepare_password_change,
+    require_credential_remediation,
     revoke_all,
     revoke_one,
     snapshot_password_change,
 )
 from tivm_core.modules.iam.session_models import SessionKind
 from tivm_core.modules.iam.session_tokens import generate_csrf_token, generate_session_token
-from tivm_core.modules.iam.sessions import resolve_session, touch_session
+from tivm_core.modules.iam.sessions import (
+    resolve_remediation_session,
+    resolve_session,
+    touch_session,
+)
 
 pytestmark = pytest.mark.integration
 PASSWORD = "correct horse battery staple"
@@ -103,6 +110,198 @@ def _internal_issue(connection, principal_id: UUID, correlation: UUID | None = N
         .one()
     )
     return session.value, row
+
+
+def test_require_remediation_is_atomic_idempotent_and_enforced_on_login(
+    database_engines: tuple[Engine, Engine], lifecycle_principal: PrincipalFixture
+) -> None:
+    app, migrator = database_engines
+    correlation = uuid4()
+    reason = "SECURITY_POLICY"
+    with migrator.begin() as connection:
+        active_token, active = _internal_issue(connection, lifecycle_principal.principal_id)
+        _expired_token, expired = _internal_issue(connection, lifecycle_principal.principal_id)
+        connection.execute(
+            text(
+                "UPDATE iam.auth_sessions SET created_at=clock_timestamp()-interval '2 hours',"
+                "last_seen_at=clock_timestamp()-interval '1 hour',"
+                "idle_expires_at=clock_timestamp()-interval '30 minutes',"
+                "absolute_expires_at=clock_timestamp()+interval '1 hour' WHERE id=:id"
+            ),
+            {"id": expired["session_id"]},
+        )
+        before = connection.execute(
+            text(
+                "SELECT p.version_no principal_version,p.security_epoch,c.version_no "
+                "credential_version FROM iam.principals p JOIN iam.password_credentials c "
+                "ON c.principal_id=p.id WHERE p.id=:id"
+            ),
+            {"id": lifecycle_principal.principal_id},
+        ).one()
+
+    def invoke(correlation_id: UUID, actor: UUID, request_reason: str) -> str:
+        with migrator.begin() as connection:
+            return require_credential_remediation(
+                connection,
+                lifecycle_principal.principal_id,
+                before.principal_version,
+                before.credential_version,
+                actor,
+                correlation_id,
+                request_reason,
+            )
+
+    assert invoke(correlation, lifecycle_principal.principal_id, reason) == "APPLIED"
+    assert invoke(correlation, lifecycle_principal.principal_id, reason) == "NO_CHANGE"
+    assert invoke(correlation, uuid4(), "DIFFERENT") == "CORRELATION_CONFLICT"
+    assert invoke(uuid4(), lifecycle_principal.principal_id, reason) == "STALE_PRECONDITION"
+
+    with migrator.connect() as connection:
+        principal = connection.execute(
+            text(
+                "SELECT p.version_no principal_version,p.security_epoch,c.version_no "
+                "credential_version,c.must_change_password FROM iam.principals p "
+                "JOIN iam.password_credentials c ON c.principal_id=p.id WHERE p.id=:id"
+            ),
+            {"id": lifecycle_principal.principal_id},
+        ).one()
+        sessions = {
+            row.id: row
+            for row in connection.execute(
+                text(
+                    "SELECT id,revoked_at,revoke_reason FROM iam.auth_sessions "
+                    "WHERE id IN (:active,:expired)"
+                ),
+                {"active": active["session_id"], "expired": expired["session_id"]},
+            )
+        }
+        events = connection.execute(
+            text(
+                "SELECT * FROM iam.security_events WHERE target_principal_id=:id "
+                "AND event_type='CREDENTIAL_REMEDIATION_REQUIRED'"
+            ),
+            {"id": lifecycle_principal.principal_id},
+        ).all()
+    assert principal.must_change_password
+    assert principal.principal_version == before.principal_version + 1
+    assert principal.credential_version == before.credential_version + 1
+    assert principal.security_epoch == 2
+    assert sessions[active["session_id"]].revoked_at is not None
+    assert sessions[active["session_id"]].revoke_reason == "CREDENTIAL_REMEDIATION"
+    assert sessions[expired["session_id"]].revoked_at is None
+    assert len(events) == 1
+    event = events[0]
+    assert event.actor_principal_id == event.target_principal_id == lifecycle_principal.principal_id
+    assert event.reason == reason and event.correlation_id == correlation
+    assert (event.previous_security_epoch, event.new_security_epoch) == (1, 2)
+    assert (event.previous_principal_version_no, event.new_principal_version_no) == (
+        before.principal_version,
+        before.principal_version + 1,
+    )
+    assert (event.previous_credential_version_no, event.new_credential_version_no) == (
+        before.credential_version,
+        before.credential_version + 1,
+    )
+    with app.begin() as connection:
+        assert resolve_session(connection, active_token) is None
+        login = authenticate_principal_and_issue(connection, lifecycle_principal.email, PASSWORD)
+    assert login.authentication.authenticated
+    assert login.session_kind is SessionKind.CREDENTIAL_REMEDIATION
+    assert login.issued_session is not None
+    with app.connect() as connection:
+        assert resolve_session(connection, login.issued_session.session_token) is None
+        assert (
+            resolve_remediation_session(connection, login.issued_session.session_token) is not None
+        )
+
+
+def test_disable_principal_is_atomic_idempotent_and_fails_closed(
+    database_engines: tuple[Engine, Engine], lifecycle_principal: PrincipalFixture
+) -> None:
+    app, migrator = database_engines
+    correlation = uuid4()
+    reason = "SECURITY_RESPONSE"
+    with migrator.begin() as connection:
+        active_token, active = _internal_issue(connection, lifecycle_principal.principal_id)
+        before = connection.execute(
+            text("SELECT version_no,security_epoch FROM iam.principals WHERE id=:id"),
+            {"id": lifecycle_principal.principal_id},
+        ).one()
+        sessions_before = connection.scalar(
+            text("SELECT count(*) FROM iam.auth_sessions WHERE principal_id=:id"),
+            {"id": lifecycle_principal.principal_id},
+        )
+
+    def invoke(correlation_id: UUID, actor: UUID, request_reason: str) -> str:
+        with migrator.begin() as connection:
+            return disable_principal(
+                connection,
+                lifecycle_principal.principal_id,
+                before.version_no,
+                actor,
+                correlation_id,
+                request_reason,
+            )
+
+    assert invoke(correlation, lifecycle_principal.principal_id, reason) == "APPLIED"
+    assert invoke(correlation, lifecycle_principal.principal_id, reason) == "NO_CHANGE"
+    assert invoke(correlation, uuid4(), "DIFFERENT") == "CORRELATION_CONFLICT"
+    assert invoke(uuid4(), lifecycle_principal.principal_id, reason) == "STALE_PRECONDITION"
+
+    with migrator.connect() as connection:
+        principal = connection.execute(
+            text("SELECT status,version_no,security_epoch FROM iam.principals WHERE id=:id"),
+            {"id": lifecycle_principal.principal_id},
+        ).one()
+        session = connection.execute(
+            text("SELECT revoked_at,revoke_reason FROM iam.auth_sessions WHERE id=:id"),
+            {"id": active["session_id"]},
+        ).one()
+        events = connection.execute(
+            text(
+                "SELECT * FROM iam.security_events WHERE target_principal_id=:id "
+                "AND event_type='PRINCIPAL_DISABLED'"
+            ),
+            {"id": lifecycle_principal.principal_id},
+        ).all()
+    assert (principal.status, principal.version_no, principal.security_epoch) == (
+        "DISABLED",
+        before.version_no + 1,
+        before.security_epoch + 1,
+    )
+    assert session.revoked_at is not None and session.revoke_reason == "PRINCIPAL_DISABLED"
+    assert len(events) == 1
+    event = events[0]
+    assert event.actor_principal_id == event.target_principal_id == lifecycle_principal.principal_id
+    assert event.reason == reason and event.correlation_id == correlation
+    assert (event.previous_security_epoch, event.new_security_epoch) == (1, 2)
+    assert (event.previous_principal_version_no, event.new_principal_version_no) == (
+        before.version_no,
+        before.version_no + 1,
+    )
+    with app.begin() as connection:
+        assert resolve_session(connection, active_token) is None
+        assert touch_session(connection, active_token) == "INVALID"
+        login = authenticate_principal_and_issue(connection, lifecycle_principal.email, PASSWORD)
+    assert not login.authentication.authenticated
+    assert login.authentication.outcome is AuthenticationOutcome.DISABLED
+    assert login.issued_session is None
+    with migrator.connect() as connection:
+        assert (
+            connection.scalar(
+                text("SELECT count(*) FROM iam.auth_sessions WHERE principal_id=:id"),
+                {"id": lifecycle_principal.principal_id},
+            )
+            == sessions_before
+        )
+        attempt = connection.execute(
+            text(
+                "SELECT outcome,finished_at FROM iam.authentication_attempts "
+                "WHERE principal_id=:id ORDER BY started_at DESC LIMIT 1"
+            ),
+            {"id": lifecycle_principal.principal_id},
+        ).one()
+    assert attempt.outcome == "DISABLED" and attempt.finished_at is not None
 
 
 def test_login_captures_epoch_kind_and_audits_once(

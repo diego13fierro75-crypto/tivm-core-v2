@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import DBAPIError
 
-from tivm_core.modules.iam.session_models import SessionKind, SessionRevokeReason
+from tivm_core.modules.iam.session_models import SessionKind
 from tivm_core.modules.iam.session_tokens import digest_token
 
 
@@ -146,37 +146,6 @@ def touch_session(
     except DBAPIError:
         persistence_failed = True
         result = "INVALID"
-    if persistence_failed:
-        raise SessionPersistenceError("session persistence operation failed")
-    return result
-
-
-def revoke_session(
-    connection: Connection,
-    raw_token: str,
-    reason: SessionRevokeReason | str,
-) -> bool:
-    """Revoca mediante digest una sesión de forma irreversible e idempotente."""
-    _require_transaction(connection)
-    token_digest = digest_token(raw_token)
-    try:
-        validated_reason = SessionRevokeReason(reason)
-    except (TypeError, ValueError) as error:
-        raise ValueError("invalid session revoke reason") from error
-    persistence_failed = False
-    try:
-        result = bool(
-            connection.execute(
-                text("SELECT iam.revoke_auth_session(:session_token_digest, :reason)"),
-                {
-                    "session_token_digest": token_digest,
-                    "reason": validated_reason.value,
-                },
-            ).scalar_one()
-        )
-    except DBAPIError:
-        persistence_failed = True
-        result = False
     if persistence_failed:
         raise SessionPersistenceError("session persistence operation failed")
     return result
