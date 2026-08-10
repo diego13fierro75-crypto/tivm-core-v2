@@ -654,7 +654,8 @@ def test_invalid_session_logout_is_uniform_and_preserves_historical_state(
                         "UPDATE iam.auth_sessions SET "
                         "created_at = test_clock.now - INTERVAL '3 minutes', "
                         "last_seen_at = test_clock.now - INTERVAL '2 minutes', "
-                        "idle_expires_at = test_clock.now - INTERVAL '1 minute' "
+                        "idle_expires_at = test_clock.now - INTERVAL '1 minute', "
+                        "absolute_expires_at = test_clock.now + INTERVAL '1 hour' "
                         "FROM test_clock "
                         "WHERE session_token_digest = :digest"
                     ),

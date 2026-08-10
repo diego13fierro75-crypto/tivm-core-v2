@@ -595,15 +595,17 @@ def test_password_change_vs_issue_captures_only_committed_new_epoch(
             _token, row = _internal_issue(connection, lifecycle_principal.principal_id)
             state.update(row)
 
-    def wait_until_blocked(observer, waiting_pid: int, blocker_pid: int) -> None:
+    def wait_until_blocked(
+        observer, waiting_pid: int, expected_blocker_pid: int | None = None
+    ) -> tuple[int, ...]:
         deadline = monotonic() + 10
         poll = Event()
         while monotonic() < deadline:
             blockers = observer.scalar(text("SELECT pg_blocking_pids(:pid)"), {"pid": waiting_pid})
-            if blocker_pid in blockers:
-                return
+            if blockers and (expected_blocker_pid is None or expected_blocker_pid in blockers):
+                return tuple(blockers)
             poll.wait(0.01)
-        raise AssertionError(f"backend {waiting_pid} did not block on {blocker_pid}")
+        raise AssertionError(f"backend {waiting_pid} did not enter the principal lock queue")
 
     with migrator.connect() as coordinator, ThreadPoolExecutor(max_workers=2) as executor:
         transaction = coordinator.begin()
@@ -616,10 +618,12 @@ def test_password_change_vs_issue_captures_only_committed_new_epoch(
             password_future = executor.submit(password_worker)
             assert password_ready.wait(timeout=10)
             wait_until_blocked(coordinator, int(state["password_pid"]), coordinator_pid)
+            assert not password_future.done()
 
             issue_future = executor.submit(issue_worker)
             assert issue_ready.wait(timeout=10)
-            wait_until_blocked(coordinator, int(state["issue_pid"]), coordinator_pid)
+            wait_until_blocked(coordinator, int(state["issue_pid"]))
+            assert not issue_future.done()
         finally:
             transaction.commit()
 
