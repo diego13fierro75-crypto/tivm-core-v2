@@ -13,7 +13,7 @@ export function PasswordRemediationPage() {
   const [error, setError] = useState<unknown>(null);
 
   if (auth.status === "loading") return <main className="center-state" role="status">Verificando sesión…</main>;
-  if (auth.status === "authenticated") return <Navigate to="/tenants" replace />;
+  if (auth.status === "authenticated") return <Navigate to="/portal" replace />;
   if (auth.status === "anonymous") return <Navigate to="/login" replace />;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -24,7 +24,7 @@ export function PasswordRemediationPage() {
       await auth.remediate(currentPassword, newPassword);
       setCurrentPassword("");
       setNewPassword("");
-      navigate("/tenants", { replace: true });
+      navigate("/portal", { replace: true });
     } catch (nextError) {
       setError(nextError);
     } finally {

@@ -16,7 +16,7 @@ export function LoginPage() {
     if (auth.status === "restricted") navigate("/password-remediation", { replace: true });
   }, [auth.status, navigate]);
 
-  if (auth.status === "authenticated") return <Navigate to="/tenants" replace />;
+  if (auth.status === "authenticated") return <Navigate to="/portal" replace />;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -24,7 +24,7 @@ export function LoginPage() {
     setError(null);
     try {
       const result = await auth.login(email, password);
-      navigate(result === "remediation-required" ? "/password-remediation" : "/tenants", {
+      navigate(result === "remediation-required" ? "/password-remediation" : "/portal", {
         replace: true,
       });
     } catch (nextError) {
@@ -37,8 +37,8 @@ export function LoginPage() {
   return (
     <main className="auth-shell">
       <section className="auth-card" aria-labelledby="login-title">
-        <div className="brand-mark" aria-hidden="true">V</div>
-        <p className="eyebrow">VulnPlatform</p>
+        <div className="brand-mark" aria-hidden="true">T</div>
+        <p className="eyebrow">TIVM CORE V2</p>
         <h1 id="login-title">Inicia sesión</h1>
         <p className="muted">Visibilidad técnica, aislada por cliente.</p>
         {error || auth.error ? <ErrorState error={error ?? auth.error} compact /> : null}

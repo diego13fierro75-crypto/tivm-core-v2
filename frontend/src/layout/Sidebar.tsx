@@ -6,7 +6,8 @@ export function Sidebar() {
   const { tenantId, hasCapability } = useTenantAccess();
   const base = `/tenants/${tenantId}`;
   const links = [
-    { to: `${base}/dashboard`, label: "Resumen", show: true, icon: "⌂" },
+    { to: "/portal", label: "Portal", show: true, icon: "⌂" },
+    { to: `${base}/dashboard`, label: "Resumen", show: true, icon: "▦" },
     { to: `${base}/assets`, label: "Activos", show: hasCapability("assets.read"), icon: "◇" },
     {
       to: `${base}/findings`,
@@ -30,7 +31,7 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar">
-      <div className="brand"><span className="brand-mark small">V</span><span>VulnPlatform</span></div>
+      <div className="brand"><span className="brand-mark small">T</span><span>TIVM CORE V2</span></div>
       <nav aria-label="Navegación principal">
         {links.filter((item) => item.show).map((item) => (
           <NavLink key={item.to} to={item.to} className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { StrictMode, type ReactNode } from "react";
 import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -12,6 +12,18 @@ export function renderApp(path: string) {
         <AppRoutes />
       </MemoryRouter>
     </AuthProvider>,
+  );
+}
+
+export function renderStrictApp(path: string) {
+  return render(
+    <StrictMode>
+      <AuthProvider>
+        <MemoryRouter initialEntries={[path]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AuthProvider>
+    </StrictMode>,
   );
 }
 

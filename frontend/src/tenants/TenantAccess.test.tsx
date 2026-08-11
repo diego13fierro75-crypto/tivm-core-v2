@@ -6,15 +6,61 @@ import { render } from "@testing-library/react";
 
 import { TenantProvider } from "./TenantProvider";
 import { useTenantAccess } from "./useTenantAccess";
-import { jsonResponse, principal, renderApp, requestUrl, tenant } from "../test/test-utils";
+import {
+  jsonResponse,
+  principal,
+  renderApp,
+  renderStrictApp,
+  requestUrl,
+  tenant,
+} from "../test/test-utils";
 
 describe("tenant access", () => {
   beforeEach(() => vi.restoreAllMocks());
 
   it("renders the legitimate empty tenant state", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => requestUrl(input).endsWith("/auth/me") ? jsonResponse(principal) : jsonResponse({ items: [] })));
-    renderApp("/tenants");
+    renderStrictApp("/tenants");
     expect(await screen.findByText("Sin clientes accesibles")).toBeInTheDocument();
+  });
+
+  it("renders Cliente Demo from the real { items: [...] } response shape", async () => {
+    const demoTenant = {
+      id: "00000000-0000-7000-8000-000000000012",
+      slug: "demo",
+      display_name: "Cliente Demo",
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = requestUrl(input);
+      if (url.endsWith("/auth/me")) return jsonResponse(principal);
+      if (url.endsWith("/tenants")) return jsonResponse({ items: [demoTenant] });
+      if (url.endsWith(`/tenants/${demoTenant.id}/access`)) {
+        return jsonResponse({ tenant: demoTenant, capabilities: [] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderStrictApp("/tenants");
+    expect(await screen.findByText("Cliente Demo")).toBeInTheDocument();
+    expect(screen.getByText("demo")).toBeInTheDocument();
+    expect(screen.queryByText("Ocurrió un error inesperado.")).not.toBeInTheDocument();
+
+    await userEvent.setup().click(screen.getByRole("link", { name: /Cliente Demo/ }));
+    expect(await screen.findByRole("heading", { name: "Cliente Demo" })).toBeInTheDocument();
+  });
+
+  it("shows ErrorState for a real tenants 500 response", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        requestUrl(input).endsWith("/auth/me")
+          ? jsonResponse(principal)
+          : jsonResponse({ detail: "Service failed" }, 500),
+      ),
+    );
+    renderStrictApp("/tenants");
+    expect(await screen.findByRole("heading", { name: "No pudimos cargar este contenido" })).toBeInTheDocument();
+    expect(screen.getByText("Ocurrió un error inesperado.")).toBeInTheDocument();
   });
 
   it("returns to the selector when tenant access is uniformly 404", async () => {

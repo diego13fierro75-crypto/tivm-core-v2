@@ -15,6 +15,7 @@ import { TenantProvider } from "../tenants/TenantProvider";
 import { useTenantAccess } from "../tenants/useTenantAccess";
 import { LoginPage } from "../auth/LoginPage";
 import { PasswordRemediationPage } from "../auth/PasswordRemediationPage";
+import { PortalPage } from "../portal/PortalPage";
 
 function RequireSession() {
   const { status } = useAuth();
@@ -36,7 +37,7 @@ function RootRedirect() {
   const { status } = useAuth();
   if (status === "loading") return <main className="center-state" role="status">Verificando sesión…</main>;
   if (status === "restricted") return <Navigate to="/password-remediation" replace />;
-  return <Navigate to={status === "authenticated" ? "/tenants" : "/login"} replace />;
+  return <Navigate to={status === "authenticated" ? "/portal" : "/login"} replace />;
 }
 
 function NotFoundPage() {
@@ -50,6 +51,7 @@ export function AppRoutes() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/password-remediation" element={<PasswordRemediationPage />} />
       <Route element={<RequireSession />}>
+        <Route path="/portal" element={<PortalPage />} />
         <Route path="/tenants" element={<TenantListPage />} />
         <Route path="/tenants/:tenantId" element={<TenantProvider />}>
           <Route element={<TenantGate />}>

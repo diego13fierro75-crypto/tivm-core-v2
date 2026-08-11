@@ -5,14 +5,14 @@ export type Principal = {
   status: string;
 };
 
-export type TenantSummary = {
+export type Tenant = {
   id: string;
   slug: string;
   display_name: string;
 };
 
-export type TenantListResponse = { items: TenantSummary[] };
-export type TenantAccessResponse = { tenant: TenantSummary; capabilities: string[] };
+export type TenantListResponse = { items: Tenant[] };
+export type TenantAccessResponse = { tenant: Tenant; capabilities: string[] };
 
 export type AssetIdentifier = {
   id: string;
