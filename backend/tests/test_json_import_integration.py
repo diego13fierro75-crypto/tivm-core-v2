@@ -83,7 +83,13 @@ def _presence(state: str, value: object | None = None) -> dict[str, object]:
     return result
 
 
-def _record(*, informational: bool = False, valid: bool = True) -> dict[str, object]:
+def _record(
+    *,
+    informational: bool = False,
+    valid: bool = True,
+    source_asset_id: str | None = "asset-source-1",
+    asset_ip: str = "10.0.0.1",
+) -> dict[str, object]:
     payload = _presence("PRESENT", {"summary": "preview-safe evidence"})
     reference = _presence("ABSENT")
     digest = hashlib.sha256(
@@ -92,8 +98,12 @@ def _record(*, informational: bool = False, valid: bool = True) -> dict[str, obj
     return {
         "source_record_id": _presence("PRESENT", "record-1"),
         "source_occurrence_id": _presence("PRESENT", "occurrence-1"),
-        "source_asset_id": _presence("PRESENT", "asset-source-1"),
-        "asset_identifiers": [{"type": "IP_ADDRESS", "state": "PRESENT", "value": "10.0.0.1"}],
+        "source_asset_id": (
+            _presence("PRESENT", source_asset_id)
+            if source_asset_id is not None
+            else _presence("ABSENT")
+        ),
+        "asset_identifiers": [{"type": "IP_ADDRESS", "state": "PRESENT", "value": asset_ip}],
         "title": _presence("PRESENT", "Informational banner" if informational else "Issue"),
         "plugin_namespace": _presence("PRESENT", "TIVM"),
         "plugin_id": _presence("PRESENT", "plugin-1"),
@@ -132,6 +142,65 @@ def _upload(
         files={"artifact": (filename, content, media_type)},
         headers=_headers(client, correlation),
     )
+
+
+def _resolve(client: TestClient, owner: Owner, import_body: dict[str, object], correlation=None):
+    return client.post(
+        f"/api/v1/tenants/{owner.tenant_id}/imports/{import_body['id']}/resolve-assets",
+        json={"expected_version": import_body["version_no"]},
+        headers=_headers(client, correlation),
+    )
+
+
+def _asset_identifier(
+    engine: Engine,
+    owner: Owner,
+    *,
+    identifier_type: str,
+    value: str,
+    source_system: str,
+    archived: bool = False,
+) -> UUID:
+    with engine.begin() as connection:
+        asset_id = connection.scalar(text("SELECT uuidv7()"))
+        connection.execute(
+            text(
+                "INSERT INTO asset.assets("
+                "id,tenant_id,display_name,status,created_by_principal_id,"
+                "updated_by_principal_id,archived_at,archived_by_principal_id,archive_reason) "
+                "VALUES (:id,:tenant_id,:display_name,:status,:principal_id,:principal_id,"
+                "CASE WHEN :archived THEN CURRENT_TIMESTAMP END,"
+                "CASE WHEN :archived THEN :principal_id END,"
+                "CASE WHEN :archived THEN 'I3 archived fixture' END)"
+            ),
+            {
+                "id": asset_id,
+                "tenant_id": owner.tenant_id,
+                "display_name": f"I3 asset {asset_id}",
+                "status": "ARCHIVED" if archived else "ACTIVE",
+                "principal_id": owner.principal_id,
+                "archived": archived,
+            },
+        )
+        connection.execute(
+            text(
+                "INSERT INTO asset.asset_identifiers("
+                "id,tenant_id,asset_id,source_system,identifier_type,raw_value,"
+                "normalized_value,status,correlation_id,created_by_principal_id) "
+                "VALUES (uuidv7(),:tenant_id,:asset_id,:source_system,:identifier_type,"
+                ":value,:value,'ACTIVE',:correlation,:principal_id)"
+            ),
+            {
+                "tenant_id": owner.tenant_id,
+                "asset_id": asset_id,
+                "source_system": source_system,
+                "identifier_type": identifier_type,
+                "value": value,
+                "correlation": uuid4(),
+                "principal_id": owner.principal_id,
+            },
+        )
+    return asset_id
 
 
 def _create_auditor(engine: Engine, owner: Owner) -> Owner:
@@ -374,3 +443,218 @@ def test_invalid_record_and_structural_json_remain_auditable(
         )
         assert issues.status_code == 200
         assert issues.json()["items"][0]["issue_code"] == "INVALID_JSON"
+
+
+def test_i3_strong_match_replay_conflict_and_no_canonical_publish(
+    database_engines: tuple[Engine, Engine], import_owners: tuple[Owner, Owner]
+) -> None:
+    _, migration_engine = database_engines
+    owner, _ = import_owners
+    asset_id = _asset_identifier(
+        migration_engine,
+        owner,
+        identifier_type="SOURCE_ASSET_ID",
+        value="i3-strong-match",
+        source_system="tivm-json-v1",
+    )
+    with migration_engine.connect() as connection:
+        before = connection.execute(
+            text(
+                "SELECT "
+                "(SELECT count(*) FROM finding.findings WHERE tenant_id=:tenant_id),"
+                "(SELECT count(*) FROM detection.observations WHERE tenant_id=:tenant_id),"
+                "(SELECT count(*) FROM knowledge.vulnerabilities)"
+            ),
+            {"tenant_id": owner.tenant_id},
+        ).one()
+
+    correlation = uuid4()
+    with _client(owner) as client:
+        created = _upload(
+            client,
+            owner,
+            _document([_record(source_asset_id="i3-strong-match")]),
+        )
+        assert created.status_code == 201
+        body = created.json()
+        resolved = _resolve(client, owner, body, correlation)
+        assert resolved.status_code == 200, resolved.text
+        result = resolved.json()
+        assert result["previous_state"] == "VALIDATED"
+        assert result["current_state"] == "READY_TO_PUBLISH"
+        assert result["counts"] == {
+            "total": 1,
+            "matched": 1,
+            "unresolved": 0,
+            "ambiguous": 0,
+            "conflict": 0,
+            "quarantined": 0,
+            "ready": 1,
+        }
+        assert result["records"][0]["resolved_asset_id"] == str(asset_id)
+        assert result["records"][0]["publication_state"] == "READY"
+
+        replay = _resolve(client, owner, body, correlation)
+        assert replay.status_code == 200
+        assert replay.json()["replay"] is True
+        conflict = client.post(
+            f"/api/v1/tenants/{owner.tenant_id}/imports/{body['id']}/resolve-assets",
+            json={"expected_version": int(body["version_no"]) + 1},
+            headers=_headers(client, correlation),
+        )
+        assert conflict.status_code == 409
+        preview = client.get(f"/api/v1/tenants/{owner.tenant_id}/imports/{body['id']}/records")
+        assert preview.json()["items"][0]["resolution_state"] == "MATCHED"
+        assert "evidence_payload" not in preview.json()["items"][0]["preview"]
+
+    with migration_engine.connect() as connection:
+        after = connection.execute(
+            text(
+                "SELECT "
+                "(SELECT count(*) FROM finding.findings WHERE tenant_id=:tenant_id),"
+                "(SELECT count(*) FROM detection.observations WHERE tenant_id=:tenant_id),"
+                "(SELECT count(*) FROM knowledge.vulnerabilities)"
+            ),
+            {"tenant_id": owner.tenant_id},
+        ).one()
+        assert after == before
+        events = connection.scalar(
+            text(
+                "SELECT count(*) FROM ingestion.events "
+                "WHERE tenant_id=:tenant_id AND correlation_id=:correlation"
+            ),
+            {"tenant_id": owner.tenant_id, "correlation": correlation},
+        )
+        assert events == 3
+
+
+def test_i3_unresolved_ambiguous_archived_and_cross_tenant_are_conservative(
+    database_engines: tuple[Engine, Engine], import_owners: tuple[Owner, Owner]
+) -> None:
+    _, migration_engine = database_engines
+    owner, foreign = import_owners
+    weak_ip = "10.33.44.55"
+    _asset_identifier(
+        migration_engine,
+        owner,
+        identifier_type="IP_ADDRESS",
+        value=weak_ip,
+        source_system="MANUAL",
+    )
+    _asset_identifier(
+        migration_engine,
+        owner,
+        identifier_type="IP_ADDRESS",
+        value=weak_ip,
+        source_system="MANUAL",
+    )
+    _asset_identifier(
+        migration_engine,
+        owner,
+        identifier_type="SOURCE_ASSET_ID",
+        value="i3-archived",
+        source_system="tivm-json-v1",
+        archived=True,
+    )
+    _asset_identifier(
+        migration_engine,
+        foreign,
+        identifier_type="SOURCE_ASSET_ID",
+        value="i3-foreign-only",
+        source_system="tivm-json-v1",
+    )
+
+    with _client(owner) as client:
+        cases = (
+            (_record(source_asset_id="missing-strong"), "UNRESOLVED", "ASSET_UNRESOLVED"),
+            (
+                _record(source_asset_id=None, asset_ip=weak_ip),
+                "AMBIGUOUS",
+                "ASSET_AMBIGUOUS",
+            ),
+            (_record(source_asset_id="i3-archived"), "QUARANTINED", "ASSET_ARCHIVED"),
+            (
+                _record(source_asset_id="i3-foreign-only"),
+                "UNRESOLVED",
+                "ASSET_UNRESOLVED",
+            ),
+        )
+        for record, expected_state, issue_code in cases:
+            created = _upload(client, owner, _document([record]))
+            body = created.json()
+            resolved = _resolve(client, owner, body)
+            assert resolved.status_code == 200, resolved.text
+            result = resolved.json()
+            assert result["current_state"] == "ASSET_RESOLUTION_COMPLETED"
+            assert result["records"][0]["resolution_state"] == expected_state
+            assert result["records"][0]["resolved_asset_id"] is None
+            assert result["records"][0]["publication_state"] == "NOT_READY"
+            issues = client.get(f"/api/v1/tenants/{owner.tenant_id}/imports/{body['id']}/issues")
+            matching = [item for item in issues.json()["items"] if item["phase"] == "RESOLVE_ASSET"]
+            assert [item["issue_code"] for item in matching] == [issue_code]
+            assert "preview-safe evidence" not in matching[0]["safe_message"]
+
+
+def test_i3_route_security_and_invalid_states(
+    database_engines: tuple[Engine, Engine], import_owners: tuple[Owner, Owner]
+) -> None:
+    owner, foreign = import_owners
+    with _client(owner) as client, _client(foreign) as foreign_client:
+        created = _upload(client, owner, _document([_record(source_asset_id="missing")]))
+        body = created.json()
+        path = f"/api/v1/tenants/{owner.tenant_id}/imports/{body['id']}/resolve-assets"
+        with TestClient(app, base_url="https://testserver") as anonymous:
+            anonymous_response = anonymous.post(path, json={"expected_version": body["version_no"]})
+            assert anonymous_response.status_code == 401
+        assert (
+            client.post(
+                path,
+                json={"expected_version": body["version_no"]},
+                headers={"X-Correlation-ID": str(uuid4())},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                path,
+                json={"expected_version": body["version_no"]},
+                headers={
+                    "X-CSRF-Token": client.cookies[CSRF_COOKIE_NAME],
+                    "X-Correlation-ID": "bad",
+                },
+            ).status_code
+            == 422
+        )
+        assert (
+            foreign_client.post(
+                path,
+                json={"expected_version": body["version_no"]},
+                headers=_headers(foreign_client),
+            ).status_code
+            == 404
+        )
+        stale = client.post(
+            path,
+            json={"expected_version": int(body["version_no"]) + 1},
+            headers=_headers(client),
+        )
+        assert stale.status_code == 409
+
+        cancelled = _upload(client, owner, _document([_record()])).json()
+        assert (
+            client.post(
+                f"/api/v1/tenants/{owner.tenant_id}/imports/{cancelled['id']}/cancel",
+                headers=_headers(client),
+            ).status_code
+            == 200
+        )
+        assert _resolve(client, owner, cancelled).status_code == 409
+
+        failed = _upload(client, owner, b'{"format":"TIVM_JSON",').json()
+        assert _resolve(client, owner, failed).status_code == 409
+
+    auditor = _create_auditor(database_engines[1], owner)
+    with _client(owner) as owner_client:
+        body = _upload(owner_client, owner, _document([_record()])).json()
+    with _client(auditor) as auditor_client:
+        assert _resolve(auditor_client, auditor, body).status_code == 403

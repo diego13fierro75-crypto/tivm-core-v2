@@ -75,6 +75,21 @@ class AssetPage:
     next_cursor: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class AssetIdentityCandidate:
+    asset_id: UUID
+    asset_status: AssetStatus
+    identifier_status: str
+
+
+@dataclass(frozen=True, slots=True)
+class AssetResolutionCandidates:
+    """Resultado read-only para que Ingestion no escriba el dominio Asset."""
+
+    strong: tuple[AssetIdentityCandidate, ...]
+    weak_asset_ids: tuple[UUID, ...]
+
+
 def _require_transaction(session: Session) -> None:
     if not session.in_transaction():
         raise RuntimeError("asset service requires an active transaction")
@@ -150,6 +165,85 @@ def _get_asset(session: Session, tenant_id: UUID, asset_id: UUID, *, lock: bool 
     if asset is None:
         raise AssetNotFound("asset not found")
     return asset
+
+
+def find_asset_resolution_candidates(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    source_system: str,
+    source_asset_id: str | None,
+    weak_identifiers: tuple[tuple[AssetIdentifierType, str], ...],
+) -> AssetResolutionCandidates:
+    """Lee vínculos observados sin crear, adjuntar, fusionar ni restaurar activos."""
+    _require_transaction(session)
+    namespace = source_system.strip()
+    if not namespace or len(namespace) > 64:
+        raise InvalidAssetInput("invalid source system")
+
+    strong: tuple[AssetIdentityCandidate, ...] = ()
+    if source_asset_id is not None:
+        try:
+            normalized_source_id = normalize_identifier(
+                AssetIdentifierType.SOURCE_ASSET_ID, source_asset_id
+            )
+        except InvalidAssetIdentifier as exc:
+            raise InvalidAssetInput(str(exc)) from exc
+        rows = session.execute(
+            sa.select(
+                AssetIdentifier.asset_id,
+                Asset.status,
+                AssetIdentifier.status,
+            )
+            .join(
+                Asset,
+                sa.and_(
+                    Asset.tenant_id == AssetIdentifier.tenant_id,
+                    Asset.id == AssetIdentifier.asset_id,
+                ),
+            )
+            .where(
+                AssetIdentifier.tenant_id == access.tenant_id,
+                AssetIdentifier.source_system == namespace,
+                AssetIdentifier.identifier_type == AssetIdentifierType.SOURCE_ASSET_ID,
+                AssetIdentifier.normalized_value == normalized_source_id,
+            )
+        ).all()
+        strong = tuple(
+            AssetIdentityCandidate(asset_id, AssetStatus(asset_status), identifier_status)
+            for asset_id, asset_status, identifier_status in rows
+        )
+
+    normalized_weak: set[tuple[AssetIdentifierType, str]] = set()
+    for identifier_type, raw_value in weak_identifiers:
+        if identifier_type is AssetIdentifierType.SOURCE_ASSET_ID:
+            continue
+        try:
+            normalized_weak.add((identifier_type, normalize_identifier(identifier_type, raw_value)))
+        except InvalidAssetIdentifier:
+            continue
+    weak_ids: set[UUID] = set()
+    for identifier_type, normalized_value in normalized_weak:
+        weak_ids.update(
+            session.scalars(
+                sa.select(AssetIdentifier.asset_id)
+                .join(
+                    Asset,
+                    sa.and_(
+                        Asset.tenant_id == AssetIdentifier.tenant_id,
+                        Asset.id == AssetIdentifier.asset_id,
+                    ),
+                )
+                .where(
+                    AssetIdentifier.tenant_id == access.tenant_id,
+                    AssetIdentifier.identifier_type == identifier_type,
+                    AssetIdentifier.normalized_value == normalized_value,
+                    AssetIdentifier.status == "ACTIVE",
+                    Asset.status == AssetStatus.ACTIVE,
+                )
+            )
+        )
+    return AssetResolutionCandidates(strong=strong, weak_asset_ids=tuple(sorted(weak_ids)))
 
 
 def _replay_or_none(

@@ -606,6 +606,9 @@ class IngestionEvent(Base):
             "AND new_state='RECEIVED') OR "
             "(event_type='BATCH_STATE_CHANGED' AND previous_state IS NOT NULL "
             "AND new_state IS NOT NULL AND previous_state<>new_state) OR "
+            "(event_type='STAGING_RECORD_RESOLVED' AND staging_record_id IS NOT NULL "
+            "AND previous_state='NOT_ATTEMPTED' AND new_state IN "
+            "('MATCHED','UNRESOLVED','AMBIGUOUS','CONFLICT','QUARANTINED')) OR "
             "event_type IN ('STAGING_RECORD_ADDED','STAGING_ISSUE_ADDED')",
             name="state_transition_shape",
         ),

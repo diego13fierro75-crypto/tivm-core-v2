@@ -1,9 +1,9 @@
-"""Contratos HTTP saneados para imports JSON TIVM v1."""
+"""Contratos HTTP saneados para imports JSON TIVM v1 y resolución I3."""
 
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class StrictModel(BaseModel):
@@ -40,6 +40,8 @@ class ImportBatchResponse(StrictModel):
     valid_records: int
     invalid_records: int
     unresolved_records: int
+    ambiguous_records: int
+    conflict_records: int
     quarantined_records: int
     ready_records: int
     published_records: int
@@ -90,3 +92,35 @@ class StagingIssueResponse(StrictModel):
 class StagingIssueListResponse(StrictModel):
     items: tuple[StagingIssueResponse, ...]
     next_cursor: str | None
+
+
+class ResolveAssetsRequest(StrictModel):
+    expected_version: int = Field(ge=1)
+
+
+class AssetResolutionCountsResponse(StrictModel):
+    total: int
+    matched: int
+    unresolved: int
+    ambiguous: int
+    conflict: int
+    quarantined: int
+    ready: int
+
+
+class AssetResolutionRecordResponse(StrictModel):
+    id: UUID
+    record_sequence: int
+    resolution_state: str
+    publication_state: str
+    resolved_asset_id: UUID | None
+
+
+class ResolveAssetsResponse(StrictModel):
+    import_id: UUID
+    previous_state: str
+    current_state: str
+    version_no: int
+    counts: AssetResolutionCountsResponse
+    records: tuple[AssetResolutionRecordResponse, ...]
+    replay: bool

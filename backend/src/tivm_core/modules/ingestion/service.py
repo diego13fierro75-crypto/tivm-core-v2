@@ -1,5 +1,6 @@
 """Servicios internos I0; reciben Session activa y nunca hacen commit."""
 
+import hashlib
 import re
 from datetime import datetime
 from pathlib import PurePath
@@ -56,9 +57,53 @@ class InvalidBatchTransition(IngestionError):
     pass
 
 
+class IngestionVersionConflict(IngestionError):
+    pass
+
+
 def _require_transaction(session: Session) -> None:
     if not session.in_transaction():
         raise RuntimeError("ingestion service requires an active transaction")
+
+
+def lock_command_correlation(
+    session: Session, access: TenantAccessContext, correlation_id: UUID
+) -> None:
+    """Serializa un comando tenant sin asumir ownership de la transacción."""
+    _require_transaction(session)
+    digest = hashlib.sha256(access.tenant_id.bytes + correlation_id.bytes).digest()
+    lock_key = int.from_bytes(digest[:8], byteorder="big", signed=True)
+    session.execute(sa.select(sa.func.pg_advisory_xact_lock(lock_key)))
+
+
+def replay_command_batch(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    correlation_id: UUID,
+    command_type: str,
+    request_fingerprint: bytes,
+) -> ImportBatch | None:
+    """Devuelve el batch de un replay exacto o rechaza correlation conflict."""
+    _require_transaction(session)
+    receipt = session.get(CommandReceipt, (access.tenant_id, correlation_id))
+    if receipt is None:
+        return None
+    if (
+        receipt.command_type != command_type
+        or receipt.request_fingerprint != request_fingerprint
+        or receipt.fingerprint_version != 1
+    ):
+        raise CorrelationConflict("correlation id was used by a different command")
+    batch = session.scalar(
+        sa.select(ImportBatch).where(
+            ImportBatch.tenant_id == access.tenant_id,
+            ImportBatch.id == receipt.result_id,
+        )
+    )
+    if batch is None:
+        raise IngestionNotFound("receipt result not found")
+    return batch
 
 
 def sanitize_original_filename(value: str) -> str:

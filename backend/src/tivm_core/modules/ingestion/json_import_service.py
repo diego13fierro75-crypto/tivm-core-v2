@@ -1,7 +1,6 @@
 """Caso de uso I2 para upload/preview JSON TIVM v1, sin publicación canónica."""
 
 import base64
-import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -17,7 +16,6 @@ from tivm_core.modules.ingestion.json_tivm_v1 import (
     parse_json_tivm_v1,
 )
 from tivm_core.modules.ingestion.models import (
-    CommandReceipt,
     ImportBatch,
     ParserRun,
     StagingIssue,
@@ -25,7 +23,6 @@ from tivm_core.modules.ingestion.models import (
 )
 from tivm_core.modules.ingestion.parser_runs import finish_parser_run, start_parser_run
 from tivm_core.modules.ingestion.service import (
-    CorrelationConflict,
     IngestionNotFound,
     InvalidBatchTransition,
     InvalidIngestionInput,
@@ -33,9 +30,11 @@ from tivm_core.modules.ingestion.service import (
     add_staging_issue,
     add_staging_record,
     create_import_batch,
+    lock_command_correlation,
     record_event,
     register_artifact_metadata,
     register_command_receipt,
+    replay_command_batch,
     set_record_disposition,
     transition_batch,
 )
@@ -130,41 +129,6 @@ def list_available_sources(
         .order_by(SourceSystem.code, SourceContract.contract_version)
     ).all()
     return tuple(AvailableSource(*row) for row in rows)
-
-
-def _replay(
-    session: Session,
-    access: TenantAccessContext,
-    *,
-    correlation_id: UUID,
-    command_type: str,
-    request_fingerprint: bytes,
-) -> ImportBatch | None:
-    receipt = session.get(CommandReceipt, (access.tenant_id, correlation_id))
-    if receipt is None:
-        return None
-    if (
-        receipt.command_type != command_type
-        or receipt.request_fingerprint != request_fingerprint
-        or receipt.fingerprint_version != 1
-    ):
-        raise CorrelationConflict("correlation id was used by a different command")
-    batch = session.scalar(
-        sa.select(ImportBatch).where(
-            ImportBatch.tenant_id == access.tenant_id,
-            ImportBatch.id == receipt.result_id,
-        )
-    )
-    if batch is None:
-        raise IngestionNotFound("receipt result not found")
-    return batch
-
-
-def _lock_correlation(session: Session, access: TenantAccessContext, correlation_id: UUID) -> None:
-    """Serializa el mismo comando tenant sin crear ownership transaccional."""
-    digest = hashlib.sha256(access.tenant_id.bytes + correlation_id.bytes).digest()
-    lock_key = int.from_bytes(digest[:8], byteorder="big", signed=True)
-    session.execute(sa.select(sa.func.pg_advisory_xact_lock(lock_key)))
 
 
 def _batch_event(
@@ -287,11 +251,11 @@ def create_json_import(
     maximum_records: int,
 ) -> ImportResult:
     _require_transaction(session)
-    _lock_correlation(session, access, correlation_id)
+    lock_command_correlation(session, access, correlation_id)
     request_fingerprint = fingerprint_payload(
         {"command": "UPLOAD_TIVM_JSON_V1", "artifact_sha256": staged.sha256.hex()}
     )
-    replay = _replay(
+    replay = replay_command_batch(
         session,
         access,
         correlation_id=correlation_id,
@@ -524,11 +488,11 @@ def cancel_import(
     correlation_id: UUID,
 ) -> ImportBatch:
     _require_transaction(session)
-    _lock_correlation(session, access, correlation_id)
+    lock_command_correlation(session, access, correlation_id)
     request_fingerprint = fingerprint_payload(
         {"command": "CANCEL_IMPORT", "import_id": str(import_id)}
     )
-    replay = _replay(
+    replay = replay_command_batch(
         session,
         access,
         correlation_id=correlation_id,

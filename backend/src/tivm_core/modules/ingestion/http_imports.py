@@ -1,4 +1,4 @@
-"""API tenant-scoped I2 de upload y preview JSON TIVM v1."""
+"""API tenant-scoped I2/I3 de import, preview y resolución conservadora."""
 
 from typing import Annotated, Any
 from uuid import UUID
@@ -11,10 +11,16 @@ from tivm_core.db.session import get_db_session
 from tivm_core.modules.iam.http_auth import NO_STORE_HEADERS
 from tivm_core.modules.iam.http_tenants import require_capability
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
+from tivm_core.modules.ingestion import asset_resolution_service
 from tivm_core.modules.ingestion import json_import_service as service
+from tivm_core.modules.ingestion import service as ingestion_service
 from tivm_core.modules.ingestion.http_models import (
+    AssetResolutionCountsResponse,
+    AssetResolutionRecordResponse,
     ImportBatchResponse,
     ImportListResponse,
+    ResolveAssetsRequest,
+    ResolveAssetsResponse,
     SourceAvailabilityResponse,
     SourceListResponse,
     StagingIssueListResponse,
@@ -40,11 +46,18 @@ UploadAccess = Annotated[TenantAccessContext, Depends(require_capability("import
 
 
 def _error(exc: Exception) -> HTTPException:
-    if isinstance(exc, service.IngestionNotFound):
+    if isinstance(exc, ingestion_service.IngestionNotFound):
         return HTTPException(status_code=404, detail="Not found", headers=NO_STORE_HEADERS)
-    if isinstance(exc, (service.CorrelationConflict, service.InvalidBatchTransition)):
+    if isinstance(
+        exc,
+        (
+            ingestion_service.CorrelationConflict,
+            ingestion_service.InvalidBatchTransition,
+            ingestion_service.IngestionVersionConflict,
+        ),
+    ):
         return HTTPException(status_code=409, detail="Conflict", headers=NO_STORE_HEADERS)
-    if isinstance(exc, service.InvalidIngestionInput):
+    if isinstance(exc, ingestion_service.InvalidIngestionInput):
         return HTTPException(status_code=422, detail="Invalid request", headers=NO_STORE_HEADERS)
     return HTTPException(status_code=503, detail="Service unavailable", headers=NO_STORE_HEADERS)
 
@@ -61,6 +74,8 @@ def _batch(item: Any, *, replay: bool = False) -> ImportBatchResponse:
         valid_records=item.valid_records,
         invalid_records=item.invalid_records,
         unresolved_records=item.unresolved_records,
+        ambiguous_records=item.ambiguous_records,
+        conflict_records=item.conflict_records,
         quarantined_records=item.quarantined_records,
         ready_records=item.ready_records,
         published_records=item.published_records,
@@ -286,3 +301,37 @@ def cancel_import(
         raise _error(exc) from exc
     response.headers.update(NO_STORE_HEADERS)
     return _batch(item)
+
+
+@router.post("/imports/{import_id}/resolve-assets", response_model=ResolveAssetsResponse)
+def resolve_import_assets(
+    import_id: UUID,
+    payload: ResolveAssetsRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: UploadAccess,
+    correlation_id: CorrelationId,
+) -> ResolveAssetsResponse:
+    try:
+        result = asset_resolution_service.resolve_import_assets(
+            db,
+            access,
+            import_id=import_id,
+            expected_version=payload.expected_version,
+            correlation_id=correlation_id,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return ResolveAssetsResponse(
+        import_id=result.batch.id,
+        previous_state=result.previous_state,
+        current_state=result.batch.state,
+        version_no=result.batch.version_no,
+        counts=AssetResolutionCountsResponse.model_validate(result.counts, from_attributes=True),
+        records=tuple(
+            AssetResolutionRecordResponse.model_validate(item, from_attributes=True)
+            for item in result.records
+        ),
+        replay=result.replay,
+    )

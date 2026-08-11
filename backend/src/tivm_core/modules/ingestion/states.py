@@ -16,6 +16,8 @@ class BatchState(StrEnum):
     PARSED = "PARSED"
     VALIDATING = "VALIDATING"
     VALIDATED = "VALIDATED"
+    RESOLVING_ASSETS = "RESOLVING_ASSETS"
+    ASSET_RESOLUTION_COMPLETED = "ASSET_RESOLUTION_COMPLETED"
     READY_TO_PUBLISH = "READY_TO_PUBLISH"
     PUBLISHING = "PUBLISHING"
     COMPLETED = "COMPLETED"
@@ -85,6 +87,7 @@ class EventType(StrEnum):
     BATCH_STATE_CHANGED = "BATCH_STATE_CHANGED"
     STAGING_RECORD_ADDED = "STAGING_RECORD_ADDED"
     STAGING_ISSUE_ADDED = "STAGING_ISSUE_ADDED"
+    STAGING_RECORD_RESOLVED = "STAGING_RECORD_RESOLVED"
 
 
 class ParserRunState(StrEnum):
@@ -121,11 +124,16 @@ ALLOWED_BATCH_TRANSITIONS: dict[BatchState, frozenset[BatchState]] = {
     BatchState.VALIDATING: frozenset({BatchState.VALIDATED, BatchState.FAILED_BEFORE_PUBLISH}),
     BatchState.VALIDATED: frozenset(
         {
+            BatchState.RESOLVING_ASSETS,
             BatchState.READY_TO_PUBLISH,
             BatchState.COMPLETED_WITH_QUARANTINE,
             BatchState.CANCELLED_BEFORE_PUBLISH,
         }
     ),
+    BatchState.RESOLVING_ASSETS: frozenset(
+        {BatchState.ASSET_RESOLUTION_COMPLETED, BatchState.READY_TO_PUBLISH}
+    ),
+    BatchState.ASSET_RESOLUTION_COMPLETED: frozenset({BatchState.CANCELLED_BEFORE_PUBLISH}),
     BatchState.READY_TO_PUBLISH: frozenset(
         {BatchState.PUBLISHING, BatchState.CANCELLED_BEFORE_PUBLISH}
     ),

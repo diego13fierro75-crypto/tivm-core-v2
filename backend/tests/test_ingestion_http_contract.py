@@ -22,7 +22,7 @@ def _routes(routes: Iterable[Any]) -> Iterator[APIRoute]:
             yield from _routes(nested.routes)
 
 
-def test_i2_routes_are_exactly_tenant_scoped_and_have_no_publish() -> None:
+def test_i3_routes_are_exactly_tenant_scoped_and_have_no_publish() -> None:
     routes = {
         (method, route.path): route
         for route in _routes(app.routes)
@@ -37,6 +37,7 @@ def test_i2_routes_are_exactly_tenant_scoped_and_have_no_publish() -> None:
         ("GET", f"{PREFIX}/imports/{{import_id}}/records"),
         ("GET", f"{PREFIX}/imports/{{import_id}}/issues"),
         ("POST", f"{PREFIX}/imports/{{import_id}}/cancel"),
+        ("POST", f"{PREFIX}/imports/{{import_id}}/resolve-assets"),
     }
     assert not any("publish" in path for _, path in routes)
     assert not any(
@@ -55,6 +56,7 @@ def test_i2_routes_use_exact_capabilities_and_mutations_require_correlation() ->
         (f"{PREFIX}/imports/{{import_id}}/records", "get"): "imports.read",
         (f"{PREFIX}/imports/{{import_id}}/issues", "get"): "imports.read",
         (f"{PREFIX}/imports/{{import_id}}/cancel", "post"): "imports.upload",
+        (f"{PREFIX}/imports/{{import_id}}/resolve-assets", "post"): "imports.upload",
     }
     routes = tuple(_routes(app.routes))
     for (path, method), capability in expected.items():
@@ -77,6 +79,8 @@ def test_i2_routes_use_exact_capabilities_and_mutations_require_correlation() ->
 def test_i2_services_do_not_own_transactions_or_write_canonical_domains() -> None:
     paths = (
         ROOT / "src/tivm_core/modules/ingestion/json_import_service.py",
+        ROOT / "src/tivm_core/modules/ingestion/asset_resolution_service.py",
+        ROOT / "src/tivm_core/modules/ingestion/asset_resolution.py",
         ROOT / "src/tivm_core/modules/ingestion/json_tivm_v1.py",
         ROOT / "src/tivm_core/modules/ingestion/storage.py",
     )
