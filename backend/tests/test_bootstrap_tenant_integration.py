@@ -137,7 +137,7 @@ def test_bootstrap_applies_and_exact_replay_is_no_change(
                 ),
                 {"tenant_id": values.tenant_id},
             ).one()
-        assert counts == (3, 37, 1, 2)
+        assert counts == (3, 46, 1, 2)
     finally:
         with migration_engine.begin() as connection:
             _cleanup(connection, values)

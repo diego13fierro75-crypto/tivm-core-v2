@@ -16,6 +16,15 @@ from tivm_core.modules.iam.passwords import hash_password
 
 def test_metadata_contains_only_authorized_iam_tables() -> None:
     assert set(Base.metadata.tables) == {
+        "source.source_systems",
+        "source.source_contracts",
+        "source.source_instances",
+        "ingestion.ingestion_artifacts",
+        "ingestion.import_batches",
+        "ingestion.staging_records",
+        "ingestion.staging_issues",
+        "ingestion.command_receipts",
+        "ingestion.events",
         "asset.asset_command_receipts",
         "asset.asset_events",
         "asset.asset_identifiers",

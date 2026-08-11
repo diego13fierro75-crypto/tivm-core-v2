@@ -21,7 +21,7 @@ from tivm_core.modules.iam.passwords import hash_password, validate_password, ve
 
 SOURCE = "BOOTSTRAP"
 ALLOWED_SUCCESS_RESULTS = {"APPLIED", "NO_CHANGE"}
-REQUIRED_DATABASE_REVISION = "20260810_0014"
+REQUIRED_DATABASE_REVISION = "20260811_0015"
 
 
 class BootstrapConflict(RuntimeError):

@@ -188,6 +188,15 @@ def test_downgrade_checks_migrator_role_online() -> None:
 
 def test_foundation_has_only_the_authorized_models() -> None:
     assert set(Base.metadata.tables) == {
+        "source.source_systems",
+        "source.source_contracts",
+        "source.source_instances",
+        "ingestion.ingestion_artifacts",
+        "ingestion.import_batches",
+        "ingestion.staging_records",
+        "ingestion.staging_issues",
+        "ingestion.command_receipts",
+        "ingestion.events",
         "iam.authorization_role_events",
         "iam.authorization_events",
         "iam.authentication_attempts",

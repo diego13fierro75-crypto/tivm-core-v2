@@ -23,6 +23,15 @@ from tivm_core.modules.iam.role_models import (
 )
 
 EXPECTED_TABLES = {
+    "source.source_systems",
+    "source.source_contracts",
+    "source.source_instances",
+    "ingestion.ingestion_artifacts",
+    "ingestion.import_batches",
+    "ingestion.staging_records",
+    "ingestion.staging_issues",
+    "ingestion.command_receipts",
+    "ingestion.events",
     "asset.asset_command_receipts",
     "asset.asset_events",
     "asset.asset_identifiers",
@@ -70,10 +79,13 @@ def test_role_enums_and_capability_catalog_are_closed() -> None:
         "ROLE_REVOKED",
         "ROLE_REASSIGNED",
     }
-    assert len(CAPABILITY_CODES) == 16
+    assert len(CAPABILITY_CODES) == 20
     assert "tenant.owners.manage" in CAPABILITY_CODES
     assert {"assets.read", "assets.manage", "assets.classify"} <= set(CAPABILITY_CODES)
     assert {"vulnerabilities.read", "vulnerabilities.evidence.read"} <= set(CAPABILITY_CODES)
+    assert {"imports.read", "imports.upload", "imports.publish", "imports.reconcile"} <= set(
+        CAPABILITY_CODES
+    )
 
 
 @pytest.mark.parametrize(

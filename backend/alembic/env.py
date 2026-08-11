@@ -24,6 +24,21 @@ from tivm_core.modules.iam.role_models import (
 )
 from tivm_core.modules.iam.security_event_models import SecurityEvent
 from tivm_core.modules.iam.session_models import AuthSession
+from tivm_core.modules.ingestion.models import (
+    CommandReceipt as IngestionCommandReceipt,
+)
+from tivm_core.modules.ingestion.models import (
+    ImportBatch,
+    IngestionArtifact,
+    IngestionEvent,
+    StagingIssue,
+    StagingRecord,
+)
+from tivm_core.modules.source_management.models import (
+    SourceContract,
+    SourceInstance,
+    SourceSystem,
+)
 from tivm_core.modules.vulnerability_management.models import (
     CommandReceipt,
     Finding,
@@ -63,6 +78,15 @@ MODELS = (
     CommandReceipt,
     Observation,
     FindingEvent,
+    SourceSystem,
+    SourceContract,
+    SourceInstance,
+    IngestionArtifact,
+    ImportBatch,
+    StagingRecord,
+    StagingIssue,
+    IngestionCommandReceipt,
+    IngestionEvent,
 )
 target_metadata = Base.metadata
 

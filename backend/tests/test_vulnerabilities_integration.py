@@ -97,6 +97,7 @@ def _input(
     cves: tuple[str, ...] = (),
     source_namespace: str = "scanner-instance-a",
     plugin_namespace: str = "TEST_SCANNER",
+    received_at: datetime | None = None,
 ) -> ObservationInput:
     payload = {"title": title, "record": record, "raw_severity": "high"}
     return ObservationInput(
@@ -120,7 +121,7 @@ def _input(
         source_first_seen_at=None,
         source_last_seen_at=None,
         observed_at=None,
-        received_at=datetime.now(UTC),
+        received_at=received_at or datetime.now(UTC),
         evidence_payload=payload,
         evidence_reference=None,
         evidence_sha256=hashlib.sha256(str(sorted(payload.items())).encode()).digest(),
@@ -396,9 +397,20 @@ def test_identity_boundaries_and_concurrent_reobservation(
         assert cross_source_a[1] != cross_source_b[1]
 
         token = client.cookies[SESSION_COOKIE_NAME]
+        concurrent_received_at = datetime.now(UTC)
         concurrent_items = (
-            _input(asset_id, record="concurrent-a", occurrence="concurrent-occurrence"),
-            _input(asset_id, record="concurrent-b", occurrence="concurrent-occurrence"),
+            _input(
+                asset_id,
+                record="concurrent-a",
+                occurrence="concurrent-occurrence",
+                received_at=concurrent_received_at,
+            ),
+            _input(
+                asset_id,
+                record="concurrent-b",
+                occurrence="concurrent-occurrence",
+                received_at=concurrent_received_at,
+            ),
         )
 
         def publish_concurrently(item: ObservationInput) -> UUID:

@@ -123,10 +123,11 @@ def test_require_remediation_is_atomic_idempotent_and_enforced_on_login(
         _expired_token, expired = _internal_issue(connection, lifecycle_principal.principal_id)
         connection.execute(
             text(
-                "UPDATE iam.auth_sessions SET created_at=clock_timestamp()-interval '2 hours',"
-                "last_seen_at=clock_timestamp()-interval '1 hour',"
-                "idle_expires_at=clock_timestamp()-interval '30 minutes',"
-                "absolute_expires_at=clock_timestamp()+interval '1 hour' WHERE id=:id"
+                "UPDATE iam.auth_sessions SET "
+                "created_at=statement_timestamp()-interval '2 hours',"
+                "last_seen_at=statement_timestamp()-interval '1 hour',"
+                "idle_expires_at=statement_timestamp()-interval '30 minutes',"
+                "absolute_expires_at=statement_timestamp()+interval '1 hour' WHERE id=:id"
             ),
             {"id": expired["session_id"]},
         )

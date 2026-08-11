@@ -11,6 +11,15 @@ from tivm_core.modules.iam.models import Tenant, TenantStatus
 
 def test_metadata_contains_tenant_and_authorized_authentication_models() -> None:
     assert set(Base.metadata.tables) == {
+        "source.source_systems",
+        "source.source_contracts",
+        "source.source_instances",
+        "ingestion.ingestion_artifacts",
+        "ingestion.import_batches",
+        "ingestion.staging_records",
+        "ingestion.staging_issues",
+        "ingestion.command_receipts",
+        "ingestion.events",
         "asset.asset_command_receipts",
         "asset.asset_events",
         "asset.asset_identifiers",
