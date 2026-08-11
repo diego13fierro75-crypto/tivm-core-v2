@@ -1,4 +1,4 @@
-"""Contratos HTTP saneados para imports JSON TIVM v1 y resolución I3."""
+"""Contratos HTTP saneados para imports JSON TIVM v1, resolución y publicación."""
 
 from datetime import datetime
 from uuid import UUID
@@ -124,3 +124,34 @@ class ResolveAssetsResponse(StrictModel):
     counts: AssetResolutionCountsResponse
     records: tuple[AssetResolutionRecordResponse, ...]
     replay: bool
+
+
+class PublishImportRequest(StrictModel):
+    expected_version: int = Field(ge=1)
+
+
+class PublicationCountsResponse(StrictModel):
+    ready: int
+    published: int
+    not_publishable: int
+    quarantined: int
+    failed: int
+
+
+class PublicationRecordResponse(StrictModel):
+    staging_record_id: UUID
+    previous_publication_state: str
+    publication_state: str
+    final_disposition: str
+    observation_id: UUID | None
+    finding_id: UUID | None
+
+
+class PublishImportResponse(StrictModel):
+    import_id: UUID
+    previous_state: str
+    current_state: str
+    version_no: int
+    replay: bool
+    counts: PublicationCountsResponse
+    records: tuple[PublicationRecordResponse, ...]

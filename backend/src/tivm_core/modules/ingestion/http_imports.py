@@ -1,4 +1,4 @@
-"""API tenant-scoped I2/I3 de import, preview y resolución conservadora."""
+"""API tenant-scoped I2/I3/I4 de import, preview, resolución y publicación."""
 
 from typing import Annotated, Any
 from uuid import UUID
@@ -11,7 +11,7 @@ from tivm_core.db.session import get_db_session
 from tivm_core.modules.iam.http_auth import NO_STORE_HEADERS
 from tivm_core.modules.iam.http_tenants import require_capability
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
-from tivm_core.modules.ingestion import asset_resolution_service
+from tivm_core.modules.ingestion import asset_resolution_service, publication_service
 from tivm_core.modules.ingestion import json_import_service as service
 from tivm_core.modules.ingestion import service as ingestion_service
 from tivm_core.modules.ingestion.http_models import (
@@ -19,6 +19,10 @@ from tivm_core.modules.ingestion.http_models import (
     AssetResolutionRecordResponse,
     ImportBatchResponse,
     ImportListResponse,
+    PublicationCountsResponse,
+    PublicationRecordResponse,
+    PublishImportRequest,
+    PublishImportResponse,
     ResolveAssetsRequest,
     ResolveAssetsResponse,
     SourceAvailabilityResponse,
@@ -43,6 +47,7 @@ SettingsDependency = Annotated[Settings, Depends(get_settings)]
 CorrelationId = Annotated[UUID, Header(alias="X-Correlation-ID")]
 ReadAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.read"))]
 UploadAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.upload"))]
+PublishAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.publish"))]
 
 
 def _error(exc: Exception) -> HTTPException:
@@ -334,4 +339,38 @@ def resolve_import_assets(
             for item in result.records
         ),
         replay=result.replay,
+    )
+
+
+@router.post("/imports/{import_id}/publish", response_model=PublishImportResponse)
+def publish_import(
+    import_id: UUID,
+    payload: PublishImportRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: PublishAccess,
+    correlation_id: CorrelationId,
+) -> PublishImportResponse:
+    try:
+        result = publication_service.publish_import(
+            db,
+            access,
+            import_id=import_id,
+            expected_version=payload.expected_version,
+            correlation_id=correlation_id,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return PublishImportResponse(
+        import_id=result.batch.id,
+        previous_state=result.previous_state,
+        current_state=result.batch.state,
+        version_no=result.batch.version_no,
+        replay=result.replay,
+        counts=PublicationCountsResponse.model_validate(result.counts, from_attributes=True),
+        records=tuple(
+            PublicationRecordResponse.model_validate(item, from_attributes=True)
+            for item in result.records
+        ),
     )

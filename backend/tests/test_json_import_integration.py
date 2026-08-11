@@ -1,7 +1,8 @@
-"""Integración PostgreSQL/HTTP I2 para JSON TIVM v1 y preview seguro."""
+"""Integración PostgreSQL/HTTP I2-I4 para import, resolución y publicación."""
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -9,12 +10,16 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
+from sqlalchemy.orm import Session
 
 from tivm_core.admin.bootstrap_tenant import BootstrapArguments, InitialPassword, bootstrap
 from tivm_core.core.config import get_settings
 from tivm_core.main import app
-from tivm_core.modules.iam.http_auth import CSRF_COOKIE_NAME
+from tivm_core.modules.asset_identity.models import AssetIdentifierType
+from tivm_core.modules.asset_identity.service import IdentifierInput, create_asset
+from tivm_core.modules.iam.http_auth import CSRF_COOKIE_NAME, SESSION_COOKIE_NAME
 from tivm_core.modules.iam.passwords import hash_password
+from tivm_core.modules.iam.tenant_access import begin_tenant_access
 from tivm_core.modules.ingestion.fingerprints import canonical_json_bytes
 
 pytestmark = pytest.mark.integration
@@ -150,6 +155,60 @@ def _resolve(client: TestClient, owner: Owner, import_body: dict[str, object], c
         json={"expected_version": import_body["version_no"]},
         headers=_headers(client, correlation),
     )
+
+
+def _publish(client: TestClient, owner: Owner, import_body: dict[str, object], correlation=None):
+    return client.post(
+        f"/api/v1/tenants/{owner.tenant_id}/imports/{import_body['import_id']}/publish",
+        json={"expected_version": import_body["version_no"]},
+        headers=_headers(client, correlation),
+    )
+
+
+def _unique_record(
+    source_asset_id: str,
+    *,
+    informational: bool = False,
+    include_cve: bool = True,
+) -> dict[str, object]:
+    suffix = uuid4().hex
+    record = _record(informational=informational, source_asset_id=source_asset_id)
+    record["source_record_id"] = _presence("PRESENT", f"record-{suffix}")
+    record["source_occurrence_id"] = _presence("PRESENT", f"occurrence-{suffix}")
+    record["plugin_id"] = _presence("PRESENT", f"plugin-{suffix}")
+    if not include_cve:
+        record["references"] = []
+    return record
+
+
+def _asset_via_service(
+    app_engine: Engine,
+    client: TestClient,
+    owner: Owner,
+    *,
+    source_asset_id: str,
+) -> UUID:
+    with Session(app_engine) as session, session.begin():
+        access = begin_tenant_access(
+            session.connection(), client.cookies[SESSION_COOKIE_NAME], owner.tenant_id
+        )
+        assert access is not None
+        asset = create_asset(
+            session,
+            access,
+            display_name=f"I4 asset {source_asset_id}",
+            environment=None,
+            location=None,
+            identifiers=(
+                IdentifierInput(
+                    AssetIdentifierType.SOURCE_ASSET_ID,
+                    source_asset_id,
+                    source_system="tivm-json-v1",
+                ),
+            ),
+            correlation_id=uuid4(),
+        )
+        return asset.id
 
 
 def _asset_identifier(
@@ -658,3 +717,315 @@ def test_i3_route_security_and_invalid_states(
         body = _upload(owner_client, owner, _document([_record()])).json()
     with _client(auditor) as auditor_client:
         assert _resolve(auditor_client, auditor, body).status_code == 403
+
+
+def test_i4_mixed_publish_replay_security_and_no_knowledge_writes(
+    database_engines: tuple[Engine, Engine], import_owners: tuple[Owner, Owner]
+) -> None:
+    app_engine, migration_engine = database_engines
+    owner, foreign = import_owners
+    strong_id = f"i4-publish-{uuid4().hex}"
+    with _client(owner) as client, _client(foreign) as foreign_client:
+        asset_id = _asset_via_service(app_engine, client, owner, source_asset_id=strong_id)
+        with migration_engine.connect() as connection:
+            knowledge_before = connection.scalar(
+                text("SELECT count(*) FROM knowledge.vulnerabilities")
+            )
+        created = _upload(
+            client,
+            owner,
+            _document(
+                [
+                    _unique_record(strong_id),
+                    _unique_record(f"missing-{uuid4().hex}", include_cve=False),
+                ]
+            ),
+        )
+        assert created.status_code == 201
+        resolved = _resolve(client, owner, created.json())
+        assert resolved.status_code == 200
+        resolved_body = resolved.json()
+        assert resolved_body["current_state"] == "READY_TO_PUBLISH"
+
+        correlation = uuid4()
+        published = _publish(client, owner, resolved_body, correlation)
+        assert published.status_code == 200, published.text
+        body = published.json()
+        assert body["previous_state"] == "READY_TO_PUBLISH"
+        assert body["current_state"] == "COMPLETED_WITH_QUARANTINE"
+        assert body["counts"] == {
+            "ready": 1,
+            "published": 1,
+            "not_publishable": 1,
+            "quarantined": 0,
+            "failed": 0,
+        }
+        assert body["records"][0]["publication_state"] == "PUBLISHED"
+        assert body["records"][0]["final_disposition"] == "PUBLISHED"
+        assert body["records"][0]["observation_id"]
+        assert body["records"][0]["finding_id"]
+        assert body["records"][1]["publication_state"] == "NOT_PUBLISHABLE"
+        assert body["records"][1]["final_disposition"] == "UNRESOLVED_ASSET"
+        assert body["records"][1]["observation_id"] is None
+        assert "preview-safe evidence" not in published.text
+        assert "storage_reference" not in published.text
+
+        replay = _publish(client, owner, resolved_body, correlation)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["replay"] is True
+        assert replay.json()["records"] == body["records"]
+        conflict = client.post(
+            f"/api/v1/tenants/{owner.tenant_id}/imports/{body['import_id']}/publish",
+            json={"expected_version": int(resolved_body["version_no"]) + 1},
+            headers=_headers(client, correlation),
+        )
+        assert conflict.status_code == 409
+        assert _publish(client, owner, resolved_body).status_code == 409
+
+        path = f"/api/v1/tenants/{owner.tenant_id}/imports/{body['import_id']}/publish"
+        with TestClient(app, base_url="https://testserver") as anonymous:
+            assert (
+                anonymous.post(
+                    path, json={"expected_version": resolved_body["version_no"]}
+                ).status_code
+                == 401
+            )
+        assert (
+            client.post(
+                path,
+                json={"expected_version": resolved_body["version_no"]},
+                headers={"X-Correlation-ID": str(uuid4())},
+            ).status_code
+            == 403
+        )
+        assert (
+            foreign_client.post(
+                path,
+                json={"expected_version": resolved_body["version_no"]},
+                headers=_headers(foreign_client),
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(path, json={"expected_version": 0}, headers=_headers(client)).status_code
+            == 422
+        )
+
+    auditor = _create_auditor(migration_engine, owner)
+    with _client(auditor) as auditor_client:
+        assert (
+            auditor_client.post(
+                path,
+                json={"expected_version": resolved_body["version_no"]},
+                headers=_headers(auditor_client),
+            ).status_code
+            == 403
+        )
+
+    with migration_engine.connect() as connection:
+        canonical = connection.execute(
+            text(
+                "SELECT "
+                "(SELECT count(*) FROM finding.findings WHERE tenant_id=:tenant_id),"
+                "(SELECT count(*) FROM finding.finding_references WHERE tenant_id=:tenant_id),"
+                "(SELECT count(*) FROM finding.finding_events WHERE tenant_id=:tenant_id),"
+                "(SELECT count(*) FROM detection.observations WHERE tenant_id=:tenant_id)"
+            ),
+            {"tenant_id": owner.tenant_id},
+        ).one()
+        assert all(value >= 1 for value in canonical)
+        assert connection.scalar(text("SELECT count(*) FROM knowledge.vulnerabilities")) == (
+            knowledge_before
+        )
+        staging = connection.execute(
+            text(
+                "SELECT publication_state,final_disposition,resolved_asset_id "
+                "FROM ingestion.staging_records WHERE tenant_id=:tenant_id AND batch_id=:batch_id "
+                "ORDER BY record_sequence"
+            ),
+            {"tenant_id": owner.tenant_id, "batch_id": UUID(body["import_id"])},
+        ).all()
+        assert staging == [
+            ("PUBLISHED", "PUBLISHED", asset_id),
+            ("NOT_PUBLISHABLE", "UNRESOLVED_ASSET", None),
+        ]
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT count(*) FROM ingestion.command_receipts "
+                    "WHERE tenant_id=:tenant_id AND correlation_id=:correlation "
+                    "AND command_type='PUBLISH_IMPORT'"
+                ),
+                {"tenant_id": owner.tenant_id, "correlation": correlation},
+            )
+            == 1
+        )
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT count(*) FROM ingestion.events "
+                    "WHERE tenant_id=:tenant_id AND correlation_id=:correlation"
+                ),
+                {"tenant_id": owner.tenant_id, "correlation": correlation},
+            )
+            == 2
+        )
+
+
+def test_i4_all_ready_actionable_and_informational_complete(
+    database_engines: tuple[Engine, Engine], import_owners: tuple[Owner, Owner]
+) -> None:
+    app_engine, _ = database_engines
+    owner, _ = import_owners
+    strong_id = f"i4-all-ready-{uuid4().hex}"
+    with _client(owner) as client:
+        _asset_via_service(app_engine, client, owner, source_asset_id=strong_id)
+        first = _unique_record(strong_id, include_cve=False)
+        reobserved = _unique_record(strong_id, include_cve=False)
+        reobserved["source_occurrence_id"] = first["source_occurrence_id"]
+        created = _upload(
+            client,
+            owner,
+            _document(
+                [
+                    first,
+                    reobserved,
+                    _unique_record(strong_id, informational=True, include_cve=False),
+                ]
+            ),
+        ).json()
+        resolved = _resolve(client, owner, created).json()
+        published = _publish(client, owner, resolved)
+        assert published.status_code == 200, published.text
+        body = published.json()
+        assert body["current_state"] == "COMPLETED"
+        assert body["counts"] == {
+            "ready": 3,
+            "published": 3,
+            "not_publishable": 0,
+            "quarantined": 0,
+            "failed": 0,
+        }
+        finding_ids = [item["finding_id"] for item in body["records"]]
+        assert all(finding_ids) and finding_ids[0] == finding_ids[1]
+        assert finding_ids[2] != finding_ids[0]
+        actionables = client.get(f"/api/v1/tenants/{owner.tenant_id}/findings")
+        informationals = client.get(f"/api/v1/tenants/{owner.tenant_id}/informational-findings")
+        assert finding_ids[0] in {item["id"] for item in actionables.json()["items"]}
+        assert finding_ids[2] in {item["id"] for item in informationals.json()["items"]}
+
+
+def test_i4_archived_asset_quarantines_and_induced_failure_rolls_back(
+    monkeypatch: pytest.MonkeyPatch,
+    database_engines: tuple[Engine, Engine],
+    import_owners: tuple[Owner, Owner],
+) -> None:
+    from tivm_core.modules.ingestion import publication_service
+
+    app_engine, migration_engine = database_engines
+    owner, _ = import_owners
+    archived_strong = f"i4-archived-{uuid4().hex}"
+    with _client(owner) as client:
+        archived_asset = _asset_via_service(
+            app_engine, client, owner, source_asset_id=archived_strong
+        )
+        created = _upload(client, owner, _document([_unique_record(archived_strong)])).json()
+        resolved = _resolve(client, owner, created).json()
+        archived = client.post(
+            f"/api/v1/tenants/{owner.tenant_id}/assets/{archived_asset}/archive",
+            json={"expected_version": 1, "reason": "I4 archive race"},
+            headers=_headers(client),
+        )
+        assert archived.status_code == 200
+        publication = _publish(client, owner, resolved)
+        assert publication.status_code == 200
+        assert publication.json()["current_state"] == "COMPLETED_WITH_QUARANTINE"
+        assert publication.json()["records"][0]["finding_id"] is None
+        assert publication.json()["records"][0]["final_disposition"] == "QUARANTINED"
+
+        rollback_strong = f"i4-rollback-{uuid4().hex}"
+        _asset_via_service(app_engine, client, owner, source_asset_id=rollback_strong)
+        rollback_created = _upload(
+            client,
+            owner,
+            _document(
+                [
+                    _unique_record(rollback_strong),
+                    _unique_record(rollback_strong, include_cve=False),
+                ]
+            ),
+        ).json()
+        rollback_resolved = _resolve(client, owner, rollback_created).json()
+        with migration_engine.connect() as connection:
+            before = connection.scalar(
+                text("SELECT count(*) FROM detection.observations WHERE tenant_id=:tenant_id"),
+                {"tenant_id": owner.tenant_id},
+            )
+
+        original_publish = publication_service.publish_observation
+        calls = 0
+
+        def fail_second(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise publication_service.FindingConflict("induced rollback")
+            return original_publish(*args, **kwargs)
+
+        monkeypatch.setattr(publication_service, "publish_observation", fail_second)
+        failed = _publish(client, owner, rollback_resolved)
+        assert failed.status_code == 409
+        detail = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/imports/{rollback_resolved['import_id']}"
+        )
+        assert detail.json()["state"] == "READY_TO_PUBLISH"
+        with migration_engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text("SELECT count(*) FROM detection.observations WHERE tenant_id=:tenant_id"),
+                    {"tenant_id": owner.tenant_id},
+                )
+                == before
+            )
+
+
+def test_i4_concurrent_publish_same_batch_does_not_duplicate(
+    database_engines: tuple[Engine, Engine], import_owners: tuple[Owner, Owner]
+) -> None:
+    app_engine, migration_engine = database_engines
+    owner, _ = import_owners
+    strong_id = f"i4-concurrent-{uuid4().hex}"
+    with _client(owner) as client:
+        _asset_via_service(app_engine, client, owner, source_asset_id=strong_id)
+        created = _upload(
+            client, owner, _document([_unique_record(strong_id, include_cve=False)])
+        ).json()
+        resolved = _resolve(client, owner, created).json()
+
+    def publish_once() -> int:
+        with _client(owner) as concurrent_client:
+            return _publish(concurrent_client, owner, resolved).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        statuses = sorted(executor.map(lambda _item: publish_once(), range(2)))
+    assert statuses == [200, 409]
+
+    with migration_engine.connect() as connection:
+        staging_ids = connection.scalars(
+            text(
+                "SELECT id FROM ingestion.staging_records "
+                "WHERE tenant_id=:tenant_id AND batch_id=:batch_id"
+            ),
+            {"tenant_id": owner.tenant_id, "batch_id": UUID(resolved["import_id"])},
+        ).all()
+        assert len(staging_ids) == 1
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT count(*) FROM detection.observations "
+                    "WHERE tenant_id=:tenant_id AND correlation_id=:record_id"
+                ),
+                {"tenant_id": owner.tenant_id, "record_id": staging_ids[0]},
+            )
+            == 1
+        )

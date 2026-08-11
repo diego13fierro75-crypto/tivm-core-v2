@@ -1,4 +1,4 @@
-"""Inventario HTTP I2 y fronteras estáticas de upload/preview."""
+"""Inventario HTTP I2-I4 y fronteras estáticas de Ingestion."""
 
 import ast
 from collections.abc import Iterable, Iterator
@@ -22,7 +22,7 @@ def _routes(routes: Iterable[Any]) -> Iterator[APIRoute]:
             yield from _routes(nested.routes)
 
 
-def test_i3_routes_are_exactly_tenant_scoped_and_have_no_publish() -> None:
+def test_i4_routes_are_exactly_tenant_scoped_and_have_publish_only_under_import() -> None:
     routes = {
         (method, route.path): route
         for route in _routes(app.routes)
@@ -38,8 +38,8 @@ def test_i3_routes_are_exactly_tenant_scoped_and_have_no_publish() -> None:
         ("GET", f"{PREFIX}/imports/{{import_id}}/issues"),
         ("POST", f"{PREFIX}/imports/{{import_id}}/cancel"),
         ("POST", f"{PREFIX}/imports/{{import_id}}/resolve-assets"),
+        ("POST", f"{PREFIX}/imports/{{import_id}}/publish"),
     }
-    assert not any("publish" in path for _, path in routes)
     assert not any(
         route.path == "/api/v1/imports" or route.path.startswith("/api/v1/imports/")
         for route in _routes(app.routes)
@@ -57,6 +57,7 @@ def test_i2_routes_use_exact_capabilities_and_mutations_require_correlation() ->
         (f"{PREFIX}/imports/{{import_id}}/issues", "get"): "imports.read",
         (f"{PREFIX}/imports/{{import_id}}/cancel", "post"): "imports.upload",
         (f"{PREFIX}/imports/{{import_id}}/resolve-assets", "post"): "imports.upload",
+        (f"{PREFIX}/imports/{{import_id}}/publish", "post"): "imports.publish",
     }
     routes = tuple(_routes(app.routes))
     for (path, method), capability in expected.items():
@@ -76,17 +77,18 @@ def test_i2_routes_use_exact_capabilities_and_mutations_require_correlation() ->
             assert ("X-Correlation-ID", "header") not in parameters
 
 
-def test_i2_services_do_not_own_transactions_or_write_canonical_domains() -> None:
+def test_ingestion_services_do_not_own_transactions_or_write_canonical_tables() -> None:
     paths = (
         ROOT / "src/tivm_core/modules/ingestion/json_import_service.py",
         ROOT / "src/tivm_core/modules/ingestion/asset_resolution_service.py",
         ROOT / "src/tivm_core/modules/ingestion/asset_resolution.py",
         ROOT / "src/tivm_core/modules/ingestion/json_tivm_v1.py",
         ROOT / "src/tivm_core/modules/ingestion/storage.py",
+        ROOT / "src/tivm_core/modules/ingestion/publication_service.py",
     )
     source = "\n".join(path.read_text(encoding="utf-8") for path in paths)
     tree = ast.parse(source)
-    forbidden_names = {"SessionLocal", "create_engine", "publish_observation"}
+    forbidden_names = {"SessionLocal", "create_engine"}
     assert forbidden_names.isdisjoint(
         {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
     )
