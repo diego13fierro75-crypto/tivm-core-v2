@@ -39,6 +39,8 @@ def test_asset_routes_are_tenant_scoped_and_have_exact_methods() -> None:
         ("PATCH", f"{ASSET_PREFIX}/{{asset_id}}/criticality"),
         ("POST", f"{ASSET_PREFIX}/{{asset_id}}/archive"),
         ("POST", f"{ASSET_PREFIX}/{{asset_id}}/restore"),
+        ("GET", f"{ASSET_PREFIX}/{{asset_id}}/findings"),
+        ("GET", f"{ASSET_PREFIX}/{{asset_id}}/informational-findings"),
     }
     assert not any(
         isinstance(route, APIRoute)

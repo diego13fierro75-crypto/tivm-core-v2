@@ -27,6 +27,13 @@ EXPECTED_TABLES = {
     "asset.asset_events",
     "asset.asset_identifiers",
     "asset.assets",
+    "detection.observations",
+    "finding.command_receipts",
+    "finding.finding_events",
+    "finding.finding_references",
+    "finding.findings",
+    "knowledge.vulnerability_identifiers",
+    "knowledge.vulnerabilities",
     "iam.authentication_attempts",
     "iam.auth_sessions",
     "iam.authorization_events",
@@ -63,9 +70,10 @@ def test_role_enums_and_capability_catalog_are_closed() -> None:
         "ROLE_REVOKED",
         "ROLE_REASSIGNED",
     }
-    assert len(CAPABILITY_CODES) == 14
+    assert len(CAPABILITY_CODES) == 16
     assert "tenant.owners.manage" in CAPABILITY_CODES
     assert {"assets.read", "assets.manage", "assets.classify"} <= set(CAPABILITY_CODES)
+    assert {"vulnerabilities.read", "vulnerabilities.evidence.read"} <= set(CAPABILITY_CODES)
 
 
 @pytest.mark.parametrize(

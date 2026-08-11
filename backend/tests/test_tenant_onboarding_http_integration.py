@@ -186,7 +186,7 @@ def test_onboarding_login_list_and_access_are_tenant_isolated(
         assert target_state.membership_status == "ACTIVE"
         assert target_state.role_code == "OWNER"
         assert target_state.assignment_status == "ACTIVE"
-        assert catalog_counts == (3, 31)
+        assert catalog_counts == (3, 37)
 
         with TestClient(app, base_url="https://testserver") as client:
             login = client.post(

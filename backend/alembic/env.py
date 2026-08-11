@@ -24,6 +24,15 @@ from tivm_core.modules.iam.role_models import (
 )
 from tivm_core.modules.iam.security_event_models import SecurityEvent
 from tivm_core.modules.iam.session_models import AuthSession
+from tivm_core.modules.vulnerability_management.models import (
+    CommandReceipt,
+    Finding,
+    FindingEvent,
+    FindingReference,
+    Observation,
+    Vulnerability,
+    VulnerabilityIdentifier,
+)
 
 config = context.config
 if config.config_file_name is not None:
@@ -47,6 +56,13 @@ MODELS = (
     AssetIdentifier,
     AssetCommandReceipt,
     AssetEvent,
+    Vulnerability,
+    VulnerabilityIdentifier,
+    Finding,
+    FindingReference,
+    CommandReceipt,
+    Observation,
+    FindingEvent,
 )
 target_metadata = Base.metadata
 

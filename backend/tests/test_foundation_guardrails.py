@@ -205,4 +205,11 @@ def test_foundation_has_only_the_authorized_models() -> None:
         "asset.asset_identifiers",
         "asset.asset_command_receipts",
         "asset.asset_events",
+        "knowledge.vulnerabilities",
+        "knowledge.vulnerability_identifiers",
+        "finding.findings",
+        "finding.finding_references",
+        "finding.command_receipts",
+        "detection.observations",
+        "finding.finding_events",
     }

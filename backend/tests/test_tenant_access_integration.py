@@ -526,6 +526,8 @@ def test_effective_capabilities_are_exact_for_all_canonical_roles_and_no_role(
         "tenant.memberships.read",
         "tenant.roles.read",
         "assets.read",
+        "vulnerabilities.read",
+        "vulnerabilities.evidence.read",
     }
     assert contexts["empty"] is not None
     assert contexts["empty"].capability_codes == frozenset()
@@ -666,6 +668,8 @@ def test_http_tenant_contract_uses_session_path_and_uniform_errors(
         "tenant.authorization.audit.read",
         "tenant.memberships.read",
         "tenant.roles.read",
+        "vulnerabilities.evidence.read",
+        "vulnerabilities.read",
     ]
     assert {(response.status_code, response.text) for response in denied} == {
         (404, '{"detail":"Not found"}')

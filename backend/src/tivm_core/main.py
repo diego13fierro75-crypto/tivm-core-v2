@@ -16,6 +16,7 @@ from tivm_core.modules.iam.http_auth import (
 from tivm_core.modules.iam.http_auth import router as iam_auth_router
 from tivm_core.modules.iam.http_tenants import router as iam_tenant_router
 from tivm_core.modules.iam.session_touch import SlidingSessionTouchMiddleware, _touch
+from tivm_core.modules.vulnerability_management.http_findings import router as finding_router
 
 app = FastAPI(
     title="VulnPlatform",
@@ -30,6 +31,7 @@ app.state.session_touch = _touch
 app.include_router(iam_auth_router)
 app.include_router(iam_tenant_router)
 app.include_router(asset_router)
+app.include_router(finding_router)
 
 
 @app.exception_handler(AuthenticationRequired)

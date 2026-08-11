@@ -56,6 +56,8 @@ CAPABILITY_CODES = (
     "assets.read",
     "assets.manage",
     "assets.classify",
+    "vulnerabilities.read",
+    "vulnerabilities.evidence.read",
 )
 
 
