@@ -14,6 +14,7 @@ from tivm_core.modules.ingestion.models import (
     ImportBatch,
     IngestionArtifact,
     IngestionEvent,
+    ParserRun,
     StagingIssue,
     StagingRecord,
 )
@@ -31,6 +32,7 @@ from tivm_core.modules.ingestion.states import (
     FinalDisposition,
 )
 from tivm_core.modules.source_management.models import (
+    MappingVersion,
     SourceContract,
     SourceInstance,
     SourceSystem,
@@ -40,29 +42,33 @@ from tivm_core.modules.vulnerability_management.models import Vulnerability
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_i0_registers_exact_nine_domain_tables() -> None:
+def test_ingestion_registers_exact_eleven_domain_tables() -> None:
     assert Asset.__table__.fullname == "asset.assets"
     assert Vulnerability.__table__.fullname == "knowledge.vulnerabilities"
     assert {
         SourceSystem.__table__.fullname,
         SourceContract.__table__.fullname,
         SourceInstance.__table__.fullname,
+        MappingVersion.__table__.fullname,
         IngestionArtifact.__table__.fullname,
         ImportBatch.__table__.fullname,
         StagingRecord.__table__.fullname,
         StagingIssue.__table__.fullname,
         CommandReceipt.__table__.fullname,
         IngestionEvent.__table__.fullname,
+        ParserRun.__table__.fullname,
     } == {
         "source.source_systems",
         "source.source_contracts",
         "source.source_instances",
+        "source.mapping_versions",
         "ingestion.ingestion_artifacts",
         "ingestion.import_batches",
         "ingestion.staging_records",
         "ingestion.staging_issues",
         "ingestion.command_receipts",
         "ingestion.events",
+        "ingestion.parser_runs",
     }
 
 
@@ -175,6 +181,8 @@ def test_services_have_no_session_engine_commit_or_cross_domain_dml() -> None:
     files = [
         ROOT / "src/tivm_core/modules/source_management/service.py",
         ROOT / "src/tivm_core/modules/ingestion/service.py",
+        ROOT / "src/tivm_core/modules/ingestion/parser_runs.py",
+        ROOT / "src/tivm_core/modules/ingestion/validation_service.py",
     ]
     forbidden = ("SessionLocal", "create_engine", ".commit(", "publish_observation")
     source = "\n".join(path.read_text(encoding="utf-8") for path in files)

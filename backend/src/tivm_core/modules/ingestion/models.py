@@ -15,9 +15,11 @@ from tivm_core.modules.ingestion.states import (
     ArtifactStatus,
     BatchState,
     EventType,
+    ExecutorKind,
     FinalDisposition,
     IssuePhase,
     IssueSeverity,
+    ParserRunState,
     PublicationState,
     ResolutionState,
     ValidationState,
@@ -172,6 +174,12 @@ class ImportBatch(Base):
             ondelete="RESTRICT",
         ),
         sa.UniqueConstraint("tenant_id", "id", name="uq_import_batches_tenant_id_id"),
+        sa.UniqueConstraint(
+            "tenant_id",
+            "id",
+            "source_contract_id",
+            name="uq_import_batches_tenant_id_contract",
+        ),
         sa.UniqueConstraint(
             "tenant_id",
             "artifact_id",
@@ -637,3 +645,135 @@ class IngestionEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
     )
+
+
+class ParserRun(Base):
+    """Ejecución tenant-aware de un contrato/parser, sin artifact raw ni traceback."""
+
+    __tablename__ = "parser_runs"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_parser_runs"),
+        sa.ForeignKeyConstraint(
+            ["tenant_id"],
+            ["iam.tenants.id"],
+            name="fk_parser_runs_tenant_id_tenants",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "batch_id", "source_contract_id"],
+            [
+                "ingestion.import_batches.tenant_id",
+                "ingestion.import_batches.id",
+                "ingestion.import_batches.source_contract_id",
+            ],
+            name="fk_parser_runs_tenant_batch_contract",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["source_contract_id"],
+            ["source.source_contracts.id"],
+            name="fk_parser_runs_source_contract_id_source_contracts",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["mapping_version_id", "source_contract_id"],
+            ["source.mapping_versions.id", "source.mapping_versions.source_contract_id"],
+            name="fk_parser_runs_mapping_version_contract",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["executor_principal_id"],
+            ["iam.principals.id"],
+            name="fk_parser_runs_executor_principal_id_principals",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint("tenant_id", "id", name="uq_parser_runs_tenant_id_id"),
+        sa.UniqueConstraint(
+            "tenant_id", "batch_id", "run_sequence", name="uq_parser_runs_batch_sequence"
+        ),
+        sa.CheckConstraint("run_sequence >= 1", name="run_sequence_gte_1"),
+        sa.CheckConstraint(
+            "((parser_key IS NULL AND parser_version IS NULL) OR "
+            "(char_length(btrim(parser_key)) BETWEEN 1 AND 128 AND "
+            "char_length(btrim(parser_version)) BETWEEN 1 AND 64))",
+            name="parser_pair",
+        ),
+        sa.CheckConstraint(
+            "normalized_schema_version >= 1", name="normalized_schema_version_gte_1"
+        ),
+        sa.CheckConstraint("octet_length(artifact_sha256)=32", name="artifact_sha256"),
+        sa.CheckConstraint(f"state IN ({_quoted(ParserRunState)})", name="state"),
+        sa.CheckConstraint(
+            "total_records >= 0 AND valid_records >= 0 AND invalid_records >= 0 "
+            "AND valid_records + invalid_records <= total_records",
+            name="counters",
+        ),
+        sa.CheckConstraint(
+            "(state='STARTED' AND finished_at IS NULL AND safe_error_code IS NULL) OR "
+            "(state='SUCCEEDED' AND finished_at IS NOT NULL AND safe_error_code IS NULL "
+            "AND valid_records + invalid_records = total_records) OR "
+            "(state='FAILED' AND finished_at IS NOT NULL AND safe_error_code IS NOT NULL) OR "
+            "(state='SUPERSEDED' AND finished_at IS NOT NULL)",
+            name="lifecycle",
+        ),
+        sa.CheckConstraint(f"executor_kind IN ({_quoted(ExecutorKind)})", name="executor_kind"),
+        sa.CheckConstraint(
+            "((executor_kind='HUMAN') = (executor_principal_id IS NOT NULL))",
+            name="executor_principal",
+        ),
+        sa.CheckConstraint(
+            "finished_at IS NULL OR finished_at >= started_at",
+            name="finished_not_before_started",
+        ),
+        sa.CheckConstraint("version_no >= 1", name="version_no_gte_1"),
+        sa.Index(
+            "ix_parser_runs_tenant_batch_state",
+            "tenant_id",
+            "batch_id",
+            "state",
+            "run_sequence",
+        ),
+        {"schema": "ingestion"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    run_sequence: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    source_contract_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    mapping_version_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    parser_key: Mapped[str | None] = mapped_column(sa.String(128))
+    parser_version: Mapped[str | None] = mapped_column(sa.String(64))
+    normalized_schema_version: Mapped[int] = mapped_column(sa.SmallInteger, nullable=False)
+    artifact_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    state: Mapped[str] = mapped_column(
+        sa.String(16), server_default=sa.text("'STARTED'"), nullable=False
+    )
+    total_records: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    valid_records: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    invalid_records: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    safe_error_code: Mapped[str | None] = mapped_column(sa.String(100))
+    started_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    executor_kind: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    executor_principal_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    version_no: Mapped[int] = mapped_column(
+        sa.BigInteger, server_default=sa.text("1"), nullable=False
+    )
+
+    @validates("id", "tenant_id", "batch_id", "run_sequence", "source_contract_id")
+    def validate_identity(self, key: str, value: UUID | int) -> UUID | int:
+        current = getattr(self, key, None)
+        if current is not None and current != value:
+            raise ValueError("parser run identity is immutable")
+        return value

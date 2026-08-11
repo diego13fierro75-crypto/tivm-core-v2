@@ -560,5 +560,5 @@ def test_downgrade_with_asset_data_is_rejected_and_preserves_head(
     with pytest.raises(SQLAlchemyError, match="(asset|vulnerability) tables contain data"):
         command.downgrade(Config("alembic.ini"), "20260809_0012")
     with migration_engine.connect() as connection:
-        assert MigrationContext.configure(connection).get_current_revision() == "20260811_0015"
+        assert MigrationContext.configure(connection).get_current_revision() == "20260811_0016"
         assert connection.scalar(text("SELECT count(*) FROM asset.assets")) > 0

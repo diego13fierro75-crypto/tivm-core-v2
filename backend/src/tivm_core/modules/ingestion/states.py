@@ -87,6 +87,18 @@ class EventType(StrEnum):
     STAGING_ISSUE_ADDED = "STAGING_ISSUE_ADDED"
 
 
+class ParserRunState(StrEnum):
+    STARTED = "STARTED"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    SUPERSEDED = "SUPERSEDED"
+
+
+class ExecutorKind(StrEnum):
+    HUMAN = "HUMAN"
+    SYSTEM = "SYSTEM"
+
+
 TERMINAL_BATCH_STATES = frozenset(
     {
         BatchState.COMPLETED,

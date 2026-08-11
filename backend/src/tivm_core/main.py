@@ -80,7 +80,7 @@ def health() -> dict[str, str]:
     """Comprueba que el proceso de la API está disponible."""
     return {
         "status": "ok",
-        "service": "vulnplatform-core-v2",
+        "service": "tivm-core-v2",
         "version": "0.1.0",
     }
 
@@ -91,6 +91,6 @@ def readiness() -> JSONResponse:
     if not database_is_ready():
         return JSONResponse(
             status_code=503,
-            content={"status": "unavailable", "service": "vulnplatform-core-v2"},
+            content={"status": "unavailable", "service": "tivm-core-v2"},
         )
-    return JSONResponse(content={"status": "ready", "service": "vulnplatform-core-v2"})
+    return JSONResponse(content={"status": "ready", "service": "tivm-core-v2"})

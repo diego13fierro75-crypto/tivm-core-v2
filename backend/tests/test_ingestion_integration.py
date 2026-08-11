@@ -2,13 +2,28 @@
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
+from tivm_core.modules.asset_identity.models import Asset  # noqa: F401
+from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.iam.tenant_context import set_tenant_context
+from tivm_core.modules.ingestion.contracts import (
+    ExternalReference,
+    FieldPresence,
+    FindingTypeCandidate,
+    NormalizedRecordV1,
+    PresenceState,
+    TechnicalSeverityCandidate,
+)
+from tivm_core.modules.ingestion.parser_runs import start_parser_run
+from tivm_core.modules.ingestion.service import create_import_batch, register_artifact_metadata
+from tivm_core.modules.ingestion.validation_service import validate_and_stage_record
 
 pytestmark = pytest.mark.integration
 
@@ -18,6 +33,7 @@ class IngestionCase:
     tenant_a: UUID
     tenant_b: UUID
     principal_id: UUID
+    system_code: str
     system_id: UUID
     contract_id: UUID
     instance_a: UUID
@@ -54,8 +70,10 @@ def ingestion_case(database_engines: tuple[Engine, Engine]) -> Iterator[Ingestio
             text(
                 "INSERT INTO source.source_contracts("
                 "source_system_id,contract_code,contract_version,format_kind,"
-                "normalized_schema_version,descriptor_hash,status) VALUES("
-                ":system_id,'NORMALIZED_V1',1,'CONTROLLED',1,:digest,'ACTIVE') RETURNING id"
+                "normalized_schema_version,parser_key,parser_version,descriptor_hash,"
+                "status) VALUES("
+                ":system_id,'NORMALIZED_V1',1,'CONTROLLED',1,'controlled-v1','1.0.0',"
+                ":digest,'ACTIVE') RETURNING id"
             ),
             {"system_id": system_id, "digest": b"c" * 32},
         )
@@ -86,6 +104,7 @@ def ingestion_case(database_engines: tuple[Engine, Engine]) -> Iterator[Ingestio
             tenant_a,
             tenant_b,
             principal_id,
+            f"I0_{suffix.upper()}",
             system_id,
             contract_id,
             instances[0],
@@ -124,6 +143,7 @@ def test_rls_force_public_acl_and_global_catalog_read_only(
         ("ingestion", "staging_issues"),
         ("ingestion", "command_receipts"),
         ("ingestion", "events"),
+        ("ingestion", "parser_runs"),
     )
     with migration_engine.connect() as connection:
         for schema, table in tenant_tables:
@@ -157,7 +177,11 @@ def test_rls_force_public_acl_and_global_catalog_read_only(
                 )
                 is False
             )
-        for table in ("source.source_systems", "source.source_contracts"):
+        for table in (
+            "source.source_systems",
+            "source.source_contracts",
+            "source.mapping_versions",
+        ):
             assert (
                 connection.scalar(
                     text("SELECT has_table_privilege('tivm_core_app',:table,'SELECT')"),
@@ -209,6 +233,103 @@ def test_no_context_tenant_isolation_with_check_and_composite_fk(
                 )
         finally:
             transaction.rollback()
+
+
+def test_validation_service_stages_valid_and_invalid_records_without_commit(
+    database_engines: tuple[Engine, Engine], ingestion_case: IngestionCase
+) -> None:
+    app_engine, migration_engine = database_engines
+    with migration_engine.begin() as connection:
+        mapping_id = connection.scalar(
+            text(
+                "INSERT INTO source.mapping_versions("
+                "source_contract_id,version,normalized_schema_version,descriptor,"
+                "descriptor_sha256,status) VALUES(:contract_id,1,1,'{}'::jsonb,:digest,'ACTIVE') "
+                "RETURNING id"
+            ),
+            {"contract_id": ingestion_case.contract_id, "digest": b"m" * 32},
+        )
+    access = TenantAccessContext(
+        principal_id=ingestion_case.principal_id,
+        tenant_id=ingestion_case.tenant_a,
+        tenant_slug="integration",
+        tenant_display_name="Integration",
+        membership_id=uuid4(),
+        authorization_version=1,
+        capability_codes=frozenset({"imports.upload"}),
+    )
+    try:
+        with Session(app_engine, expire_on_commit=False) as session:
+            transaction = session.begin()
+            set_tenant_context(session.connection(), ingestion_case.tenant_a)
+            artifact = register_artifact_metadata(
+                session,
+                access,
+                source_instance_id=ingestion_case.instance_a,
+                original_filename="synthetic.json",
+                byte_size=1,
+                sha256=b"a" * 32,
+                storage_provider="TEST",
+                storage_reference="object/i1-validation",
+            )
+            batch = create_import_batch(session, access, artifact_id=artifact.id)
+            run = start_parser_run(
+                session,
+                access,
+                batch_id=batch.id,
+                run_sequence=1,
+                mapping_version_id=mapping_id,
+            )
+
+            def normalized(reference: str) -> NormalizedRecordV1:
+                def present(value: object) -> FieldPresence:
+                    return FieldPresence(state=PresenceState.PRESENT, value=value)
+
+                return NormalizedRecordV1(
+                    source_system=ingestion_case.system_code,
+                    source_namespace="instance-a",
+                    source_record_id=present(f"record-{reference}"),
+                    observed_at=present(datetime(2026, 8, 11, tzinfo=UTC)),
+                    plugin_namespace=present("controlled"),
+                    plugin_id=present("plugin-1"),
+                    reported_severity=present("raw-high"),
+                    normalized_technical_severity_candidate=TechnicalSeverityCandidate.HIGH,
+                    finding_type_candidate=FindingTypeCandidate.ACTIONABLE,
+                    references=(ExternalReference(identifier_type="CVE", value=reference),),
+                    evidence_payload=present({"proof": True}),
+                    evidence_sha256=b"e" * 32,
+                    raw_locator={"row": 1},
+                    parser_key="controlled-v1",
+                    parser_version="1.0.0",
+                    mapping_version=1,
+                    normalized_contract_version=1,
+                )
+
+            valid_staged, valid_result = validate_and_stage_record(
+                session,
+                access,
+                parser_run_id=run.id,
+                record_sequence=1,
+                raw_record_sha256=b"1" * 32,
+                record=normalized("CVE-2026-12345"),
+            )
+            invalid_staged, invalid_result = validate_and_stage_record(
+                session,
+                access,
+                parser_run_id=run.id,
+                record_sequence=2,
+                raw_record_sha256=b"2" * 32,
+                record=normalized("CVE-invalid"),
+            )
+            assert valid_staged.validation_state == "VALID" and valid_result.valid is True
+            assert invalid_staged.validation_state == "INVALID" and invalid_result.valid is False
+            assert session.in_transaction()
+            transaction.rollback()
+    finally:
+        with migration_engine.begin() as connection:
+            connection.execute(
+                text("DELETE FROM source.mapping_versions WHERE id=:id"), {"id": mapping_id}
+            )
 
 
 def test_receipt_event_sequence_and_append_only_are_enforced(

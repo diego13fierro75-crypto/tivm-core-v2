@@ -31,10 +31,12 @@ from tivm_core.modules.ingestion.models import (
     ImportBatch,
     IngestionArtifact,
     IngestionEvent,
+    ParserRun,
     StagingIssue,
     StagingRecord,
 )
 from tivm_core.modules.source_management.models import (
+    MappingVersion,
     SourceContract,
     SourceInstance,
     SourceSystem,
@@ -81,12 +83,14 @@ MODELS = (
     SourceSystem,
     SourceContract,
     SourceInstance,
+    MappingVersion,
     IngestionArtifact,
     ImportBatch,
     StagingRecord,
     StagingIssue,
     IngestionCommandReceipt,
     IngestionEvent,
+    ParserRun,
 )
 target_metadata = Base.metadata
 

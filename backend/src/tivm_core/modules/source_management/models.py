@@ -5,6 +5,7 @@ from enum import StrEnum
 from uuid import UUID
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PostgreSQLUUID
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
@@ -29,6 +30,12 @@ class SourceContractStatus(StrEnum):
 class SourceInstanceStatus(StrEnum):
     ACTIVE = "ACTIVE"
     DISABLED = "DISABLED"
+
+
+class MappingVersionStatus(StrEnum):
+    DRAFT = "DRAFT"
+    ACTIVE = "ACTIVE"
+    RETIRED = "RETIRED"
 
 
 def _quoted(values: type[StrEnum]) -> str:
@@ -255,4 +262,67 @@ class SourceInstance(Base):
         current = getattr(self, key, None)
         if current is not None and current != value:
             raise ValueError("source instance identity is immutable")
+        return value
+
+
+class MappingVersion(Base):
+    """Descriptor global declarativo; nunca contiene código ejecutable."""
+
+    __tablename__ = "mapping_versions"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_mapping_versions"),
+        sa.ForeignKeyConstraint(
+            ["source_contract_id"],
+            ["source.source_contracts.id"],
+            name="fk_mapping_versions_source_contract_id_source_contracts",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint(
+            "source_contract_id", "version", name="uq_mapping_versions_contract_version"
+        ),
+        sa.UniqueConstraint("id", "source_contract_id", name="uq_mapping_versions_id_contract"),
+        sa.CheckConstraint("version >= 1", name="version_gte_1"),
+        sa.CheckConstraint(
+            "normalized_schema_version >= 1", name="normalized_schema_version_gte_1"
+        ),
+        sa.CheckConstraint("jsonb_typeof(descriptor)='object'", name="descriptor_object"),
+        sa.CheckConstraint("octet_length(descriptor_sha256)=32", name="descriptor_sha256"),
+        sa.CheckConstraint(f"status IN ({_quoted(MappingVersionStatus)})", name="status"),
+        sa.CheckConstraint("updated_at >= created_at", name="updated_not_before_created"),
+        sa.CheckConstraint("version_no >= 1", name="version_no_gte_1"),
+        sa.Index(
+            "ix_mapping_versions_contract_status",
+            "source_contract_id",
+            "status",
+            "version",
+        ),
+        {"schema": "source"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    source_contract_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    version: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    normalized_schema_version: Mapped[int] = mapped_column(sa.SmallInteger, nullable=False)
+    descriptor: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    descriptor_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    status: Mapped[str] = mapped_column(
+        sa.String(16), server_default=sa.text("'DRAFT'"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+    version_no: Mapped[int] = mapped_column(
+        sa.BigInteger, server_default=sa.text("1"), nullable=False
+    )
+
+    @validates("id", "source_contract_id", "version")
+    def validate_identity(self, key: str, value: UUID | int) -> UUID | int:
+        current = getattr(self, key, None)
+        if current is not None and current != value:
+            raise ValueError("mapping version identity is immutable")
         return value

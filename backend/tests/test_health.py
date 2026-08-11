@@ -13,7 +13,7 @@ from tivm_core.main import app, health, readiness, request_validation_error_hand
 def test_health_returns_service_status() -> None:
     assert health() == {
         "status": "ok",
-        "service": "vulnplatform-core-v2",
+        "service": "tivm-core-v2",
         "version": "0.1.0",
     }
 
@@ -33,7 +33,7 @@ def test_readiness_returns_503_without_database_details() -> None:
     assert response.status_code == 503
     assert json.loads(response.body) == {
         "status": "unavailable",
-        "service": "vulnplatform-core-v2",
+        "service": "tivm-core-v2",
     }
     assert b"database" not in response.body.lower()
 
@@ -45,7 +45,7 @@ def test_readiness_returns_ready_when_database_responds() -> None:
     assert response.status_code == 200
     assert json.loads(response.body) == {
         "status": "ready",
-        "service": "vulnplatform-core-v2",
+        "service": "tivm-core-v2",
     }
 
 

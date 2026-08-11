@@ -92,12 +92,14 @@ def test_only_expected_domain_table_exists(
         ("source", "source_systems"),
         ("source", "source_contracts"),
         ("source", "source_instances"),
+        ("source", "mapping_versions"),
         ("ingestion", "ingestion_artifacts"),
         ("ingestion", "import_batches"),
         ("ingestion", "staging_records"),
         ("ingestion", "staging_issues"),
         ("ingestion", "command_receipts"),
         ("ingestion", "events"),
+        ("ingestion", "parser_runs"),
         ("iam", "authorization_role_events"),
         ("iam", "authentication_attempts"),
         ("iam", "auth_sessions"),
@@ -135,4 +137,4 @@ def test_database_is_at_current_alembic_revision(
     with migration_engine.connect() as connection:
         current_revision = MigrationContext.configure(connection).get_current_revision()
 
-    assert current_revision == scripts.get_current_head() == "20260811_0015"
+    assert current_revision == scripts.get_current_head() == "20260811_0016"
