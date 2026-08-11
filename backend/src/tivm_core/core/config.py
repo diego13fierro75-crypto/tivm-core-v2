@@ -32,6 +32,22 @@ class Settings(BaseSettings):
     database_max_overflow: NonNegativeInt = 10
     database_pool_timeout_seconds: PositiveInt = 30
     database_connect_timeout_seconds: PositiveInt = 5
+    artifact_storage_dir: Path = Path.home() / ".local/share/tivm-core-v2/artifacts"
+    artifact_upload_max_bytes: PositiveInt = 10 * 1024 * 1024
+    artifact_import_max_records: PositiveInt = 10_000
+
+    @field_validator("artifact_storage_dir")
+    @classmethod
+    def validate_artifact_storage_dir(cls, value: Path) -> Path:
+        """Mantiene artifacts privados fuera del repositorio/webroot."""
+        resolved = value.expanduser().resolve(strict=False)
+        if (
+            not resolved.is_absolute()
+            or resolved == PROJECT_ROOT
+            or PROJECT_ROOT in resolved.parents
+        ):
+            raise ValueError("debe estar fuera del repositorio")
+        return resolved
 
     @field_validator("app_database_url", "migration_database_url")
     @classmethod

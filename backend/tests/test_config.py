@@ -53,6 +53,8 @@ def test_same_database_role_is_rejected() -> None:
         ("database_pool_timeout_seconds", -1),
         ("database_connect_timeout_seconds", 0),
         ("database_connect_timeout_seconds", -1),
+        ("artifact_upload_max_bytes", 0),
+        ("artifact_import_max_records", 0),
     ],
 )
 def test_invalid_pool_values_are_rejected(field: str, invalid_value: int) -> None:
@@ -64,6 +66,13 @@ def test_zero_max_overflow_is_accepted() -> None:
     settings = build_settings(database_max_overflow=0)
 
     assert settings.database_max_overflow == 0
+
+
+def test_artifact_storage_must_be_outside_repository() -> None:
+    with pytest.raises(ValidationError, match="fuera del repositorio"):
+        build_settings(artifact_storage_dir=PROJECT_ROOT / "artifacts")
+    settings = build_settings(artifact_storage_dir=PROJECT_ROOT.parent / "private-artifacts")
+    assert settings.artifact_storage_dir == (PROJECT_ROOT.parent / "private-artifacts").resolve()
 
 
 def test_validation_errors_do_not_expose_database_password() -> None:

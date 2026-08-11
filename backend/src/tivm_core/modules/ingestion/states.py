@@ -120,7 +120,11 @@ ALLOWED_BATCH_TRANSITIONS: dict[BatchState, frozenset[BatchState]] = {
     BatchState.PARSED: frozenset({BatchState.VALIDATING, BatchState.FAILED_BEFORE_PUBLISH}),
     BatchState.VALIDATING: frozenset({BatchState.VALIDATED, BatchState.FAILED_BEFORE_PUBLISH}),
     BatchState.VALIDATED: frozenset(
-        {BatchState.READY_TO_PUBLISH, BatchState.COMPLETED_WITH_QUARANTINE}
+        {
+            BatchState.READY_TO_PUBLISH,
+            BatchState.COMPLETED_WITH_QUARANTINE,
+            BatchState.CANCELLED_BEFORE_PUBLISH,
+        }
     ),
     BatchState.READY_TO_PUBLISH: frozenset(
         {BatchState.PUBLISHING, BatchState.CANCELLED_BEFORE_PUBLISH}

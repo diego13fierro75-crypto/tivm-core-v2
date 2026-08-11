@@ -4,9 +4,15 @@ import re
 from uuid import UUID
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
+from tivm_core.modules.source_management.builtin import (
+    TIVM_JSON_CONTRACT_CODE,
+    TIVM_JSON_NAMESPACE,
+    TIVM_JSON_SOURCE_CODE,
+)
 from tivm_core.modules.source_management.models import (
     SourceContract,
     SourceContractStatus,
@@ -82,4 +88,48 @@ def create_source_instance(
     )
     session.add(instance)
     session.flush()
+    return instance
+
+
+def ensure_default_json_source_instance(
+    session: Session, access: TenantAccessContext
+) -> SourceInstance:
+    """Garantiza la instancia builtin por tenant sin aceptar autoridad del archivo."""
+    _require_transaction(session)
+    catalog = session.execute(
+        sa.select(SourceSystem.id, SourceContract.id)
+        .join(SourceContract, SourceContract.source_system_id == SourceSystem.id)
+        .where(
+            SourceSystem.code == TIVM_JSON_SOURCE_CODE,
+            SourceSystem.status == SourceSystemStatus.ACTIVE,
+            SourceContract.contract_code == TIVM_JSON_CONTRACT_CODE,
+            SourceContract.contract_version == 1,
+            SourceContract.status == SourceContractStatus.ACTIVE,
+        )
+    ).one_or_none()
+    if catalog is None:
+        raise SourceCatalogUnavailable("JSON TIVM v1 catalog is unavailable")
+    system_id, contract_id = catalog
+    session.execute(
+        pg_insert(SourceInstance)
+        .values(
+            tenant_id=access.tenant_id,
+            source_system_id=system_id,
+            source_contract_id=contract_id,
+            namespace=TIVM_JSON_NAMESPACE,
+            display_name="JSON TIVM v1",
+            created_by_principal_id=access.principal_id,
+        )
+        .on_conflict_do_nothing(index_elements=[SourceInstance.tenant_id, SourceInstance.namespace])
+    )
+    instance = session.scalar(
+        sa.select(SourceInstance).where(
+            SourceInstance.tenant_id == access.tenant_id,
+            SourceInstance.namespace == TIVM_JSON_NAMESPACE,
+            SourceInstance.source_system_id == system_id,
+            SourceInstance.source_contract_id == contract_id,
+        )
+    )
+    if instance is None:
+        raise SourceCatalogUnavailable("default source namespace conflicts with another source")
     return instance

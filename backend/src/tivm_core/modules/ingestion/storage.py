@@ -1,0 +1,152 @@
+"""Storage local privado de artifacts; no usa filename como ruta."""
+
+import hashlib
+import os
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO
+from uuid import UUID, uuid4
+
+
+class ArtifactStorageError(RuntimeError):
+    pass
+
+
+class ArtifactTooLarge(ArtifactStorageError):
+    pass
+
+
+class UnsupportedArtifactType(ArtifactStorageError):
+    pass
+
+
+@dataclass(frozen=True)
+class StagedArtifact:
+    temporary_path: Path
+    byte_size: int
+    sha256: bytes
+    detected_media_type: str
+
+
+@dataclass(frozen=True)
+class StoredArtifact:
+    storage_reference: str
+    byte_size: int
+    sha256: bytes
+    detected_media_type: str
+
+
+class LocalArtifactStorage:
+    CHUNK_SIZE = 64 * 1024
+    JSON_MEDIA_TYPES = frozenset({"application/json", "application/tivm+json"})
+    REJECTED_SUFFIXES = frozenset({".csv", ".xlsx", ".xls", ".xml"})
+
+    def __init__(self, root: Path, *, maximum_bytes: int) -> None:
+        self.root = root.expanduser().resolve(strict=False)
+        self.maximum_bytes = maximum_bytes
+
+    def _prepare_root(self) -> Path:
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)
+        incoming = self.root / ".incoming"
+        incoming.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(incoming, 0o700)
+        return incoming
+
+    @staticmethod
+    def _detect_media_type(prefix: bytes) -> str:
+        stripped = prefix.lstrip()
+        if stripped.startswith((b"{", b"[")):
+            return "application/json"
+        if stripped.startswith(b"<"):
+            return "application/xml"
+        if stripped.startswith(b"PK\x03\x04"):
+            return "application/zip"
+        return "application/octet-stream"
+
+    def stage(
+        self,
+        stream: BinaryIO,
+        *,
+        declared_media_type: str | None,
+        original_filename: str,
+    ) -> StagedArtifact:
+        media_type = (declared_media_type or "").split(";", maxsplit=1)[0].strip().lower()
+        suffix = Path(original_filename.replace("\\", "/")).suffix.lower()
+        if media_type not in self.JSON_MEDIA_TYPES or suffix in self.REJECTED_SUFFIXES:
+            raise UnsupportedArtifactType("only JSON TIVM v1 is supported")
+        incoming = self._prepare_root()
+        descriptor, raw_path = tempfile.mkstemp(prefix="artifact-", dir=incoming)
+        path = Path(raw_path)
+        digest = hashlib.sha256()
+        size = 0
+        prefix = bytearray()
+        try:
+            os.chmod(path, 0o600)
+            with os.fdopen(descriptor, "wb") as target:
+                while chunk := stream.read(self.CHUNK_SIZE):
+                    size += len(chunk)
+                    if size > self.maximum_bytes:
+                        raise ArtifactTooLarge("artifact exceeds configured limit")
+                    if len(prefix) < 4096:
+                        prefix.extend(chunk[: 4096 - len(prefix)])
+                    digest.update(chunk)
+                    target.write(chunk)
+                target.flush()
+                os.fsync(target.fileno())
+            detected = self._detect_media_type(bytes(prefix))
+            if detected != "application/json":
+                raise UnsupportedArtifactType("artifact content is not JSON")
+            return StagedArtifact(path, size, digest.digest(), detected)
+        except ArtifactStorageError:
+            path.unlink(missing_ok=True)
+            raise
+        except OSError as exc:
+            path.unlink(missing_ok=True)
+            raise ArtifactStorageError("artifact storage unavailable") from exc
+
+    def read(self, staged: StagedArtifact) -> bytes:
+        return staged.temporary_path.read_bytes()
+
+    def read_reference(self, storage_reference: str) -> bytes:
+        parts = storage_reference.split("/")
+        if len(parts) != 2:
+            raise ArtifactStorageError("invalid storage reference")
+        try:
+            tenant_id, artifact_id = (UUID(part) for part in parts)
+        except ValueError as exc:
+            raise ArtifactStorageError("invalid storage reference") from exc
+        try:
+            return (self.root / str(tenant_id) / f"{artifact_id}.artifact").read_bytes()
+        except OSError as exc:
+            raise ArtifactStorageError("artifact storage unavailable") from exc
+
+    def finalize(self, staged: StagedArtifact, *, tenant_id: UUID) -> StoredArtifact:
+        tenant_dir = self.root / str(tenant_id)
+        tenant_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(tenant_dir, 0o700)
+        opaque_id = uuid4()
+        target = tenant_dir / f"{opaque_id}.artifact"
+        os.replace(staged.temporary_path, target)
+        os.chmod(target, 0o600)
+        return StoredArtifact(
+            f"{tenant_id}/{opaque_id}",
+            staged.byte_size,
+            staged.sha256,
+            staged.detected_media_type,
+        )
+
+    def discard(self, staged: StagedArtifact) -> None:
+        staged.temporary_path.unlink(missing_ok=True)
+
+    def delete(self, storage_reference: str) -> None:
+        parts = storage_reference.split("/")
+        if len(parts) != 2:
+            raise ArtifactStorageError("invalid storage reference")
+        try:
+            tenant_id, artifact_id = (UUID(part) for part in parts)
+        except ValueError as exc:
+            raise ArtifactStorageError("invalid storage reference") from exc
+        target = self.root / str(tenant_id) / f"{artifact_id}.artifact"
+        target.unlink(missing_ok=True)
