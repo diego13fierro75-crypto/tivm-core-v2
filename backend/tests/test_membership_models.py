@@ -16,6 +16,10 @@ from tivm_core.modules.iam.membership_models import (
 )
 
 EXPECTED_TABLES = {
+    "asset.asset_command_receipts",
+    "asset.asset_events",
+    "asset.asset_identifiers",
+    "asset.assets",
     "iam.authorization_role_events",
     "iam.authentication_attempts",
     "iam.auth_sessions",

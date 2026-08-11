@@ -6,6 +6,12 @@ from alembic import context
 from tivm_core.core.config import get_settings
 from tivm_core.db.base import Base
 from tivm_core.db.session import create_migration_engine
+from tivm_core.modules.asset_identity.models import (
+    Asset,
+    AssetCommandReceipt,
+    AssetEvent,
+    AssetIdentifier,
+)
 from tivm_core.modules.iam.authentication_models import AuthenticationAttempt
 from tivm_core.modules.iam.membership_models import AuthorizationEvent, Membership
 from tivm_core.modules.iam.models import PasswordCredential, Principal, Tenant
@@ -37,6 +43,10 @@ MODELS = (
     MembershipRole,
     AuthorizationRoleEvent,
     SecurityEvent,
+    Asset,
+    AssetIdentifier,
+    AssetCommandReceipt,
+    AssetEvent,
 )
 target_metadata = Base.metadata
 

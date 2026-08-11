@@ -6,6 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from tivm_core.db.health import database_is_ready
+from tivm_core.modules.asset_identity.http_assets import router as asset_router
 from tivm_core.modules.iam.http_auth import (
     NO_STORE_HEADERS,
     AuthenticationRequired,
@@ -28,6 +29,7 @@ app.add_middleware(SlidingSessionTouchMiddleware)
 app.state.session_touch = _touch
 app.include_router(iam_auth_router)
 app.include_router(iam_tenant_router)
+app.include_router(asset_router)
 
 
 @app.exception_handler(AuthenticationRequired)

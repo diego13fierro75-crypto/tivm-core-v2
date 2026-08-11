@@ -102,6 +102,10 @@ def test_only_expected_domain_table_exists(
         ("iam", "tenant_role_capabilities"),
         ("iam", "tenant_roles"),
         ("iam", "tenants"),
+        ("asset", "assets"),
+        ("asset", "asset_identifiers"),
+        ("asset", "asset_command_receipts"),
+        ("asset", "asset_events"),
     }
 
 
@@ -115,4 +119,4 @@ def test_database_is_at_current_alembic_revision(
     with migration_engine.connect() as connection:
         current_revision = MigrationContext.configure(connection).get_current_revision()
 
-    assert current_revision == scripts.get_current_head() == "20260809_0012"
+    assert current_revision == scripts.get_current_head() == "20260810_0013"

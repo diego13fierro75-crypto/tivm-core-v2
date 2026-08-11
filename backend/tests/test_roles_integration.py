@@ -216,10 +216,10 @@ def test_catalog_seed_tables_indexes_and_acl(
 ) -> None:
     app_engine, migration_engine = database_engines
     with migration_engine.connect() as connection:
-        assert connection.scalar(text("SELECT count(*) FROM iam.capabilities")) == 11
+        assert connection.scalar(text("SELECT count(*) FROM iam.capabilities")) == 14
         assert (
             connection.scalar(text("SELECT count(*) FROM iam.capabilities WHERE status='ACTIVE'"))
-            == 11
+            == 14
         )
         explicit_indexes = connection.scalar(
             text(
@@ -316,7 +316,7 @@ def test_provisioning_creates_exact_system_roles_mappings_and_replays(
             {"tenant_id": role_case.tenant_id},
         ).all()
     assert roles == ["AUDITOR", "OWNER", "TENANT_ADMIN"]
-    assert mappings == [("AUDITOR", 3), ("OWNER", 11), ("TENANT_ADMIN", 10)]
+    assert mappings == [("AUDITOR", 4), ("OWNER", 14), ("TENANT_ADMIN", 13)]
 
 
 def test_provisioning_partial_drift_raises_without_repair(
@@ -736,6 +736,7 @@ def test_assign_resolve_revoke_and_reassign_increment_versions_once(
         reassigned.membership_version_no,
     ) == (3, 4, 5)
     assert resolved.capability_codes == [
+        "assets.read",
         "tenant.authorization.audit.read",
         "tenant.memberships.read",
         "tenant.roles.read",

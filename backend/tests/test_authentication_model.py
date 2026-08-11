@@ -15,6 +15,10 @@ from tivm_core.modules.iam.authentication_models import (
 
 def test_metadata_contains_exactly_authorized_iam_tables() -> None:
     assert set(Base.metadata.tables) == {
+        "asset.asset_command_receipts",
+        "asset.asset_events",
+        "asset.asset_identifiers",
+        "asset.assets",
         "iam.authorization_role_events",
         "iam.authorization_events",
         "iam.authentication_attempts",

@@ -53,6 +53,9 @@ CAPABILITY_CODES = (
     "tenant.roles.revoke",
     "tenant.authorization.audit.read",
     "tenant.owners.manage",
+    "assets.read",
+    "assets.manage",
+    "assets.classify",
 )
 
 

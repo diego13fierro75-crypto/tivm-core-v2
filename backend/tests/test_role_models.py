@@ -23,6 +23,10 @@ from tivm_core.modules.iam.role_models import (
 )
 
 EXPECTED_TABLES = {
+    "asset.asset_command_receipts",
+    "asset.asset_events",
+    "asset.asset_identifiers",
+    "asset.assets",
     "iam.authentication_attempts",
     "iam.auth_sessions",
     "iam.authorization_events",
@@ -59,8 +63,9 @@ def test_role_enums_and_capability_catalog_are_closed() -> None:
         "ROLE_REVOKED",
         "ROLE_REASSIGNED",
     }
-    assert len(CAPABILITY_CODES) == 11
+    assert len(CAPABILITY_CODES) == 14
     assert "tenant.owners.manage" in CAPABILITY_CODES
+    assert {"assets.read", "assets.manage", "assets.classify"} <= set(CAPABILITY_CODES)
 
 
 @pytest.mark.parametrize(

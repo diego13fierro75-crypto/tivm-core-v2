@@ -525,6 +525,7 @@ def test_effective_capabilities_are_exact_for_all_canonical_roles_and_no_role(
         "tenant.authorization.audit.read",
         "tenant.memberships.read",
         "tenant.roles.read",
+        "assets.read",
     }
     assert contexts["empty"] is not None
     assert contexts["empty"].capability_codes == frozenset()
@@ -661,6 +662,7 @@ def test_http_tenant_contract_uses_session_path_and_uniform_errors(
     assert listing.headers["pragma"] == "no-cache"
     assert allowed.status_code == 200
     assert allowed.json()["capabilities"] == [
+        "assets.read",
         "tenant.authorization.audit.read",
         "tenant.memberships.read",
         "tenant.roles.read",
