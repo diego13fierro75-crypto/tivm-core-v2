@@ -40,7 +40,8 @@ class StoredArtifact:
 class LocalArtifactStorage:
     CHUNK_SIZE = 64 * 1024
     JSON_MEDIA_TYPES = frozenset({"application/json", "application/tivm+json"})
-    REJECTED_SUFFIXES = frozenset({".csv", ".xlsx", ".xls", ".xml"})
+    XML_MEDIA_TYPES = frozenset({"application/xml", "text/xml", "application/gvm+xml"})
+    REJECTED_SUFFIXES = frozenset({".csv", ".xlsx", ".xls"})
 
     def __init__(self, root: Path, *, maximum_bytes: int) -> None:
         self.root = root.expanduser().resolve(strict=False)
@@ -71,11 +72,16 @@ class LocalArtifactStorage:
         *,
         declared_media_type: str | None,
         original_filename: str,
+        format_kind: str = "JSON",
     ) -> StagedArtifact:
         media_type = (declared_media_type or "").split(";", maxsplit=1)[0].strip().lower()
         suffix = Path(original_filename.replace("\\", "/")).suffix.lower()
-        if media_type not in self.JSON_MEDIA_TYPES or suffix in self.REJECTED_SUFFIXES:
-            raise UnsupportedArtifactType("only JSON TIVM v1 is supported")
+        expected = format_kind.strip().upper()
+        allowed_media = self.JSON_MEDIA_TYPES if expected == "JSON" else self.XML_MEDIA_TYPES
+        if expected not in {"JSON", "XML"} or media_type not in allowed_media:
+            raise UnsupportedArtifactType("artifact media type does not match source contract")
+        if suffix in self.REJECTED_SUFFIXES or (expected == "JSON" and suffix == ".xml"):
+            raise UnsupportedArtifactType("artifact filename conflicts with source contract")
         incoming = self._prepare_root()
         descriptor, raw_path = tempfile.mkstemp(prefix="artifact-", dir=incoming)
         path = Path(raw_path)
@@ -96,8 +102,9 @@ class LocalArtifactStorage:
                 target.flush()
                 os.fsync(target.fileno())
             detected = self._detect_media_type(bytes(prefix))
-            if detected != "application/json":
-                raise UnsupportedArtifactType("artifact content is not JSON")
+            expected_detected = "application/json" if expected == "JSON" else "application/xml"
+            if detected != expected_detected:
+                raise UnsupportedArtifactType("artifact content does not match source contract")
             return StagedArtifact(path, size, digest.digest(), detected)
         except ArtifactStorageError:
             path.unlink(missing_ok=True)
@@ -110,6 +117,12 @@ class LocalArtifactStorage:
         return staged.temporary_path.read_bytes()
 
     def read_reference(self, storage_reference: str) -> bytes:
+        try:
+            return self.path_for_reference(storage_reference).read_bytes()
+        except OSError as exc:
+            raise ArtifactStorageError("artifact storage unavailable") from exc
+
+    def path_for_reference(self, storage_reference: str) -> Path:
         parts = storage_reference.split("/")
         if len(parts) != 2:
             raise ArtifactStorageError("invalid storage reference")
@@ -117,10 +130,10 @@ class LocalArtifactStorage:
             tenant_id, artifact_id = (UUID(part) for part in parts)
         except ValueError as exc:
             raise ArtifactStorageError("invalid storage reference") from exc
-        try:
-            return (self.root / str(tenant_id) / f"{artifact_id}.artifact").read_bytes()
-        except OSError as exc:
-            raise ArtifactStorageError("artifact storage unavailable") from exc
+        path = self.root / str(tenant_id) / f"{artifact_id}.artifact"
+        if not path.is_file():
+            raise ArtifactStorageError("artifact storage unavailable")
+        return path
 
     def finalize(self, staged: StagedArtifact, *, tenant_id: UUID) -> StoredArtifact:
         tenant_dir = self.root / str(tenant_id)

@@ -85,6 +85,11 @@ class _SourceAuthority:
     source_code: str
 
 
+def _classification_ready(record: StagingRecord) -> bool:
+    payload = record.normalized_payload
+    return payload.get("schema_version") != 2 or payload.get("finding_type_candidate") is not None
+
+
 def _load_batch_authority(
     session: Session, access: TenantAccessContext, import_id: UUID
 ) -> tuple[ImportBatch, _SourceAuthority]:
@@ -268,7 +273,10 @@ def resolve_import_assets(
 
     final_state = (
         BatchState.READY_TO_PUBLISH
-        if any(decision.state is ResolutionState.MATCHED for _, decision in decisions)
+        if any(
+            decision.state is ResolutionState.MATCHED and _classification_ready(record)
+            for record, decision in decisions
+        )
         else BatchState.ASSET_RESOLUTION_COMPLETED
     )
     register_command_receipt(
@@ -307,9 +315,10 @@ def resolve_import_assets(
     for record, decision in decisions:
         record.resolution_state = decision.state
         record.resolved_asset_id = decision.resolved_asset_id
+        classification_ready = _classification_ready(record)
         record.publication_state = (
             PublicationState.READY
-            if decision.state is ResolutionState.MATCHED
+            if decision.state is ResolutionState.MATCHED and classification_ready
             else PublicationState.NOT_READY
         )
         record.resolution_fingerprint = _record_fingerprint(record, authority, decision)
@@ -326,6 +335,17 @@ def resolve_import_assets(
                 severity=_severity(decision.state),
                 safe_message=decision.safe_message or "Asset resolution requires review.",
                 disposition_effect=_issue_effect(decision.state),
+            )
+        if decision.state is ResolutionState.MATCHED and not classification_ready:
+            add_staging_issue(
+                session,
+                access,
+                batch_id=batch.id,
+                staging_record_id=record.id,
+                phase=IssuePhase.CLASSIFY,
+                issue_code="CLASSIFICATION_UNRESOLVED",
+                severity=IssueSeverity.WARNING,
+                safe_message="Finding classification requires review before publication.",
             )
         record_event(
             session,

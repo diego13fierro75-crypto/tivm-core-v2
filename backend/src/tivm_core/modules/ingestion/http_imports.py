@@ -3,7 +3,17 @@
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+)
 from sqlalchemy.orm import Session
 
 from tivm_core.core.config import Settings, get_settings
@@ -11,9 +21,14 @@ from tivm_core.db.session import get_db_session
 from tivm_core.modules.iam.http_auth import NO_STORE_HEADERS
 from tivm_core.modules.iam.http_tenants import require_capability
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
-from tivm_core.modules.ingestion import asset_resolution_service, publication_service
+from tivm_core.modules.ingestion import (
+    asset_resolution_service,
+    greenbone_import_service,
+    publication_service,
+)
 from tivm_core.modules.ingestion import json_import_service as service
 from tivm_core.modules.ingestion import service as ingestion_service
+from tivm_core.modules.ingestion.greenbone_gvm_xml import GreenboneXmlError
 from tivm_core.modules.ingestion.http_models import (
     AssetResolutionCountsResponse,
     AssetResolutionRecordResponse,
@@ -38,6 +53,10 @@ from tivm_core.modules.ingestion.storage import (
     ArtifactTooLarge,
     LocalArtifactStorage,
     UnsupportedArtifactType,
+)
+from tivm_core.modules.source_management.builtin import (
+    GREENBONE_GVM_XML_SOURCE_CODE,
+    TIVM_JSON_SOURCE_CODE,
 )
 from tivm_core.modules.source_management.service import SourceManagementError
 
@@ -64,6 +83,10 @@ def _error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=409, detail="Conflict", headers=NO_STORE_HEADERS)
     if isinstance(exc, ingestion_service.InvalidIngestionInput):
         return HTTPException(status_code=422, detail="Invalid request", headers=NO_STORE_HEADERS)
+    if isinstance(exc, GreenboneXmlError):
+        return HTTPException(
+            status_code=422, detail="Invalid XML artifact", headers=NO_STORE_HEADERS
+        )
     return HTTPException(status_code=503, detail="Service unavailable", headers=NO_STORE_HEADERS)
 
 
@@ -95,6 +118,68 @@ def _batch(item: Any, *, replay: bool = False) -> ImportBatchResponse:
 
 
 def _preview(payload: dict[str, object]) -> dict[str, object]:
+    if payload.get("schema_version") == 2:
+        references = payload.get("references")
+        cves: list[str] = []
+        reference_namespaces: dict[str, int] = {}
+        if isinstance(references, list):
+            for item in references:
+                if not isinstance(item, dict):
+                    continue
+                kind = item.get("identifier_type")
+                namespace = item.get("namespace")
+                value = item.get("normalized_value")
+                if kind == "CVE" and isinstance(value, str):
+                    cves.append(value)
+                elif kind == "ADVISORY" and isinstance(namespace, str):
+                    reference_namespaces[namespace] = reference_namespaces.get(namespace, 0) + 1
+        flags = payload.get("evidence_sensitivity_flags")
+        sensitive = False
+        if isinstance(flags, dict):
+            sensitive = any(
+                flags.get(key) is True
+                for key in (
+                    "credentials",
+                    "command_output",
+                    "long_banner_or_raw_response",
+                    "internal_url",
+                    "internal_path",
+                )
+            )
+        allowed = (
+            "source_record_id",
+            "source_occurrence_id",
+            "source_asset_id",
+            "observed_asset_identifiers",
+            "reported_title",
+            "reported_severity",
+            "normalized_technical_severity_candidate",
+            "finding_type_candidate",
+            "plugin_id",
+            "plugin_name",
+            "plugin_family",
+            "cvss_base_score",
+            "cvss_vector",
+            "cvss_version",
+            "cvss_source",
+            "qod_value",
+            "qod_type",
+            "service_context",
+            "solution_type",
+            "description_policy",
+            "parser_key",
+            "parser_version",
+            "mapping_version",
+            "normalized_contract_version",
+            "parser_error",
+        )
+        preview = {key: payload[key] for key in allowed if key in payload}
+        preview["cves"] = sorted(set(cves))
+        preview["cve_count"] = len(set(cves))
+        preview["reference_count"] = len(references) if isinstance(references, list) else 0
+        preview["reference_namespaces"] = dict(sorted(reference_namespaces.items()))
+        preview["sensitive_evidence"] = sensitive
+        return preview
     allowed = (
         "source_record_id",
         "source_occurrence_id",
@@ -167,16 +252,24 @@ def upload_import(
     settings: SettingsDependency,
     correlation_id: CorrelationId,
     artifact: Annotated[UploadFile, File()],
+    source_code: Annotated[str, Form()] = TIVM_JSON_SOURCE_CODE,
 ) -> ImportBatchResponse:
     storage = LocalArtifactStorage(
         settings.artifact_storage_dir, maximum_bytes=settings.artifact_upload_max_bytes
     )
-    filename = artifact.filename or "artifact.json"
+    selected_source = source_code.strip().upper()
+    if selected_source not in {TIVM_JSON_SOURCE_CODE, GREENBONE_GVM_XML_SOURCE_CODE}:
+        raise HTTPException(
+            status_code=422, detail="Invalid source contract", headers=NO_STORE_HEADERS
+        )
+    format_kind = "XML" if selected_source == GREENBONE_GVM_XML_SOURCE_CODE else "JSON"
+    filename = artifact.filename or ("artifact.xml" if format_kind == "XML" else "artifact.json")
     try:
         staged = storage.stage(
             artifact.file,
             declared_media_type=artifact.content_type,
             original_filename=filename,
+            format_kind=format_kind,
         )
     except ArtifactTooLarge as exc:
         raise HTTPException(
@@ -191,7 +284,12 @@ def upload_import(
             status_code=503, detail="Service unavailable", headers=NO_STORE_HEADERS
         ) from exc
     try:
-        result = service.create_json_import(
+        create_import = (
+            greenbone_import_service.create_greenbone_import
+            if selected_source == GREENBONE_GVM_XML_SOURCE_CODE
+            else service.create_json_import
+        )
+        result = create_import(
             db,
             access,
             staged=staged,

@@ -9,6 +9,9 @@ from sqlalchemy.orm import Session
 
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.source_management.builtin import (
+    GREENBONE_GVM_XML_CONTRACT_CODE,
+    GREENBONE_GVM_XML_NAMESPACE,
+    GREENBONE_GVM_XML_SOURCE_CODE,
     TIVM_JSON_CONTRACT_CODE,
     TIVM_JSON_NAMESPACE,
     TIVM_JSON_SOURCE_CODE,
@@ -132,4 +135,48 @@ def ensure_default_json_source_instance(
     )
     if instance is None:
         raise SourceCatalogUnavailable("default source namespace conflicts with another source")
+    return instance
+
+
+def ensure_default_greenbone_source_instance(
+    session: Session, access: TenantAccessContext
+) -> SourceInstance:
+    """Garantiza una instancia Greenbone estable y aislada por tenant para el MVP."""
+    _require_transaction(session)
+    catalog = session.execute(
+        sa.select(SourceSystem.id, SourceContract.id)
+        .join(SourceContract, SourceContract.source_system_id == SourceSystem.id)
+        .where(
+            SourceSystem.code == GREENBONE_GVM_XML_SOURCE_CODE,
+            SourceSystem.status == SourceSystemStatus.ACTIVE,
+            SourceContract.contract_code == GREENBONE_GVM_XML_CONTRACT_CODE,
+            SourceContract.contract_version == 1,
+            SourceContract.status == SourceContractStatus.ACTIVE,
+        )
+    ).one_or_none()
+    if catalog is None:
+        raise SourceCatalogUnavailable("Greenbone GVM XML v1 catalog is unavailable")
+    system_id, contract_id = catalog
+    session.execute(
+        pg_insert(SourceInstance)
+        .values(
+            tenant_id=access.tenant_id,
+            source_system_id=system_id,
+            source_contract_id=contract_id,
+            namespace=GREENBONE_GVM_XML_NAMESPACE,
+            display_name="Greenbone GVM XML",
+            created_by_principal_id=access.principal_id,
+        )
+        .on_conflict_do_nothing(index_elements=[SourceInstance.tenant_id, SourceInstance.namespace])
+    )
+    instance = session.scalar(
+        sa.select(SourceInstance).where(
+            SourceInstance.tenant_id == access.tenant_id,
+            SourceInstance.namespace == GREENBONE_GVM_XML_NAMESPACE,
+            SourceInstance.source_system_id == system_id,
+            SourceInstance.source_contract_id == contract_id,
+        )
+    )
+    if instance is None:
+        raise SourceCatalogUnavailable("default Greenbone namespace conflicts with another source")
     return instance

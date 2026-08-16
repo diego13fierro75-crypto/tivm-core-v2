@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -44,6 +44,20 @@ class TechnicalSeverityCandidate(StrEnum):
     CRITICAL = "CRITICAL"
 
 
+class DescriptionPolicy(StrEnum):
+    EMPTY = "EMPTY"
+    SANITIZED_INLINE = "SANITIZED_INLINE"
+    SANITIZED_TRUNCATED = "SANITIZED_TRUNCATED"
+    ARTIFACT_ONLY = "ARTIFACT_ONLY"
+
+
+class SolutionTypeCandidate(StrEnum):
+    VENDOR_FIX = "VendorFix"
+    MITIGATION = "Mitigation"
+    WORKAROUND = "Workaround"
+    WILL_NOT_FIX = "WillNotFix"
+
+
 class ObservedAssetIdentifier(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -69,6 +83,93 @@ class ServiceContext(BaseModel):
     service: FieldPresence = Field(
         default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
     )
+
+
+class ScannerSeverityRaw(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    threat: FieldPresence = Field(default_factory=lambda: FieldPresence(state=PresenceState.ABSENT))
+    severity: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    original_threat: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    original_severity: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+
+
+class ScannerMetadataV2(BaseModel):
+    """Metadata acotada del reporte; no admite payload libre del scanner."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    report_id: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    task_id: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    task_name: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    report_format: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    gmp_version: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    scan_run_status: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    scan_nvt_version: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    qod_threshold: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    hosts_count_reported: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    result_count_full: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    result_count_filtered: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    vulns_count_reported: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    source_reference_count: int = Field(default=0, ge=0, le=512)
+    promoted_reference_count: int = Field(default=0, ge=0, le=128)
+    omitted_reference_count: int = Field(default=0, ge=0, le=512)
+    reference_type_counts: dict[str, int] = Field(default_factory=dict)
+    detection_detail_count: int = Field(default=0, ge=0, le=256)
+    description_character_count: int = Field(default=0, ge=0)
+
+
+class DetectionDetailV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1, max_length=128)
+    value_sanitized: FieldPresence = Field(
+        default_factory=lambda: FieldPresence(state=PresenceState.ABSENT)
+    )
+    source: FieldPresence = Field(default_factory=lambda: FieldPresence(state=PresenceState.ABSENT))
+
+
+class EvidenceSensitivityFlagsV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    credentials: bool = False
+    command_output: bool = False
+    long_banner_or_raw_response: bool = False
+    internal_url: bool = False
+    internal_path: bool = False
+    long_description: bool = False
+    redaction_applied: bool = False
+    sanitizer_version: str = Field(default="1.0.0", min_length=1, max_length=32)
 
 
 def absent() -> FieldPresence:
@@ -106,6 +207,34 @@ class NormalizedRecordV1(BaseModel):
     parser_version: str = Field(min_length=1, max_length=64)
     mapping_version: int = Field(ge=1)
     normalized_contract_version: int = Field(ge=1)
+
+
+class NormalizedRecordV2(NormalizedRecordV1):
+    """Contrato aditivo para scanners reales; V1 conserva su semántica y fingerprint."""
+
+    schema_version: Literal[2] = 2
+    normalized_contract_version: Literal[2] = 2
+    plugin_family: FieldPresence = Field(default_factory=absent)
+    scanner_severity_raw: ScannerSeverityRaw = Field(default_factory=ScannerSeverityRaw)
+    cvss_base_score: FieldPresence = Field(default_factory=absent)
+    cvss_vector: FieldPresence = Field(default_factory=absent)
+    cvss_version: FieldPresence = Field(default_factory=absent)
+    cvss_source: FieldPresence = Field(default_factory=absent)
+    qod_value: FieldPresence = Field(default_factory=absent)
+    qod_type: FieldPresence = Field(default_factory=absent)
+    solution: FieldPresence = Field(default_factory=absent)
+    solution_type: FieldPresence = Field(default_factory=absent)
+    scanner_metadata: ScannerMetadataV2 = Field(default_factory=ScannerMetadataV2)
+    detection_details: tuple[DetectionDetailV2, ...] = ()
+    evidence_summary_sanitized: FieldPresence = Field(default_factory=absent)
+    evidence_locator: dict[str, object] = Field(default_factory=dict)
+    evidence_sensitivity_flags: EvidenceSensitivityFlagsV2 = Field(
+        default_factory=EvidenceSensitivityFlagsV2
+    )
+    description_policy: DescriptionPolicy
+    source_observed_at: FieldPresence = Field(default_factory=absent)
+    source_creation_time: FieldPresence = Field(default_factory=absent)
+    source_modification_time: FieldPresence = Field(default_factory=absent)
 
 
 DatetimePresenceValue = datetime

@@ -7,7 +7,11 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
-from tivm_core.modules.ingestion.contracts import NormalizedRecordV1, PresenceState
+from tivm_core.modules.ingestion.contracts import (
+    NormalizedRecordV1,
+    NormalizedRecordV2,
+    PresenceState,
+)
 from tivm_core.modules.ingestion.models import ImportBatch, ParserRun, StagingRecord
 from tivm_core.modules.ingestion.service import (
     IngestionNotFound,
@@ -29,6 +33,7 @@ from tivm_core.modules.ingestion.validation import (
     ValidationResult,
     validate_normalized_record,
 )
+from tivm_core.modules.ingestion.validation_v2 import validate_normalized_record_v2
 from tivm_core.modules.source_management.models import (
     MappingVersion,
     SourceInstance,
@@ -42,6 +47,17 @@ def _present_text(record_field: object) -> str | None:
     return value if state == PresenceState.PRESENT and isinstance(value, str) else None
 
 
+def validate_record_contract(record: NormalizedRecordV1 | NormalizedRecordV2) -> ValidationResult:
+    """Despacha por tipo/versión sin alterar la validación ni fingerprint V1."""
+    if isinstance(record, NormalizedRecordV2):
+        if record.schema_version != 2 or record.normalized_contract_version != 2:
+            raise InvalidIngestionInput("normalized V2 version is invalid")
+        return validate_normalized_record_v2(record)
+    if record.normalized_contract_version != 1:
+        raise InvalidIngestionInput("unsupported normalized contract version")
+    return validate_normalized_record(record)
+
+
 def validate_and_stage_record(
     session: Session,
     access: TenantAccessContext,
@@ -49,7 +65,7 @@ def validate_and_stage_record(
     parser_run_id: UUID,
     record_sequence: int,
     raw_record_sha256: bytes,
-    record: NormalizedRecordV1,
+    record: NormalizedRecordV1 | NormalizedRecordV2,
 ) -> tuple[StagingRecord, ValidationResult]:
     _require_transaction(session)
     row = session.execute(
@@ -92,7 +108,7 @@ def validate_and_stage_record(
     ):
         raise InvalidIngestionInput("normalized versions differ from the parser run")
 
-    result = validate_normalized_record(record)
+    result = validate_record_contract(record)
     staged = add_staging_record(
         session,
         access,

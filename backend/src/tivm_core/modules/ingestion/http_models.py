@@ -1,4 +1,4 @@
-"""Contratos HTTP saneados para imports JSON TIVM v1, resolución y publicación."""
+"""Contratos HTTP saneados para imports versionados, resolución y publicación."""
 
 from datetime import datetime
 from uuid import UUID

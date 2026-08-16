@@ -3,6 +3,7 @@
 import ast
 import hashlib
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -153,6 +154,37 @@ def test_mapper_fingerprint_is_stable_and_sensitive_to_mapping_version() -> None
     record.normalized_payload = {**record.normalized_payload, "mapping_version": 2}
     changed = staging_record_to_observation_input(record, authority=authority)
     assert changed.fingerprint != first.fingerprint
+
+
+def test_mapper_v2_populates_reported_cvss_without_raw_evidence() -> None:
+    record = _record()
+    record.normalized_contract_version = 2
+    record.normalized_payload = {
+        **record.normalized_payload,
+        "schema_version": 2,
+        "source_system": "GREENBONE_GVM_XML",
+        "source_namespace": "greenbone-gvm-default",
+        "cvss_version": _presence("3.1"),
+        "cvss_vector": _presence("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"),
+        "cvss_base_score": _presence(9.8),
+        "cvss_source": _presence("GREENBONE_NVT"),
+        "qod_value": _presence(95),
+        "qod_type": _presence("remote_banner"),
+        "plugin_family": _presence("SSL and TLS"),
+        "solution_type": _presence("VendorFix"),
+        "description_policy": "SANITIZED_INLINE",
+    }
+    authority = SimpleNamespace(
+        artifact=SimpleNamespace(received_at=datetime(2026, 8, 11, 13, tzinfo=UTC)),
+        instance=SimpleNamespace(id=uuid4(), namespace="greenbone-gvm-default"),
+        contract=SimpleNamespace(id=uuid4()),
+        source_code="GREENBONE_GVM_XML",
+    )
+    mapped = staging_record_to_observation_input(record, authority=authority)
+    assert mapped.item.reported_cvss_version == "3.1"
+    assert mapped.item.reported_cvss_base_score == Decimal("9.8")
+    assert mapped.item.reported_cvss_source == "GREENBONE_NVT"
+    assert mapped.item.evidence_payload == {"safe": "evidence"}
 
 
 def test_publication_service_has_no_transaction_ownership_or_direct_canonical_dml() -> None:

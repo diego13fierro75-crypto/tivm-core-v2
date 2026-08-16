@@ -1,5 +1,6 @@
 """Política unitaria I3 sin acceso a DB ni publicación."""
 
+from types import SimpleNamespace
 from uuid import uuid4
 
 from tivm_core.modules.asset_identity.models import (
@@ -16,6 +17,7 @@ from tivm_core.modules.ingestion.asset_resolution import (
     decide_asset_resolution,
     resolution_input_from_payload,
 )
+from tivm_core.modules.ingestion.asset_resolution_service import _classification_ready
 from tivm_core.modules.ingestion.states import ResolutionState
 
 
@@ -50,6 +52,18 @@ def test_only_present_nonempty_source_asset_id_is_strong() -> None:
     )
     for state in ("ABSENT", "PRESENT_EMPTY", "UNKNOWN", "UNSUPPORTED"):
         assert resolution_input_from_payload(_payload(state)).source_asset_id is None
+
+
+def test_v2_unresolved_classification_is_not_ready_but_v1_semantics_remain() -> None:
+    assert not _classification_ready(
+        SimpleNamespace(normalized_payload={"schema_version": 2, "finding_type_candidate": None})
+    )
+    assert _classification_ready(
+        SimpleNamespace(
+            normalized_payload={"schema_version": 2, "finding_type_candidate": "ACTIONABLE"}
+        )
+    )
+    assert _classification_ready(SimpleNamespace(normalized_payload={"schema_version": 1}))
 
 
 def test_weak_identifiers_never_match_and_multiple_are_ambiguous() -> None:

@@ -32,3 +32,40 @@ TIVM_JSON_CONTRACT_DESCRIPTOR_SHA256 = bytes.fromhex(
 TIVM_JSON_MAPPING_DESCRIPTOR_SHA256 = bytes.fromhex(
     "2c67286bd2d1fc327058b131ec99ec804a6fe94952f1455f9e3dc3a036f1f3ef"
 )
+
+GREENBONE_GVM_XML_SOURCE_SYSTEM_ID = UUID("af6f4873-cdd7-5fa5-a7db-f304636a625c")
+GREENBONE_GVM_XML_SOURCE_CONTRACT_ID = UUID("9c52aa72-ccf6-587f-954f-5623962231f7")
+GREENBONE_GVM_XML_MAPPING_VERSION_ID = UUID("11fc2261-5313-5ed0-b842-4e97bb9f22c6")
+GREENBONE_GVM_XML_SOURCE_CODE = "GREENBONE_GVM_XML"
+GREENBONE_GVM_XML_CONTRACT_CODE = "GREENBONE_GVM_XML"
+GREENBONE_GVM_XML_NAMESPACE = "greenbone-gvm-default"
+GREENBONE_GVM_XML_PARSER_KEY = "greenbone-gvm-xml"
+GREENBONE_GVM_XML_PARSER_VERSION = "1.0.0"
+GREENBONE_GVM_XML_SCHEMA_VERSION = 2
+GREENBONE_GVM_XML_MAPPING_VERSION = 1
+GREENBONE_GVM_XML_CONTRACT_DESCRIPTOR: dict[str, object] = {
+    "contract_code": GREENBONE_GVM_XML_CONTRACT_CODE,
+    "contract_version": 1,
+    "format_kind": "XML",
+    "normalized_schema_version": GREENBONE_GVM_XML_SCHEMA_VERSION,
+    "parser_key": GREENBONE_GVM_XML_PARSER_KEY,
+    "parser_version": GREENBONE_GVM_XML_PARSER_VERSION,
+    "supported_gmp_major_versions": [22],
+    "validated_gmp_versions": ["22.7"],
+    "result_path": "/report/report/results/result",
+    "supports_strong_source_asset_id": True,
+}
+GREENBONE_GVM_XML_MAPPING_DESCRIPTOR: dict[str, object] = {
+    "format": GREENBONE_GVM_XML_SOURCE_CODE,
+    "parser_key": GREENBONE_GVM_XML_PARSER_KEY,
+    "contract_version": 1,
+    "mapping_version": GREENBONE_GVM_XML_MAPPING_VERSION,
+    "normalized_schema_version": GREENBONE_GVM_XML_SCHEMA_VERSION,
+    "plugin_namespace": "GREENBONE_NVT",
+}
+GREENBONE_GVM_XML_CONTRACT_DESCRIPTOR_SHA256 = bytes.fromhex(
+    "f06f3df27191cddffb5616c0cd4721e3e39b94fe01373f9ede522505687d9e71"
+)
+GREENBONE_GVM_XML_MAPPING_DESCRIPTOR_SHA256 = bytes.fromhex(
+    "00f415dcd1fdabaa8b63ef98780044ebc7cc2b1806cfc43beafb2ec881e8aa10"
+)

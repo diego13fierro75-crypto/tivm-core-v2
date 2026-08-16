@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -126,6 +127,16 @@ def _timestamp(payload: dict[str, object], name: str) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+def _present_decimal(payload: dict[str, object], name: str) -> Decimal | None:
+    value = _present(payload, name)
+    if not isinstance(value, int | float | str) or isinstance(value, bool):
+        return None
+    try:
+        return Decimal(str(value))
+    except InvalidOperation as exc:
+        raise InvalidIngestionInput("validated decimal is invalid") from exc
+
+
 def _references(payload: dict[str, object]) -> tuple[tuple[ReferenceInput, ...], str | None]:
     raw_references = payload.get("references", [])
     if not isinstance(raw_references, list):
@@ -196,6 +207,11 @@ def staging_record_to_observation_input(
         raise InvalidIngestionInput("validated evidence fingerprint is invalid") from exc
 
     references, quarantine_issue = _references(payload)
+    is_v2 = payload.get("schema_version") == 2
+    cvss_version = _present_text(payload, "cvss_version") if is_v2 else None
+    cvss_vector = _present_text(payload, "cvss_vector") if is_v2 else None
+    cvss_base_score = _present_decimal(payload, "cvss_base_score") if is_v2 else None
+    cvss_source = _present_text(payload, "cvss_source") if is_v2 else None
     item = ObservationInput(
         asset_id=record.resolved_asset_id,
         source_system=authority.source_code,
@@ -211,10 +227,10 @@ def staging_record_to_observation_input(
         normalized_finding_type=finding_type,
         reported_severity=_present_text(payload, "reported_severity"),
         normalized_technical_severity=severity,
-        reported_cvss_version=None,
-        reported_cvss_vector=None,
-        reported_cvss_base_score=None,
-        reported_cvss_source=None,
+        reported_cvss_version=cvss_version,
+        reported_cvss_vector=cvss_vector,
+        reported_cvss_base_score=cvss_base_score,
+        reported_cvss_source=cvss_source,
         source_first_seen_at=_timestamp(payload, "source_first_seen_at"),
         source_last_seen_at=_timestamp(payload, "source_last_seen_at"),
         observed_at=_timestamp(payload, "observed_at"),
@@ -225,25 +241,36 @@ def staging_record_to_observation_input(
         references=references,
         quarantine_reason=quarantine_issue,
     )
-    publication_fingerprint = fingerprint_payload(
-        {
-            "asset_id": str(record.resolved_asset_id),
-            "evidence_sha256": evidence_sha256,
-            "finding_type": finding_type.value if finding_type else None,
-            "mapping_version": payload.get("mapping_version"),
-            "normalized_record_fingerprint": (
-                record.validation_fingerprint.hex() if record.validation_fingerprint else None
-            ),
-            "parser_version": payload.get("parser_version"),
-            "references": sorted(
-                (item.identifier_type.value, item.namespace, item.value) for item in references
-            ),
-            "resolution_fingerprint": (
-                record.resolution_fingerprint.hex() if record.resolution_fingerprint else None
-            ),
-            "source_instance_id": str(authority.instance.id),
+    fingerprint_material: dict[str, object] = {
+        "asset_id": str(record.resolved_asset_id),
+        "evidence_sha256": evidence_sha256,
+        "finding_type": finding_type.value if finding_type else None,
+        "mapping_version": payload.get("mapping_version"),
+        "normalized_record_fingerprint": (
+            record.validation_fingerprint.hex() if record.validation_fingerprint else None
+        ),
+        "parser_version": payload.get("parser_version"),
+        "references": sorted(
+            (item.identifier_type.value, item.namespace, item.value) for item in references
+        ),
+        "resolution_fingerprint": (
+            record.resolution_fingerprint.hex() if record.resolution_fingerprint else None
+        ),
+        "source_instance_id": str(authority.instance.id),
+    }
+    if is_v2:
+        fingerprint_material["normalized_v2"] = {
+            "cvss_base_score": str(cvss_base_score) if cvss_base_score is not None else None,
+            "cvss_source": cvss_source,
+            "cvss_vector": cvss_vector,
+            "cvss_version": cvss_version,
+            "description_policy": payload.get("description_policy"),
+            "plugin_family": payload.get("plugin_family"),
+            "qod_type": payload.get("qod_type"),
+            "qod_value": payload.get("qod_value"),
+            "solution_type": payload.get("solution_type"),
         }
-    )
+    publication_fingerprint = fingerprint_payload(fingerprint_material)
     return _MappedObservation(item, publication_fingerprint, quarantine_issue)
 
 

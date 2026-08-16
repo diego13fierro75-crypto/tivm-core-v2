@@ -124,9 +124,13 @@ def list_available_sources(
             SourceSystem.status == "ACTIVE",
             SourceContract.status == "ACTIVE",
             MappingVersion.status == "ACTIVE",
-            SourceSystem.code == TIVM_JSON_SOURCE_CODE,
+            SourceContract.parser_key.in_(("tivm-json", "greenbone-gvm-xml")),
         )
-        .order_by(SourceSystem.code, SourceContract.contract_version)
+        .order_by(
+            sa.case((SourceSystem.code == TIVM_JSON_SOURCE_CODE, 0), else_=1),
+            SourceSystem.code,
+            SourceContract.contract_version,
+        )
     ).all()
     return tuple(AvailableSource(*row) for row in rows)
 

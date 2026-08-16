@@ -141,10 +141,12 @@ def _upload(
     correlation: UUID | None = None,
     filename: str = "payload.json",
     media_type: str = "application/json",
+    source_code: str | None = None,
 ):
     return client.post(
         f"/api/v1/tenants/{owner.tenant_id}/imports",
         files={"artifact": (filename, content, media_type)},
+        data=({"source_code": source_code} if source_code is not None else None),
         headers=_headers(client, correlation),
     )
 
@@ -370,11 +372,58 @@ def test_auth_capability_csrf_correlation_and_type_boundaries(
                 == 415
             )
         assert _upload(client, owner, b"{" + b"x" * 4096).status_code == 413
+        assert (
+            _upload(
+                client,
+                owner,
+                _document([_record()]),
+                source_code="GREENBONE_GVM_XML",
+            ).status_code
+            == 415
+        )
 
     auditor = _create_auditor(database_engines[1], owner)
     with _client(auditor) as client:
         assert client.get(path).status_code == 200
         assert _upload(client, auditor, _document([_record()])).status_code == 403
+
+
+def test_greenbone_xml_upload_stages_v2_without_preview_evidence_leakage(
+    import_owners: tuple[Owner, Owner],
+) -> None:
+    owner, _ = import_owners
+    fixture = Path(__file__).parent / "fixtures" / "greenbone_gvm_minimal.xml"
+    with _client(owner) as client:
+        created = _upload(
+            client,
+            owner,
+            fixture.read_bytes(),
+            filename="synthetic-report.xml",
+            media_type="application/xml",
+            source_code="GREENBONE_GVM_XML",
+        )
+        assert created.status_code == 201, created.text
+        body = created.json()
+        assert body["state"] == "VALIDATED"
+        assert body["total_records"] == 2
+        assert body["valid_records"] == 2
+
+        records = client.get(f"/api/v1/tenants/{owner.tenant_id}/imports/{body['id']}/records")
+        assert records.status_code == 200
+        first = records.json()["items"][0]["preview"]
+        assert first["cves"] == ["CVE-2026-10001"]
+        assert first["sensitive_evidence"] is False
+        assert "evidence_payload" not in first
+        assert "evidence_summary_sanitized" not in first
+        assert "detection_details" not in first
+        assert "solution" not in first
+
+        sources = client.get(f"/api/v1/tenants/{owner.tenant_id}/sources")
+        greenbone = next(
+            item for item in sources.json()["items"] if item["source_code"] == "GREENBONE_GVM_XML"
+        )
+        assert greenbone["namespace"] == "greenbone-gvm-default"
+        assert greenbone["source_instance_id"] is not None
 
 
 def test_upload_preview_replay_conflict_cancel_and_tenant_isolation(
@@ -386,6 +435,7 @@ def test_upload_preview_replay_conflict_cancel_and_tenant_isolation(
     owner, foreign = import_owners
     correlation = uuid4()
     content = _document([_record(), _record(informational=True)], tenant_id="ignored")
+    artifacts_before = set(private_storage.rglob("*.artifact"))
     with _client(owner) as client, _client(foreign) as foreign_client:
         sources = client.get(f"/api/v1/tenants/{owner.tenant_id}/sources")
         assert sources.status_code == 200
@@ -448,18 +498,22 @@ def test_upload_preview_replay_conflict_cancel_and_tenant_isolation(
         assert cancelled.json()["state"] == "CANCELLED_BEFORE_PUBLISH"
         assert cancelled.json()["cancelled_records"] == 2
 
-    files = tuple(private_storage.rglob("*.artifact"))
-    assert len(files) == 1
-    assert files[0].read_bytes() == content
-    assert files[0].name != "untrusted.json"
+    files = set(private_storage.rglob("*.artifact"))
+    new_files = files - artifacts_before
+    assert len(new_files) == 1
+    new_file = new_files.pop()
+    assert new_file.read_bytes() == content
+    assert new_file.name != "untrusted.json"
     with migration_engine.connect() as connection:
         artifact = connection.execute(
             text(
-                "SELECT original_filename,byte_size,sha256,storage_reference "
-                "FROM ingestion.ingestion_artifacts "
-                "WHERE tenant_id=:tenant_id"
+                "SELECT a.original_filename,a.byte_size,a.sha256,a.storage_reference "
+                "FROM ingestion.ingestion_artifacts a "
+                "JOIN ingestion.import_batches b "
+                "ON b.tenant_id=a.tenant_id AND b.artifact_id=a.id "
+                "WHERE b.tenant_id=:tenant_id AND b.id=:import_id"
             ),
-            {"tenant_id": owner.tenant_id},
+            {"tenant_id": owner.tenant_id, "import_id": import_id},
         ).one()
         assert artifact.original_filename == "untrusted.json"
         assert artifact.byte_size == len(content)
