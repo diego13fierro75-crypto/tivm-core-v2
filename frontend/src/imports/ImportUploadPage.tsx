@@ -225,6 +225,8 @@ function formatBytes(value: number) {
 function nextActionLabel(action: string) {
   if (action === "SELECT_SOURCE") return "Seleccionar fuente";
   if (action === "PROFILE") return "Analizar archivo";
+  if (action === "PROCESS") return "Procesar contrato conocido";
+  if (action === "REVIEW_TECHNICAL_PREVIEW") return "Revisar preview técnico";
   if (action === "AWAIT_MAPPING") return "Mapping explícito pendiente";
   return "Sin procesamiento";
 }

@@ -5,33 +5,42 @@ import type {
   ImportProfileFieldList,
   ImportProfileRun,
   ImportProfileSummary,
+  TechnicalPreview,
 } from "../api/contracts";
 import { CursorControls } from "../components/CursorControls";
 import { useTenantAccess } from "../tenants/useTenantAccess";
 import {
+  getTechnicalPreview,
   getImportProfileSummary,
   listImportProfileFields,
+  processImport,
   startImportProfile,
 } from "./api";
+import { ImportRecordTable } from "./ImportRecordTable";
 
 type Props = {
   intake: ImportIntake;
   onRefresh: () => Promise<void>;
 };
 
-const PROFILED_STATES = new Set(["PROFILED", "AWAITING_MAPPING"]);
+const PROFILED_STATES = new Set(["PROFILED", "AWAITING_MAPPING", "TECHNICAL_PREVIEW_READY"]);
 
 export function ImportProfilePanel({ intake, onRefresh }: Props) {
   const { tenantId } = useTenantAccess();
   const [run, setRun] = useState<ImportProfileRun | null>(null);
   const [summary, setSummary] = useState<ImportProfileSummary | null>(null);
   const [fields, setFields] = useState<ImportProfileFieldList | null>(null);
+  const [technicalPreview, setTechnicalPreview] = useState<TechnicalPreview | null>(null);
   const [cursor, setCursor] = useState<string | undefined>();
   const [history, setHistory] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const xlsxDisabled = intake.artifact.detected_format_kind === "XLSX";
   const canStart = intake.state === "STORED" && !xlsxDisabled;
+  const canProcess = intake.state === "PROFILED"
+    && intake.artifact.detection_outcome === "KNOWN_CONTRACT"
+    && intake.source_contract_id !== null
+    && intake.source_instance_id !== null;
 
   useEffect(() => {
     if (!PROFILED_STATES.has(intake.state)) return;
@@ -48,6 +57,20 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
       (caught: unknown) => {
         if (!(caught instanceof DOMException && caught.name === "AbortError")) {
           setError("No fue posible consultar el profiling técnico.");
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [tenantId, intake.id, intake.state]);
+
+  useEffect(() => {
+    if (intake.state !== "TECHNICAL_PREVIEW_READY") return;
+    const controller = new AbortController();
+    getTechnicalPreview(tenantId, intake.id, controller.signal).then(
+      setTechnicalPreview,
+      (caught: unknown) => {
+        if (!(caught instanceof DOMException && caught.name === "AbortError")) {
+          setError("No fue posible consultar el preview técnico.");
         }
       },
     );
@@ -85,6 +108,21 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
       setCursor(nextCursor);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "No fue posible cargar los campos.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function processKnownContract() {
+    if (!canProcess) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await processImport(tenantId, intake.id, intake.version_no);
+      await onRefresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "No fue posible procesar el archivo.");
+      await onRefresh();
     } finally {
       setBusy(false);
     }
@@ -133,6 +171,14 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
           {summary.profile.batch_state === "AWAITING_MAPPING" ? (
             <p className="security-note">AWAITING_MAPPING: el formato genérico no puede avanzar por similitud de columnas. Necesita un mapping explícito, compatible, versionado y aprobado en una subfase posterior.</p>
           ) : null}
+          {canProcess ? (
+            <div className="profile-start">
+              <p>Mapping builtin compatible identificado para <strong>{intake.artifact.detected_profile_key}</strong>. El proceso generará staging y validación técnica; no resolverá histórico ni publicará datos.</p>
+              <button className="button primary" type="button" disabled={busy} onClick={processKnownContract}>
+                {busy ? "Procesando…" : "Procesar archivo"}
+              </button>
+            </div>
+          ) : null}
         </>
       ) : null}
 
@@ -169,6 +215,26 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
             }}
           />
         </div>
+      ) : null}
+
+      {technicalPreview ? (
+        <section className="technical-preview" aria-labelledby="technical-preview-title">
+          <div className="section-heading">
+            <div><p className="eyebrow">Preview técnico</p><h3 id="technical-preview-title">Resultado previo a comparación histórica</h3></div>
+            <span className="status-pill">{technicalPreview.state}</span>
+          </div>
+          <div className="profile-summary-grid">
+            <article><span>Leídos</span><strong>{technicalPreview.records_read}</strong></article>
+            <article><span>Válidos</span><strong>{technicalPreview.valid_records}</strong></article>
+            <article><span>Rechazados</span><strong>{technicalPreview.rejected_records}</strong></article>
+            <article><span>No procesables</span><strong>{technicalPreview.not_processable_records}</strong></article>
+            <article><span>Informativos</span><strong>{technicalPreview.informational_records}</strong></article>
+            <article><span>Warnings / errors</span><strong>{technicalPreview.warning_count} / {technicalPreview.error_count}</strong></article>
+          </div>
+          <p className="security-note"><strong>Comparación histórica pendiente.</strong> Este preview no clasifica registros como NEW, REOBSERVED ni UPDATED_EXISTING.</p>
+          <p className="security-note">Contabilidad técnica: perfil {technicalPreview.accounting.profile_records} = batch {technicalPreview.accounting.batch_records} = parser {technicalPreview.accounting.parser_records} = staging {technicalPreview.accounting.staging_records}. {technicalPreview.accounting.reconciled ? "Reconciliada." : "No reconciliada."}</p>
+          <ImportRecordTable tenantId={tenantId} importId={intake.id} technicalOnly />
+        </section>
       ) : null}
     </section>
   );

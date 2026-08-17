@@ -5,11 +5,13 @@ import type {
   ImportProfileRun,
   ImportProfileSummary,
   IntakePolicy,
+  ProcessImportResult,
   ScannerIssueListResponse,
   ScannerRecordListResponse,
   ScannerReportDetail,
   ScannerReportListResponse,
   SourceCandidateListResponse,
+  TechnicalPreview,
 } from "../api/contracts";
 import { ApiError } from "../api/errors";
 
@@ -164,6 +166,38 @@ export function listImportProfileFields(
 ) {
   return apiGet<ImportProfileFieldList>(
     `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/profile/fields${buildQuery({ limit: 50, cursor })}`,
+    signal,
+  );
+}
+
+export async function processImport(
+  tenantId: string,
+  importId: string,
+  expectedVersion: number,
+): Promise<ProcessImportResult> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/process`,
+    {
+      method: "POST",
+      headers: jsonHeaders({
+        "X-CSRF-Token": csrf,
+        "X-Correlation-ID": crypto.randomUUID(),
+      }),
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    },
+  );
+  return (await response.json()) as ProcessImportResult;
+}
+
+export function getTechnicalPreview(
+  tenantId: string,
+  importId: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<TechnicalPreview>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/technical-preview`,
     signal,
   );
 }

@@ -190,6 +190,47 @@ class ProfileSummaryResponse(StrictModel):
     issue_error_count: int
 
 
+class ProcessImportRequest(StrictModel):
+    expected_version: int = Field(ge=1)
+
+
+class ProcessImportResponse(StrictModel):
+    import_id: UUID
+    state: str
+    version_no: int
+    parser_run_id: UUID | None
+    parser_state: str | None
+    safe_error_code: str | None
+    replay: bool
+
+
+class TechnicalAccountingResponse(StrictModel):
+    profile_records: int
+    batch_records: int
+    parser_records: int
+    staging_records: int
+    reconciled: bool
+
+
+class TechnicalPreviewResponse(StrictModel):
+    import_id: UUID
+    state: str
+    version_no: int
+    parser_run_id: UUID
+    records_read: int
+    valid_records: int
+    rejected_records: int
+    not_processable_records: int
+    informational_records: int
+    warning_count: int
+    error_count: int
+    sensitive_evidence_records: int
+    sanitized_evidence_records: int
+    severity_counts: dict[str, int]
+    accounting: TechnicalAccountingResponse
+    historical_comparison: str = "PENDING"
+
+
 class StagingRecordPreviewResponse(StrictModel):
     id: UUID
     record_sequence: int

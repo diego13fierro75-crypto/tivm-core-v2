@@ -250,6 +250,8 @@ export type ScannerRecordPreview = {
     service?: FieldPresence<string>;
   };
   sensitive_evidence?: boolean;
+  evidence_sanitized?: boolean;
+  parser_error?: string;
 };
 
 export type ScannerStagingRecord = {
@@ -405,6 +407,41 @@ export type ImportProfileSummary = {
   issue_info_count: number;
   issue_warning_count: number;
   issue_error_count: number;
+};
+
+export type ProcessImportResult = {
+  import_id: string;
+  state: string;
+  version_no: number;
+  parser_run_id: string | null;
+  parser_state: string | null;
+  safe_error_code: string | null;
+  replay: boolean;
+};
+
+export type TechnicalPreview = {
+  import_id: string;
+  state: string;
+  version_no: number;
+  parser_run_id: string;
+  records_read: number;
+  valid_records: number;
+  rejected_records: number;
+  not_processable_records: number;
+  informational_records: number;
+  warning_count: number;
+  error_count: number;
+  sensitive_evidence_records: number;
+  sanitized_evidence_records: number;
+  severity_counts: Record<string, number>;
+  accounting: {
+    profile_records: number;
+    batch_records: number;
+    parser_records: number;
+    staging_records: number;
+    reconciled: boolean;
+  };
+  historical_comparison: "PENDING";
 };
 
 export type RemediationLoginResponse = {

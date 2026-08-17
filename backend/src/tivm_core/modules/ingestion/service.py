@@ -273,6 +273,7 @@ def add_staging_record(
     source_record_id: str | None = None,
     source_occurrence_id: str | None = None,
     source_record_fingerprint: bytes | None = None,
+    increment_total: bool = True,
 ) -> StagingRecord:
     _require_transaction(session)
     batch = _tenant_batch(session, access, batch_id)
@@ -295,7 +296,8 @@ def add_staging_record(
         normalized_payload=normalized_payload,
     )
     session.add(record)
-    batch.total_records += 1
+    if increment_total:
+        batch.total_records += 1
     session.flush()
     return record
 

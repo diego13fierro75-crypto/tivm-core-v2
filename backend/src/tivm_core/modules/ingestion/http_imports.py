@@ -24,6 +24,7 @@ from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.ingestion import (
     asset_resolution_service,
     intake_service,
+    known_contract_processing,
     profile_service,
     publication_service,
     scanner_report_service,
@@ -44,6 +45,8 @@ from tivm_core.modules.ingestion.http_models import (
     IntakeArtifactResponse,
     IntakeFormatPolicyResponse,
     IntakePolicyResponse,
+    ProcessImportRequest,
+    ProcessImportResponse,
     ProfileFieldListResponse,
     ProfileFieldResponse,
     ProfileRunResponse,
@@ -73,6 +76,8 @@ from tivm_core.modules.ingestion.http_models import (
     StagingRecordListResponse,
     StagingRecordPreviewResponse,
     StartProfileRequest,
+    TechnicalAccountingResponse,
+    TechnicalPreviewResponse,
 )
 from tivm_core.modules.ingestion.service import IngestionError
 from tivm_core.modules.ingestion.storage import (
@@ -155,7 +160,10 @@ def _intake(result: intake_service.IntakeResult) -> ImportIntakeResponse:
         next_action = "AWAIT_MAPPING"
     elif batch.state == "PROFILED":
         processing_path = "PROFILED"
-        next_action = "NONE"
+        next_action = "PROCESS"
+    elif batch.state == "TECHNICAL_PREVIEW_READY":
+        processing_path = "TECHNICAL_PREVIEW_READY"
+        next_action = "REVIEW_TECHNICAL_PREVIEW"
     elif batch.source_contract_id is None:
         processing_path = "PROFILING_ONLY"
         next_action = "PROFILE"
@@ -278,23 +286,44 @@ def _preview(payload: dict[str, object]) -> dict[str, object]:
         preview["reference_count"] = len(references) if isinstance(references, list) else 0
         preview["reference_namespaces"] = dict(sorted(reference_namespaces.items()))
         preview["sensitive_evidence"] = sensitive
+        preview["evidence_sanitized"] = (
+            isinstance(flags, dict) and flags.get("redaction_applied") is True
+        )
         return preview
     allowed = (
         "source_record_id",
         "source_occurrence_id",
         "source_asset_id",
+        "observed_asset_identifiers",
         "reported_title",
         "reported_severity",
         "normalized_technical_severity_candidate",
         "finding_type_candidate",
-        "references",
+        "plugin_id",
+        "plugin_name",
+        "service_context",
         "parser_key",
         "parser_version",
         "mapping_version",
         "normalized_contract_version",
         "parser_error",
     )
-    return {key: payload[key] for key in allowed if key in payload}
+    preview = {key: payload[key] for key in allowed if key in payload}
+    references = payload.get("references")
+    cves: list[str] = []
+    if isinstance(references, list):
+        for item in references:
+            if not isinstance(item, dict):
+                continue
+            kind = item.get("identifier_type")
+            value = item.get("normalized_value")
+            if kind == "CVE" and isinstance(value, str):
+                cves.append(value)
+    preview["cves"] = sorted(set(cves))
+    preview["cve_count"] = len(set(cves))
+    preview["sensitive_evidence"] = False
+    preview["evidence_sanitized"] = False
+    return preview
 
 
 def _scanner_severities(item: Any) -> ScannerReportSeverityCountsResponse:
@@ -604,6 +633,80 @@ def import_profile_summary(
         issue_info_count=summary.issue_info_count,
         issue_warning_count=summary.issue_warning_count,
         issue_error_count=summary.issue_error_count,
+    )
+
+
+@router.post("/imports/{import_id}/process", response_model=ProcessImportResponse)
+def process_import(
+    import_id: UUID,
+    payload: ProcessImportRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: UploadAccess,
+    settings: SettingsDependency,
+    correlation_id: CorrelationId,
+) -> ProcessImportResponse:
+    storage = LocalArtifactStorage(
+        settings.artifact_storage_dir, maximum_bytes=settings.artifact_upload_max_bytes
+    )
+    try:
+        result = known_contract_processing.process_known_import(
+            db,
+            access,
+            import_id=import_id,
+            expected_version=payload.expected_version,
+            correlation_id=correlation_id,
+            storage=storage,
+            maximum_records=settings.artifact_import_max_records,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    if result.safe_error_code == "ARTIFACT_INTEGRITY_FAILED":
+        response.status_code = 409
+    elif result.safe_error_code is not None:
+        response.status_code = 422
+    return ProcessImportResponse(
+        import_id=result.batch.id,
+        state=result.batch.state,
+        version_no=result.batch.version_no,
+        parser_run_id=(result.parser_run.id if result.parser_run is not None else None),
+        parser_state=(result.parser_run.state if result.parser_run is not None else None),
+        safe_error_code=result.safe_error_code,
+        replay=result.replay,
+    )
+
+
+@router.get("/imports/{import_id}/technical-preview", response_model=TechnicalPreviewResponse)
+def import_technical_preview(
+    import_id: UUID,
+    response: Response,
+    db: DatabaseSession,
+    access: ReadAccess,
+) -> TechnicalPreviewResponse:
+    try:
+        preview = known_contract_processing.get_technical_preview(db, access, import_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return TechnicalPreviewResponse(
+        import_id=preview.batch.id,
+        state=preview.batch.state,
+        version_no=preview.batch.version_no,
+        parser_run_id=preview.parser_run.id,
+        records_read=preview.records_read,
+        valid_records=preview.valid_records,
+        rejected_records=preview.rejected_records,
+        not_processable_records=preview.not_processable_records,
+        informational_records=preview.informational_records,
+        warning_count=preview.warning_count,
+        error_count=preview.error_count,
+        sensitive_evidence_records=preview.sensitive_evidence_records,
+        sanitized_evidence_records=preview.sanitized_evidence_records,
+        severity_counts=preview.severity_counts,
+        accounting=TechnicalAccountingResponse.model_validate(
+            preview.accounting, from_attributes=True
+        ),
     )
 
 

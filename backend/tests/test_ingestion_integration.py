@@ -1,5 +1,7 @@
 """RLS, ACL, FKs y capabilities de Ingesta I0 contra PostgreSQL disposable."""
 
+import hashlib
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -8,6 +10,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -24,11 +27,18 @@ from tivm_core.modules.ingestion.contracts import (
     PresenceState,
     TechnicalSeverityCandidate,
 )
+from tivm_core.modules.ingestion.fingerprints import canonical_json_bytes
+from tivm_core.modules.ingestion.http_imports import _preview
 from tivm_core.modules.ingestion.intake_service import (
     create_intake,
     issue_original_download,
     select_source,
 )
+from tivm_core.modules.ingestion.known_contract_processing import (
+    get_technical_preview,
+    process_known_import,
+)
+from tivm_core.modules.ingestion.models import ParserRun, StagingRecord
 from tivm_core.modules.ingestion.parser_runs import start_parser_run
 from tivm_core.modules.ingestion.profile_service import (
     get_profile_summary,
@@ -39,8 +49,18 @@ from tivm_core.modules.ingestion.profile_service import (
 from tivm_core.modules.ingestion.service import create_import_batch, register_artifact_metadata
 from tivm_core.modules.ingestion.storage import LocalArtifactStorage
 from tivm_core.modules.ingestion.validation_service import validate_and_stage_record
+from tivm_core.modules.source_management.builtin import (
+    GREENBONE_GVM_XML_SOURCE_CODE,
+    GREENBONE_GVM_XML_SOURCE_CONTRACT_ID,
+    GREENBONE_GVM_XML_SOURCE_SYSTEM_ID,
+    TIVM_JSON_SOURCE_CODE,
+    TIVM_JSON_SOURCE_CONTRACT_ID,
+    TIVM_JSON_SOURCE_SYSTEM_ID,
+)
+from tivm_core.modules.source_management.service import create_source_instance
 
 pytestmark = pytest.mark.integration
+GREENBONE_FIXTURE = Path(__file__).parent / "fixtures" / "greenbone_gvm_minimal.xml"
 
 
 @dataclass(frozen=True)
@@ -700,4 +720,319 @@ def test_intake_custody_auto_source_and_verified_download_are_audited(
         assert selected.state == "STORED"
         assert selected.source_instance_id == second_instance
         assert selected.source_selection_method == "HUMAN"
+        transaction.rollback()
+
+
+def _known_json_document() -> bytes:
+    absent = {"state": "ABSENT"}
+    evidence_sha = hashlib.sha256(
+        canonical_json_bytes({"payload": absent, "reference": absent})
+    ).hexdigest()
+    record = {
+        "source_record_id": {"state": "PRESENT", "value": "source-record-2c"},
+        "source_occurrence_id": {"state": "PRESENT", "value": "source-observation-2c"},
+        "source_asset_id": {"state": "PRESENT", "value": "source-asset-2c"},
+        "asset_identifiers": [{"type": "IP_ADDRESS", "state": "PRESENT", "value": "192.0.2.25"}],
+        "observed_at": {"state": "PRESENT", "value": "2026-08-17T12:00:00Z"},
+        "plugin_namespace": {"state": "PRESENT", "value": "TIVM"},
+        "plugin_id": {"state": "PRESENT", "value": "plugin-2c"},
+        "plugin_name": {"state": "PRESENT", "value": "Synthetic contract test"},
+        "title": {"state": "PRESENT", "value": "Synthetic finding"},
+        "reported_severity": {"state": "PRESENT", "value": "high"},
+        "technical_severity": "HIGH",
+        "finding_type": "ACTIONABLE",
+        "references": [{"type": "CVE", "value": "CVE-2026-12345"}],
+        "service": {
+            "port": {"state": "PRESENT", "value": 443},
+            "protocol": {"state": "PRESENT", "value": "tcp"},
+            "name": {"state": "PRESENT", "value": "https"},
+        },
+        "evidence": {"payload": absent, "reference": absent, "sha256": evidence_sha},
+        "raw_locator": {"record_sequence": 1},
+    }
+    return json.dumps({"format": "TIVM_JSON", "version": 1, "records": [record]}).encode()
+
+
+def _canonical_counts(session: Session, tenant_id: UUID) -> tuple[int, int, int]:
+    findings = session.scalar(
+        text("SELECT count(*) FROM finding.findings WHERE tenant_id=:tenant_id").bindparams(
+            tenant_id=tenant_id
+        )
+    )
+    observations = session.scalar(
+        text("SELECT count(*) FROM detection.observations WHERE tenant_id=:tenant_id").bindparams(
+            tenant_id=tenant_id
+        )
+    )
+    published = session.scalar(
+        text(
+            "SELECT count(*) FROM ingestion.staging_records "
+            "WHERE tenant_id=:tenant_id AND publication_state='PUBLISHED'"
+        ).bindparams(tenant_id=tenant_id)
+    )
+    return int(findings or 0), int(observations or 0), int(published or 0)
+
+
+@pytest.mark.parametrize(
+    ("source_system_id", "source_contract_id", "source_code", "format_kind", "content"),
+    (
+        (
+            TIVM_JSON_SOURCE_SYSTEM_ID,
+            TIVM_JSON_SOURCE_CONTRACT_ID,
+            TIVM_JSON_SOURCE_CODE,
+            "JSON",
+            _known_json_document(),
+        ),
+        (
+            GREENBONE_GVM_XML_SOURCE_SYSTEM_ID,
+            GREENBONE_GVM_XML_SOURCE_CONTRACT_ID,
+            GREENBONE_GVM_XML_SOURCE_CODE,
+            "XML",
+            GREENBONE_FIXTURE.read_bytes(),
+        ),
+    ),
+)
+def test_known_profiled_artifact_processes_once_without_publication(
+    database_engines: tuple[Engine, Engine],
+    ingestion_case: IngestionCase,
+    tmp_path: Path,
+    source_system_id: UUID,
+    source_contract_id: UUID,
+    source_code: str,
+    format_kind: str,
+    content: bytes,
+) -> None:
+    app_engine, _ = database_engines
+    access = TenantAccessContext(
+        principal_id=ingestion_case.principal_id,
+        tenant_id=ingestion_case.tenant_a,
+        tenant_slug="integration",
+        tenant_display_name="Integration",
+        membership_id=uuid4(),
+        authorization_version=1,
+        capability_codes=frozenset({"imports.upload", "imports.read"}),
+    )
+    storage = LocalArtifactStorage(tmp_path / source_code.lower(), maximum_bytes=1024 * 1024)
+    with Session(app_engine, expire_on_commit=False) as session:
+        transaction = session.begin()
+        set_tenant_context(session.connection(), ingestion_case.tenant_a)
+        create_source_instance(
+            session,
+            access,
+            source_system_id=source_system_id,
+            source_contract_id=source_contract_id,
+            namespace=f"phase-2c-{uuid4().hex[:12]}",
+            display_name=f"Phase 2C {source_code}",
+        )
+        staged = storage.stage(
+            BytesIO(content),
+            declared_media_type=(
+                "application/json" if format_kind == "JSON" else "application/xml"
+            ),
+            original_filename=("known.json" if format_kind == "JSON" else "known.xml"),
+            format_kind=None,
+        )
+        intake = create_intake(
+            session,
+            access,
+            staged=staged,
+            detection=DetectionResult(
+                format_kind=format_kind,
+                detected_media_type=(
+                    "application/json" if format_kind == "JSON" else "application/xml"
+                ),
+                outcome="KNOWN_CONTRACT",
+                profile_key=source_code,
+                profile_version="1",
+                source_contract_id=source_contract_id,
+            ),
+            storage=storage,
+            original_filename=("known.json" if format_kind == "JSON" else "known.xml"),
+            declared_media_type=(
+                "application/json" if format_kind == "JSON" else "application/xml"
+            ),
+            correlation_id=uuid4(),
+        )
+        profiled = profile_import(
+            session,
+            access,
+            import_id=intake.batch.id,
+            expected_version=intake.batch.version_no,
+            correlation_id=uuid4(),
+            storage=storage,
+        )
+        assert profiled.batch.state == "PROFILED"
+        expected_version = profiled.batch.version_no
+        canonical_before = _canonical_counts(session, ingestion_case.tenant_a)
+        correlation_id = uuid4()
+
+        processed = process_known_import(
+            session,
+            access,
+            import_id=intake.batch.id,
+            expected_version=expected_version,
+            correlation_id=correlation_id,
+            storage=storage,
+            maximum_records=10_000,
+        )
+        assert processed.safe_error_code is None
+        assert processed.batch.state == "TECHNICAL_PREVIEW_READY"
+        assert processed.batch.published_records == 0
+        assert processed.parser_run is not None
+        assert processed.parser_run.state == "SUCCEEDED"
+        preview = get_technical_preview(session, access, intake.batch.id)
+        assert preview.accounting.reconciled is True
+        assert (
+            preview.accounting.profile_records
+            == preview.accounting.batch_records
+            == preview.accounting.parser_records
+            == preview.accounting.staging_records
+        )
+        assert preview.records_read == profiled.run.record_count
+        assert _canonical_counts(session, ingestion_case.tenant_a) == canonical_before
+        staged_rows = tuple(
+            session.scalars(
+                sa.select(StagingRecord)
+                .where(
+                    StagingRecord.tenant_id == ingestion_case.tenant_a,
+                    StagingRecord.batch_id == intake.batch.id,
+                )
+                .order_by(StagingRecord.record_sequence)
+            )
+        )
+        safe_previews = tuple(_preview(item.normalized_payload) for item in staged_rows)
+        assert any(item.get("cves") for item in safe_previews)
+        for item in safe_previews:
+            assert not {
+                "evidence_payload",
+                "evidence_summary_sanitized",
+                "evidence_locator",
+                "detection_details",
+                "storage_reference",
+                "raw_record_sha256",
+            }.intersection(item)
+
+        replay = process_known_import(
+            session,
+            access,
+            import_id=intake.batch.id,
+            expected_version=expected_version,
+            correlation_id=correlation_id,
+            storage=storage,
+            maximum_records=10_000,
+        )
+        assert replay.replay is True
+        assert replay.parser_run is not None
+        assert replay.parser_run.id == processed.parser_run.id
+        assert (
+            session.scalar(
+                sa.select(sa.func.count())
+                .select_from(ParserRun)
+                .where(
+                    ParserRun.tenant_id == ingestion_case.tenant_a,
+                    ParserRun.batch_id == intake.batch.id,
+                )
+            )
+            == 1
+        )
+        assert (
+            session.scalar(
+                sa.select(sa.func.count())
+                .select_from(StagingRecord)
+                .where(
+                    StagingRecord.tenant_id == ingestion_case.tenant_a,
+                    StagingRecord.batch_id == intake.batch.id,
+                )
+            )
+            == profiled.run.record_count
+        )
+        transaction.rollback()
+
+
+def test_known_processing_blocks_tampered_artifact_before_parser(
+    database_engines: tuple[Engine, Engine],
+    ingestion_case: IngestionCase,
+    tmp_path: Path,
+) -> None:
+    app_engine, _ = database_engines
+    access = TenantAccessContext(
+        principal_id=ingestion_case.principal_id,
+        tenant_id=ingestion_case.tenant_a,
+        tenant_slug="integration",
+        tenant_display_name="Integration",
+        membership_id=uuid4(),
+        authorization_version=1,
+        capability_codes=frozenset({"imports.upload", "imports.read"}),
+    )
+    storage = LocalArtifactStorage(tmp_path / "tamper", maximum_bytes=1024 * 1024)
+    with Session(app_engine, expire_on_commit=False) as session:
+        transaction = session.begin()
+        set_tenant_context(session.connection(), ingestion_case.tenant_a)
+        create_source_instance(
+            session,
+            access,
+            source_system_id=TIVM_JSON_SOURCE_SYSTEM_ID,
+            source_contract_id=TIVM_JSON_SOURCE_CONTRACT_ID,
+            namespace=f"phase-2c-tamper-{uuid4().hex[:8]}",
+            display_name="Phase 2C tamper",
+        )
+        content = _known_json_document()
+        staged = storage.stage(
+            BytesIO(content),
+            declared_media_type="application/json",
+            original_filename="known.json",
+            format_kind=None,
+        )
+        intake = create_intake(
+            session,
+            access,
+            staged=staged,
+            detection=DetectionResult(
+                format_kind="JSON",
+                detected_media_type="application/json",
+                outcome="KNOWN_CONTRACT",
+                profile_key=TIVM_JSON_SOURCE_CODE,
+                profile_version="1",
+                source_contract_id=TIVM_JSON_SOURCE_CONTRACT_ID,
+            ),
+            storage=storage,
+            original_filename="known.json",
+            declared_media_type="application/json",
+            correlation_id=uuid4(),
+        )
+        profiled = profile_import(
+            session,
+            access,
+            import_id=intake.batch.id,
+            expected_version=intake.batch.version_no,
+            correlation_id=uuid4(),
+            storage=storage,
+        )
+        path = storage.path_for_reference(intake.artifact.storage_reference)
+        path.chmod(0o600)
+        path.write_bytes(b"tampered-test-content")
+        path.chmod(0o400)
+        result = process_known_import(
+            session,
+            access,
+            import_id=intake.batch.id,
+            expected_version=profiled.batch.version_no,
+            correlation_id=uuid4(),
+            storage=storage,
+            maximum_records=10_000,
+        )
+        assert result.safe_error_code == "ARTIFACT_INTEGRITY_FAILED"
+        assert result.parser_run is None
+        assert result.batch.state == "FAILED_BEFORE_PUBLISH"
+        assert (
+            session.scalar(
+                sa.select(sa.func.count())
+                .select_from(ParserRun)
+                .where(
+                    ParserRun.tenant_id == ingestion_case.tenant_a,
+                    ParserRun.batch_id == intake.batch.id,
+                )
+            )
+            == 0
+        )
         transaction.rollback()

@@ -66,6 +66,7 @@ def validate_and_stage_record(
     record_sequence: int,
     raw_record_sha256: bytes,
     record: NormalizedRecordV1 | NormalizedRecordV2,
+    increment_total: bool = True,
 ) -> tuple[StagingRecord, ValidationResult]:
     _require_transaction(session)
     row = session.execute(
@@ -121,6 +122,7 @@ def validate_and_stage_record(
         source_record_id=_present_text(record.source_record_id),
         source_occurrence_id=_present_text(record.source_occurrence_id),
         source_record_fingerprint=result.fingerprint,
+        increment_total=increment_total,
     )
     staged.validation_state = ValidationState.VALID if result.valid else ValidationState.INVALID
     staged.validation_fingerprint = result.fingerprint

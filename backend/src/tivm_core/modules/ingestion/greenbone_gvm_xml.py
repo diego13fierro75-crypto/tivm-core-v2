@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import ipaddress
 import re
 import xml.etree.ElementTree as ET
@@ -285,6 +286,16 @@ def reject_unsafe_xml(path: Path) -> None:
                 overlap = searchable[-128:]
     except OSError as exc:
         raise GreenboneXmlError("XML_READ_FAILED", "XML artifact cannot be read.") from exc
+
+
+def reject_unsafe_xml_content(content: bytes) -> None:
+    """Aplica la misma política a contenido ya verificado por Artifact Storage."""
+    searchable = content.upper()
+    if any(marker in searchable for marker in _FORBIDDEN_MARKERS):
+        raise GreenboneXmlError(
+            "UNSAFE_XML_CONSTRUCT",
+            "XML contains a prohibited declaration or inclusion construct.",
+        )
 
 
 def _safe_public_url(value: str) -> bool:
@@ -979,21 +990,20 @@ def _quality(
     )
 
 
-def parse_greenbone_gvm_xml_v1(
-    path: Path,
+def _parse_greenbone_gvm_xml_v1(
+    source: Path | io.BytesIO,
     *,
     source_namespace: str,
     maximum_records: int,
 ) -> ParsedGreenboneEnvelope:
     """Procesa solo `/report/report/results/result` y libera cada result al terminar."""
-    reject_unsafe_xml(path)
     metadata = _ReportMetadata()
     metrics = _MetricAccumulator()
     records: list[ParsedGreenboneRecord] = []
     path_stack: list[str] = []
     element_stack: list[ET.Element] = []
     try:
-        for event, element in ET.iterparse(path, events=("start", "end")):
+        for event, element in ET.iterparse(source, events=("start", "end")):
             local = _local_name(element.tag)
             if event == "start":
                 path_stack.append(local)
@@ -1079,4 +1089,33 @@ def parse_greenbone_gvm_xml_v1(
         frozen_records,
         tuple(envelope_issues),
         _quality(metrics, frozen_records, duplicate_count, metadata),
+    )
+
+
+def parse_greenbone_gvm_xml_v1(
+    path: Path,
+    *,
+    source_namespace: str,
+    maximum_records: int,
+) -> ParsedGreenboneEnvelope:
+    reject_unsafe_xml(path)
+    return _parse_greenbone_gvm_xml_v1(
+        path,
+        source_namespace=source_namespace,
+        maximum_records=maximum_records,
+    )
+
+
+def parse_greenbone_gvm_xml_v1_content(
+    content: bytes,
+    *,
+    source_namespace: str,
+    maximum_records: int,
+) -> ParsedGreenboneEnvelope:
+    """Parsea el original ya verificado sin crear otra copia custodiada."""
+    reject_unsafe_xml_content(content)
+    return _parse_greenbone_gvm_xml_v1(
+        io.BytesIO(content),
+        source_namespace=source_namespace,
+        maximum_records=maximum_records,
     )
