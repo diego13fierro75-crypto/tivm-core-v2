@@ -32,6 +32,8 @@ from tivm_core.modules.ingestion.models import (
     IngestionArtifact,
     IngestionEvent,
     ParserRun,
+    ProfileField,
+    ProfileRun,
     StagingIssue,
     StagingRecord,
 )
@@ -91,6 +93,8 @@ MODELS = (
     IngestionCommandReceipt,
     IngestionEvent,
     ParserRun,
+    ProfileRun,
+    ProfileField,
 )
 target_metadata = Base.metadata
 

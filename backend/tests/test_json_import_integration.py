@@ -189,6 +189,7 @@ def _asset_via_service(
     owner: Owner,
     *,
     source_asset_id: str,
+    source_system: str = "tivm-json-v1",
 ) -> UUID:
     with Session(app_engine) as session, session.begin():
         access = begin_tenant_access(
@@ -205,7 +206,7 @@ def _asset_via_service(
                 IdentifierInput(
                     AssetIdentifierType.SOURCE_ASSET_ID,
                     source_asset_id,
-                    source_system="tivm-json-v1",
+                    source_system=source_system,
                 ),
             ),
             correlation_id=uuid4(),
@@ -389,11 +390,13 @@ def test_auth_capability_csrf_correlation_and_type_boundaries(
 
 
 def test_greenbone_xml_upload_stages_v2_without_preview_evidence_leakage(
+    database_engines: tuple[Engine, Engine],
     import_owners: tuple[Owner, Owner],
 ) -> None:
-    owner, _ = import_owners
+    app_engine, _ = database_engines
+    owner, foreign = import_owners
     fixture = Path(__file__).parent / "fixtures" / "greenbone_gvm_minimal.xml"
-    with _client(owner) as client:
+    with _client(owner) as client, _client(foreign) as foreign_client:
         created = _upload(
             client,
             owner,
@@ -424,6 +427,90 @@ def test_greenbone_xml_upload_stages_v2_without_preview_evidence_leakage(
         )
         assert greenbone["namespace"] == "greenbone-gvm-default"
         assert greenbone["source_instance_id"] is not None
+
+        asset_ids = (
+            _asset_via_service(
+                app_engine,
+                client,
+                owner,
+                source_asset_id="44444444-4444-4444-8444-444444444444",
+                source_system="greenbone-gvm-default",
+            ),
+            _asset_via_service(
+                app_engine,
+                client,
+                owner,
+                source_asset_id="66666666-6666-4666-8666-666666666666",
+                source_system="greenbone-gvm-default",
+            ),
+        )
+        resolved = _resolve(client, owner, body)
+        assert resolved.status_code == 200, resolved.text
+        published = _publish(client, owner, resolved.json())
+        assert published.status_code == 200, published.text
+        assert published.json()["current_state"] == "COMPLETED"
+
+        report_path = f"/api/v1/tenants/{owner.tenant_id}/scanner-reports/{body['id']}"
+        detail_response = client.get(report_path)
+        assert detail_response.status_code == 200, detail_response.text
+        detail = detail_response.json()
+        assert detail["summary"]["source_code"] == "GREENBONE_GVM_XML"
+        assert detail["summary"]["status"] == "COMPLETED"
+        assert detail["summary"]["total_records"] == 2
+        assert detail["summary"]["valid_records"] == 2
+        assert detail["summary"]["published_records"] == 2
+        assert detail["summary"]["resolved_assets_count"] == 2
+        assert detail["summary"]["severity_counts"] == {
+            "critical": 0,
+            "high": 1,
+            "medium": 0,
+            "low": 0,
+            "unknown": 0,
+        }
+        assert detail["summary"]["records_with_cve"] == 1
+        assert detail["summary"]["records_without_cve"] == 1
+        assert detail["summary"]["distinct_cve_count"] == 1
+        assert detail["technical_context"]["records_with_ip"] == 2
+        assert detail["technical_context"]["distinct_ip_count"] == 2
+        assert detail["technical_context"]["records_with_port"] == 1
+        assert detail["technical_context"]["distinct_port_count"] == 1
+        assert {item["resolved_asset_id"] for item in detail["assets"]} == {
+            str(item) for item in asset_ids
+        }
+        assert {item["preferred_display_name"] for item in detail["assets"]} == {
+            "synthetic.example.test",
+            "192.0.2.11",
+        }
+        assert "Todos los registros fueron resueltos y publicados." in detail["messages"]
+        assert "No existen registros en cuarentena para este import." in detail["messages"]
+        assert "Este import no generó informativos." not in detail["messages"]
+
+        serialized = json.dumps(detail)
+        for forbidden in (
+            "evidence_payload",
+            "evidence_summary_sanitized",
+            "evidence_locator",
+            "detection_details",
+            "evidence_reference",
+            "evidence_sha256",
+        ):
+            assert forbidden not in serialized
+
+        reports = client.get(f"/api/v1/tenants/{owner.tenant_id}/scanner-reports")
+        assert reports.status_code == 200
+        summary = next(item for item in reports.json()["items"] if item["import_id"] == body["id"])
+        assert summary["source_display_name"] == "Greenbone GVM XML"
+
+        records = client.get(f"/api/v1/tenants/{owner.tenant_id}/imports/{body['id']}/records")
+        assert {item["resolved_asset_id"] for item in records.json()["items"]} == {
+            str(item) for item in asset_ids
+        }
+        assert (
+            foreign_client.get(
+                f"/api/v1/tenants/{foreign.tenant_id}/scanner-reports/{body['id']}"
+            ).status_code
+            == 404
+        )
 
 
 def test_upload_preview_replay_conflict_cancel_and_tenant_isolation(

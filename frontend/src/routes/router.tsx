@@ -8,6 +8,9 @@ import { FindingDetailPage } from "../findings/FindingDetailPage";
 import { FindingsPage } from "../findings/FindingsPage";
 import { InformationalFindingsPage } from "../findings/InformationalFindingsPage";
 import { ObservationsPage } from "../findings/ObservationsPage";
+import { ImportDetailPage } from "../imports/ImportDetailPage";
+import { ImportUploadPage } from "../imports/ImportUploadPage";
+import { ImportsPage } from "../imports/ImportsPage";
 import { AppLayout } from "../layout/AppLayout";
 import { TenantGate } from "../tenants/TenantGate";
 import { TenantListPage } from "../tenants/TenantListPage";
@@ -69,6 +72,13 @@ export function AppRoutes() {
               </Route>
               <Route element={<RequireCapability code="vulnerabilities.evidence.read" />}>
                 <Route path="observations" element={<ObservationsPage />} />
+              </Route>
+              <Route element={<RequireCapability code="imports.read" />}>
+                <Route path="imports" element={<ImportsPage />} />
+                <Route path="imports/:importId" element={<ImportDetailPage />} />
+              </Route>
+              <Route element={<RequireCapability code="imports.upload" />}>
+                <Route path="imports/new" element={<ImportUploadPage />} />
               </Route>
               <Route path="*" element={<NotFoundPage />} />
             </Route>

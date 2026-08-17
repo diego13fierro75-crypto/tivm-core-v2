@@ -1,0 +1,187 @@
+import { apiGet, apiRaw, buildQuery, jsonHeaders, readCsrfToken } from "../api/client";
+import type {
+  ImportIntake,
+  ImportProfileFieldList,
+  ImportProfileRun,
+  ImportProfileSummary,
+  IntakePolicy,
+  ScannerIssueListResponse,
+  ScannerRecordListResponse,
+  ScannerReportDetail,
+  ScannerReportListResponse,
+  SourceCandidateListResponse,
+} from "../api/contracts";
+import { ApiError } from "../api/errors";
+
+export function listScannerReports(
+  tenantId: string,
+  cursor?: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<ScannerReportListResponse>(
+    `/tenants/${encodeURIComponent(tenantId)}/scanner-reports${buildQuery({ limit: 50, cursor })}`,
+    signal,
+  );
+}
+
+export function getScannerReport(tenantId: string, importId: string, signal?: AbortSignal) {
+  return apiGet<ScannerReportDetail>(
+    `/tenants/${encodeURIComponent(tenantId)}/scanner-reports/${encodeURIComponent(importId)}`,
+    signal,
+  );
+}
+
+export function listImportRecords(
+  tenantId: string,
+  importId: string,
+  cursor?: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<ScannerRecordListResponse>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/records${buildQuery({ limit: 50, cursor })}`,
+    signal,
+  );
+}
+
+export function listImportIssues(
+  tenantId: string,
+  importId: string,
+  cursor?: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<ScannerIssueListResponse>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/issues${buildQuery({ limit: 100, cursor })}`,
+    signal,
+  );
+}
+
+export function getIntakePolicy(tenantId: string, signal?: AbortSignal) {
+  return apiGet<IntakePolicy>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/intake-policy`,
+    signal,
+  );
+}
+
+export async function uploadImport(tenantId: string, file: File): Promise<ImportIntake> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  const body = new FormData();
+  body.append("artifact", file, file.name);
+  const response = await apiRaw(`/tenants/${encodeURIComponent(tenantId)}/imports`, {
+    method: "POST",
+    headers: {
+      "X-CSRF-Token": csrf,
+      "X-Correlation-ID": crypto.randomUUID(),
+    },
+    body,
+  });
+  return (await response.json()) as ImportIntake;
+}
+
+export function getImportIntake(
+  tenantId: string,
+  importId: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<ImportIntake>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/intake`,
+    signal,
+  );
+}
+
+export function listSourceCandidates(
+  tenantId: string,
+  importId: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<SourceCandidateListResponse>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/source-candidates`,
+    signal,
+  );
+}
+
+export async function selectImportSource(
+  tenantId: string,
+  importId: string,
+  sourceInstanceId: string,
+  expectedVersion: number,
+): Promise<void> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/source-selection`,
+    {
+      method: "POST",
+      headers: jsonHeaders({
+        "X-CSRF-Token": csrf,
+        "X-Correlation-ID": crypto.randomUUID(),
+      }),
+      body: JSON.stringify({
+        source_instance_id: sourceInstanceId,
+        expected_version: expectedVersion,
+      }),
+    },
+  );
+}
+
+export async function startImportProfile(
+  tenantId: string,
+  importId: string,
+  expectedVersion: number,
+): Promise<ImportProfileRun> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/profile`,
+    {
+      method: "POST",
+      headers: jsonHeaders({
+        "X-CSRF-Token": csrf,
+        "X-Correlation-ID": crypto.randomUUID(),
+      }),
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    },
+  );
+  return (await response.json()) as ImportProfileRun;
+}
+
+export function getImportProfileSummary(
+  tenantId: string,
+  importId: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<ImportProfileSummary>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/profile/summary`,
+    signal,
+  );
+}
+
+export function listImportProfileFields(
+  tenantId: string,
+  importId: string,
+  cursor?: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<ImportProfileFieldList>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/profile/fields${buildQuery({ limit: 50, cursor })}`,
+    signal,
+  );
+}
+
+export async function downloadOriginal(
+  tenantId: string,
+  importId: string,
+  fallbackFilename: string,
+): Promise<void> {
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/original`,
+    { headers: { "X-Correlation-ID": crypto.randomUUID() } },
+  );
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fallbackFilename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}

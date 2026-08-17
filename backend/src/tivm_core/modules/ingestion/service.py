@@ -2,7 +2,7 @@
 
 import hashlib
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import PurePath
 from uuid import UUID
 
@@ -131,7 +131,7 @@ def register_artifact_metadata(
     session: Session,
     access: TenantAccessContext,
     *,
-    source_instance_id: UUID,
+    source_instance_id: UUID | None,
     original_filename: str,
     byte_size: int,
     sha256: bytes,
@@ -139,25 +139,33 @@ def register_artifact_metadata(
     storage_reference: str,
     declared_media_type: str | None = None,
     detected_media_type: str | None = None,
+    detected_format_kind: str | None = None,
+    detection_outcome: str = "KNOWN_CONTRACT",
+    detector_key: str = "legacy-upload-selection",
+    detector_version: str = "1",
+    detected_profile_key: str | None = None,
+    detected_profile_version: str | None = None,
     retention_until: datetime | None = None,
 ) -> IngestionArtifact:
     _require_transaction(session)
     if byte_size < 0:
         raise InvalidIngestionInput("byte_size must be nonnegative")
-    instance = session.scalar(
-        sa.select(SourceInstance).where(
-            SourceInstance.tenant_id == access.tenant_id,
-            SourceInstance.id == source_instance_id,
+    instance = None
+    if source_instance_id is not None:
+        instance = session.scalar(
+            sa.select(SourceInstance).where(
+                SourceInstance.tenant_id == access.tenant_id,
+                SourceInstance.id == source_instance_id,
+            )
         )
-    )
-    if instance is None:
-        raise IngestionNotFound("source instance not found")
+        if instance is None:
+            raise IngestionNotFound("source instance not found")
     provider = storage_provider.strip()
     if not 1 <= len(provider) <= 64:
         raise InvalidIngestionInput("invalid storage provider")
     artifact = IngestionArtifact(
         tenant_id=access.tenant_id,
-        source_instance_id=instance.id,
+        source_instance_id=(instance.id if instance is not None else None),
         original_filename=sanitize_original_filename(original_filename),
         byte_size=byte_size,
         declared_media_type=declared_media_type,
@@ -165,6 +173,14 @@ def register_artifact_metadata(
         sha256=require_sha256(sha256, field_name="sha256"),
         storage_provider=provider,
         storage_reference=validate_storage_reference(storage_reference),
+        detected_format_kind=(
+            detected_format_kind or ("XML" if detected_media_type == "application/xml" else "JSON")
+        ),
+        detection_outcome=detection_outcome,
+        detector_key=detector_key,
+        detector_version=detector_version,
+        detected_profile_key=detected_profile_key,
+        detected_profile_version=detected_profile_version,
         received_by_principal_id=access.principal_id,
         retention_until=retention_until,
     )
@@ -178,38 +194,55 @@ def create_import_batch(
     access: TenantAccessContext,
     *,
     artifact_id: UUID,
+    source_instance_id: UUID | None = None,
+    source_contract_id: UUID | None = None,
+    source_selection_method: str | None = None,
     processing_generation: int = 1,
 ) -> ImportBatch:
     _require_transaction(session)
     if processing_generation < 1:
         raise InvalidIngestionInput("processing_generation must be positive")
-    row = session.execute(
-        sa.select(
-            IngestionArtifact,
-            SourceInstance.source_contract_id,
-        )
-        .join(
-            SourceInstance,
-            sa.and_(
-                SourceInstance.tenant_id == IngestionArtifact.tenant_id,
-                SourceInstance.id == IngestionArtifact.source_instance_id,
-            ),
-        )
-        .where(
+    artifact = session.scalar(
+        sa.select(IngestionArtifact).where(
             IngestionArtifact.tenant_id == access.tenant_id,
             IngestionArtifact.id == artifact_id,
         )
-    ).one_or_none()
-    if row is None:
+    )
+    if artifact is None:
         raise IngestionNotFound("artifact not found")
-    artifact, source_contract_id = row
+    selected_instance_id = source_instance_id or artifact.source_instance_id
+    instance = None
+    if selected_instance_id is not None:
+        instance = session.scalar(
+            sa.select(SourceInstance).where(
+                SourceInstance.tenant_id == access.tenant_id,
+                SourceInstance.id == selected_instance_id,
+            )
+        )
+        if instance is None:
+            raise IngestionNotFound("source instance not found")
+    selected_contract_id = source_contract_id or (
+        instance.source_contract_id if instance is not None else None
+    )
+    if instance is not None and instance.source_contract_id != selected_contract_id:
+        raise InvalidIngestionInput("source instance does not satisfy source contract")
+    selection_method = source_selection_method or (
+        "LEGACY_UPLOAD" if instance is not None else None
+    )
     batch = ImportBatch(
         tenant_id=access.tenant_id,
         artifact_id=artifact.id,
-        source_instance_id=artifact.source_instance_id,
-        source_contract_id=source_contract_id,
+        source_instance_id=(instance.id if instance is not None else None),
+        source_contract_id=selected_contract_id,
         processing_generation=processing_generation,
         requested_by_principal_id=access.principal_id,
+        source_selection_method=selection_method,
+        source_selected_at=(datetime.now(UTC) if instance is not None else None),
+        source_selected_by_principal_id=(
+            access.principal_id
+            if instance is not None and selection_method != "AUTO_UNIQUE"
+            else None
+        ),
     )
     session.add(batch)
     session.flush()
@@ -277,6 +310,7 @@ def add_staging_issue(
     severity: IssueSeverity,
     safe_message: str,
     staging_record_id: UUID | None = None,
+    profile_run_id: UUID | None = None,
     field_path: str | None = None,
     disposition_effect: FinalDisposition | None = None,
     details: dict[str, object] | None = None,
@@ -291,6 +325,7 @@ def add_staging_issue(
         tenant_id=access.tenant_id,
         batch_id=batch_id,
         staging_record_id=staging_record_id,
+        profile_run_id=profile_run_id,
         phase=phase,
         issue_code=issue_code.strip(),
         severity=severity,

@@ -30,6 +30,11 @@ export function safeMessage(status: number, code?: string): string {
   if (status === 403) return "No tienes acceso suficiente para ver este contenido.";
   if (status === 404) return "No encontrado o no disponible.";
   if (status === 409) return "La operación entró en conflicto. Revisa el estado e inténtalo de nuevo.";
+  if (status === 413) return "El archivo supera el tamaño máximo permitido.";
+  if (status === 415 && code === "XLS_SUPPORT_NOT_ENABLED") {
+    return "El formato XLS todavía no está habilitado.";
+  }
+  if (status === 415) return "El contenido del archivo no está permitido o no es compatible.";
   if (status === 422) return "La solicitud no es válida. Revisa los filtros o datos ingresados.";
   if (status === 503) return "El servicio no está disponible temporalmente.";
   return "Ocurrió un error inesperado.";

@@ -21,6 +21,10 @@ class UnsupportedArtifactType(ArtifactStorageError):
     pass
 
 
+class ArtifactIntegrityError(ArtifactStorageError):
+    pass
+
+
 @dataclass(frozen=True)
 class StagedArtifact:
     temporary_path: Path
@@ -72,16 +76,17 @@ class LocalArtifactStorage:
         *,
         declared_media_type: str | None,
         original_filename: str,
-        format_kind: str = "JSON",
+        format_kind: str | None = "JSON",
     ) -> StagedArtifact:
         media_type = (declared_media_type or "").split(";", maxsplit=1)[0].strip().lower()
         suffix = Path(original_filename.replace("\\", "/")).suffix.lower()
-        expected = format_kind.strip().upper()
-        allowed_media = self.JSON_MEDIA_TYPES if expected == "JSON" else self.XML_MEDIA_TYPES
-        if expected not in {"JSON", "XML"} or media_type not in allowed_media:
-            raise UnsupportedArtifactType("artifact media type does not match source contract")
-        if suffix in self.REJECTED_SUFFIXES or (expected == "JSON" and suffix == ".xml"):
-            raise UnsupportedArtifactType("artifact filename conflicts with source contract")
+        expected = format_kind.strip().upper() if format_kind is not None else None
+        if expected is not None:
+            allowed_media = self.JSON_MEDIA_TYPES if expected == "JSON" else self.XML_MEDIA_TYPES
+            if expected not in {"JSON", "XML"} or media_type not in allowed_media:
+                raise UnsupportedArtifactType("artifact media type does not match source contract")
+            if suffix in self.REJECTED_SUFFIXES or (expected == "JSON" and suffix == ".xml"):
+                raise UnsupportedArtifactType("artifact filename conflicts with source contract")
         incoming = self._prepare_root()
         descriptor, raw_path = tempfile.mkstemp(prefix="artifact-", dir=incoming)
         path = Path(raw_path)
@@ -102,9 +107,10 @@ class LocalArtifactStorage:
                 target.flush()
                 os.fsync(target.fileno())
             detected = self._detect_media_type(bytes(prefix))
-            expected_detected = "application/json" if expected == "JSON" else "application/xml"
-            if detected != expected_detected:
-                raise UnsupportedArtifactType("artifact content does not match source contract")
+            if expected is not None:
+                expected_detected = "application/json" if expected == "JSON" else "application/xml"
+                if detected != expected_detected:
+                    raise UnsupportedArtifactType("artifact content does not match source contract")
             return StagedArtifact(path, size, digest.digest(), detected)
         except ArtifactStorageError:
             path.unlink(missing_ok=True)
@@ -121,6 +127,22 @@ class LocalArtifactStorage:
             return self.path_for_reference(storage_reference).read_bytes()
         except OSError as exc:
             raise ArtifactStorageError("artifact storage unavailable") from exc
+
+    def read_verified(
+        self,
+        storage_reference: str,
+        *,
+        tenant_id: UUID,
+        expected_sha256: bytes,
+        expected_byte_size: int,
+    ) -> bytes:
+        if not storage_reference.startswith(f"{tenant_id}/"):
+            raise ArtifactStorageError("artifact storage unavailable")
+        payload = self.read_reference(storage_reference)
+        digest_mismatch = hashlib.sha256(payload).digest() != expected_sha256
+        if len(payload) != expected_byte_size or digest_mismatch:
+            raise ArtifactIntegrityError("artifact integrity verification failed")
+        return payload
 
     def path_for_reference(self, storage_reference: str) -> Path:
         parts = storage_reference.split("/")
@@ -142,7 +164,7 @@ class LocalArtifactStorage:
         opaque_id = uuid4()
         target = tenant_dir / f"{opaque_id}.artifact"
         os.replace(staged.temporary_path, target)
-        os.chmod(target, 0o600)
+        os.chmod(target, 0o400)
         return StoredArtifact(
             f"{tenant_id}/{opaque_id}",
             staged.byte_size,

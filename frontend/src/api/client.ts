@@ -15,7 +15,14 @@ export function apiUrl(path: string): string {
 async function parseError(response: Response): Promise<ApiErrorBody> {
   try {
     const body: unknown = await response.json();
-    if (typeof body === "object" && body !== null) return body as ApiErrorBody;
+    if (typeof body === "object" && body !== null) {
+      const topLevel = body as Record<string, unknown>;
+      if (typeof topLevel.code === "string") return { code: topLevel.code };
+      if (typeof topLevel.detail === "object" && topLevel.detail !== null) {
+        const detail = topLevel.detail as Record<string, unknown>;
+        if (typeof detail.code === "string") return { code: detail.code };
+      }
+    }
   } catch {
     // Error bodies are intentionally not surfaced.
   }

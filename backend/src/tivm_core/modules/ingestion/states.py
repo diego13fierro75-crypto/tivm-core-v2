@@ -11,11 +11,16 @@ class ArtifactStatus(StrEnum):
 
 class BatchState(StrEnum):
     RECEIVED = "RECEIVED"
+    AWAITING_SOURCE_SELECTION = "AWAITING_SOURCE_SELECTION"
     STORED = "STORED"
+    PROFILING = "PROFILING"
+    PROFILED = "PROFILED"
+    AWAITING_MAPPING = "AWAITING_MAPPING"
     PARSING = "PARSING"
     PARSED = "PARSED"
     VALIDATING = "VALIDATING"
     VALIDATED = "VALIDATED"
+    TECHNICAL_PREVIEW_READY = "TECHNICAL_PREVIEW_READY"
     RESOLVING_ASSETS = "RESOLVING_ASSETS"
     ASSET_RESOLUTION_COMPLETED = "ASSET_RESOLUTION_COMPLETED"
     READY_TO_PUBLISH = "READY_TO_PUBLISH"
@@ -62,11 +67,14 @@ class FinalDisposition(StrEnum):
 
 class IssuePhase(StrEnum):
     STORE = "STORE"
+    PROFILE = "PROFILE"
     PARSE = "PARSE"
     MAP = "MAP"
+    NORMALIZE = "NORMALIZE"
     VALIDATE = "VALIDATE"
     RESOLVE_ASSET = "RESOLVE_ASSET"
     CLASSIFY = "CLASSIFY"
+    PREVIEW = "PREVIEW"
     PUBLISH = "PUBLISH"
     RECONCILE = "RECONCILE"
 
@@ -85,12 +93,24 @@ class ActorKind(StrEnum):
 class EventType(StrEnum):
     BATCH_CREATED = "BATCH_CREATED"
     BATCH_STATE_CHANGED = "BATCH_STATE_CHANGED"
+    ARTIFACT_STORED = "ARTIFACT_STORED"
+    DETECTION_COMPLETED = "DETECTION_COMPLETED"
+    SOURCE_SELECTED = "SOURCE_SELECTED"
+    ORIGINAL_DOWNLOAD_ISSUED = "ORIGINAL_DOWNLOAD_ISSUED"
+    ARTIFACT_INTEGRITY_FAILED = "ARTIFACT_INTEGRITY_FAILED"
     STAGING_RECORD_ADDED = "STAGING_RECORD_ADDED"
     STAGING_ISSUE_ADDED = "STAGING_ISSUE_ADDED"
     STAGING_RECORD_RESOLVED = "STAGING_RECORD_RESOLVED"
 
 
 class ParserRunState(StrEnum):
+    STARTED = "STARTED"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    SUPERSEDED = "SUPERSEDED"
+
+
+class ProfileRunState(StrEnum):
     STARTED = "STARTED"
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
@@ -114,22 +134,49 @@ TERMINAL_BATCH_STATES = frozenset(
 
 ALLOWED_BATCH_TRANSITIONS: dict[BatchState, frozenset[BatchState]] = {
     BatchState.RECEIVED: frozenset(
+        {
+            BatchState.AWAITING_SOURCE_SELECTION,
+            BatchState.STORED,
+            BatchState.FAILED_BEFORE_PUBLISH,
+            BatchState.CANCELLED_BEFORE_PUBLISH,
+        }
+    ),
+    BatchState.AWAITING_SOURCE_SELECTION: frozenset(
         {BatchState.STORED, BatchState.FAILED_BEFORE_PUBLISH, BatchState.CANCELLED_BEFORE_PUBLISH}
     ),
     BatchState.STORED: frozenset(
-        {BatchState.PARSING, BatchState.FAILED_BEFORE_PUBLISH, BatchState.CANCELLED_BEFORE_PUBLISH}
+        {
+            BatchState.PROFILING,
+            BatchState.PARSING,
+            BatchState.FAILED_BEFORE_PUBLISH,
+            BatchState.CANCELLED_BEFORE_PUBLISH,
+        }
+    ),
+    BatchState.PROFILING: frozenset({BatchState.PROFILED, BatchState.FAILED_BEFORE_PUBLISH}),
+    BatchState.PROFILED: frozenset(
+        {
+            BatchState.AWAITING_MAPPING,
+            BatchState.PARSING,
+            BatchState.FAILED_BEFORE_PUBLISH,
+            BatchState.CANCELLED_BEFORE_PUBLISH,
+        }
+    ),
+    BatchState.AWAITING_MAPPING: frozenset(
+        {BatchState.PARSING, BatchState.CANCELLED_BEFORE_PUBLISH}
     ),
     BatchState.PARSING: frozenset({BatchState.PARSED, BatchState.FAILED_BEFORE_PUBLISH}),
     BatchState.PARSED: frozenset({BatchState.VALIDATING, BatchState.FAILED_BEFORE_PUBLISH}),
     BatchState.VALIDATING: frozenset({BatchState.VALIDATED, BatchState.FAILED_BEFORE_PUBLISH}),
     BatchState.VALIDATED: frozenset(
         {
+            BatchState.TECHNICAL_PREVIEW_READY,
             BatchState.RESOLVING_ASSETS,
             BatchState.READY_TO_PUBLISH,
             BatchState.COMPLETED_WITH_QUARANTINE,
             BatchState.CANCELLED_BEFORE_PUBLISH,
         }
     ),
+    BatchState.TECHNICAL_PREVIEW_READY: frozenset({BatchState.CANCELLED_BEFORE_PUBLISH}),
     BatchState.RESOLVING_ASSETS: frozenset(
         {BatchState.ASSET_RESOLUTION_COMPLETED, BatchState.READY_TO_PUBLISH}
     ),

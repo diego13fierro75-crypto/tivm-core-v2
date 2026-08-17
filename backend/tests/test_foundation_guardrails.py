@@ -199,6 +199,8 @@ def test_foundation_has_only_the_authorized_models() -> None:
         "ingestion.command_receipts",
         "ingestion.events",
         "ingestion.parser_runs",
+        "ingestion.profile_runs",
+        "ingestion.profile_fields",
         "iam.authorization_role_events",
         "iam.authorization_events",
         "iam.authentication_attempts",

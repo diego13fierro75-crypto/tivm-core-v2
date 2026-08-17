@@ -1,13 +1,13 @@
 """API tenant-scoped I2/I3/I4 de import, preview, resolución y publicación."""
 
 from typing import Annotated, Any
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import (
     APIRouter,
     Depends,
     File,
-    Form,
     Header,
     HTTPException,
     Query,
@@ -23,42 +23,63 @@ from tivm_core.modules.iam.http_tenants import require_capability
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.ingestion import (
     asset_resolution_service,
-    greenbone_import_service,
+    intake_service,
+    profile_service,
     publication_service,
+    scanner_report_service,
 )
 from tivm_core.modules.ingestion import json_import_service as service
 from tivm_core.modules.ingestion import service as ingestion_service
+from tivm_core.modules.ingestion.artifact_detection import (
+    ArtifactDetectionError,
+    detect_artifact,
+)
 from tivm_core.modules.ingestion.greenbone_gvm_xml import GreenboneXmlError
 from tivm_core.modules.ingestion.http_models import (
     AssetResolutionCountsResponse,
     AssetResolutionRecordResponse,
     ImportBatchResponse,
+    ImportIntakeResponse,
     ImportListResponse,
+    IntakeArtifactResponse,
+    IntakeFormatPolicyResponse,
+    IntakePolicyResponse,
+    ProfileFieldListResponse,
+    ProfileFieldResponse,
+    ProfileRunResponse,
+    ProfileSummaryResponse,
     PublicationCountsResponse,
     PublicationRecordResponse,
     PublishImportRequest,
     PublishImportResponse,
     ResolveAssetsRequest,
     ResolveAssetsResponse,
+    ScannerReportAssetResponse,
+    ScannerReportDetailResponse,
+    ScannerReportEvidenceCountsResponse,
+    ScannerReportIssueSummaryResponse,
+    ScannerReportListResponse,
+    ScannerReportServiceContextResponse,
+    ScannerReportSeverityCountsResponse,
+    ScannerReportSummaryResponse,
+    ScannerReportTechnicalContextResponse,
+    SelectImportSourceRequest,
     SourceAvailabilityResponse,
+    SourceCandidateListResponse,
+    SourceCandidateResponse,
     SourceListResponse,
     StagingIssueListResponse,
     StagingIssueResponse,
     StagingRecordListResponse,
     StagingRecordPreviewResponse,
+    StartProfileRequest,
 )
 from tivm_core.modules.ingestion.service import IngestionError
 from tivm_core.modules.ingestion.storage import (
     ArtifactStorageError,
     ArtifactTooLarge,
     LocalArtifactStorage,
-    UnsupportedArtifactType,
 )
-from tivm_core.modules.source_management.builtin import (
-    GREENBONE_GVM_XML_SOURCE_CODE,
-    TIVM_JSON_SOURCE_CODE,
-)
-from tivm_core.modules.source_management.service import SourceManagementError
 
 router = APIRouter(prefix="/api/v1/tenants/{tenant_id}", tags=["imports"])
 DatabaseSession = Annotated[Session, Depends(get_db_session, scope="function")]
@@ -67,6 +88,9 @@ CorrelationId = Annotated[UUID, Header(alias="X-Correlation-ID")]
 ReadAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.read"))]
 UploadAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.upload"))]
 PublishAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.publish"))]
+OriginalDownloadAccess = Annotated[
+    TenantAccessContext, Depends(require_capability("imports.original.download"))
+]
 
 
 def _error(exc: Exception) -> HTTPException:
@@ -112,6 +136,81 @@ def _batch(item: Any, *, replay: bool = False) -> ImportBatchResponse:
         created_at=item.created_at,
         updated_at=item.updated_at,
         completed_at=item.completed_at,
+        version_no=item.version_no,
+        replay=replay,
+    )
+
+
+def _intake(result: intake_service.IntakeResult) -> ImportIntakeResponse:
+    batch = result.batch
+    artifact = result.artifact
+    if artifact.status == "QUARANTINED":
+        processing_path = "QUARANTINED"
+        next_action = "NONE"
+    elif batch.state == "AWAITING_SOURCE_SELECTION":
+        processing_path = "SOURCE_SELECTION_REQUIRED"
+        next_action = "SELECT_SOURCE"
+    elif batch.state == "AWAITING_MAPPING":
+        processing_path = "MAPPING_REQUIRED"
+        next_action = "AWAIT_MAPPING"
+    elif batch.state == "PROFILED":
+        processing_path = "PROFILED"
+        next_action = "NONE"
+    elif batch.source_contract_id is None:
+        processing_path = "PROFILING_ONLY"
+        next_action = "PROFILE"
+    else:
+        processing_path = "KNOWN_CONTRACT"
+        next_action = "PROFILE"
+    return ImportIntakeResponse(
+        id=batch.id,
+        state=batch.state,
+        version_no=batch.version_no,
+        artifact=IntakeArtifactResponse(
+            id=artifact.id,
+            original_filename=artifact.original_filename,
+            byte_size=artifact.byte_size,
+            sha256=artifact.sha256.hex(),
+            declared_media_type=artifact.declared_media_type,
+            detected_media_type=artifact.detected_media_type,
+            detected_format_kind=artifact.detected_format_kind,
+            detection_outcome=artifact.detection_outcome,
+            detected_profile_key=artifact.detected_profile_key,
+            detected_profile_version=artifact.detected_profile_version,
+            status=artifact.status,
+            quarantine_reason=artifact.quarantine_reason,
+            received_at=artifact.received_at,
+        ),
+        source_contract_id=batch.source_contract_id,
+        source_instance_id=batch.source_instance_id,
+        source_selection_method=batch.source_selection_method,
+        processing_path=processing_path,
+        next_action=next_action,
+        original_download_available=True,
+        replay=result.replay,
+    )
+
+
+def _profile_run(item: Any, batch: Any, *, replay: bool = False) -> ProfileRunResponse:
+    return ProfileRunResponse(
+        id=item.id,
+        import_id=item.batch_id,
+        run_sequence=item.run_sequence,
+        state=item.state,
+        batch_state=batch.state,
+        format_kind=item.format_kind,
+        structure_kind=item.structure_kind,
+        profiler_key=item.profiler_key,
+        profiler_version=item.profiler_version,
+        record_count=item.record_count,
+        field_count=item.field_count,
+        value_count=item.value_count,
+        warning_count=item.warning_count,
+        error_count=item.error_count,
+        summary=item.summary,
+        safe_error_code=item.safe_error_code,
+        started_at=item.started_at,
+        finished_at=item.finished_at,
         version_no=item.version_no,
         replay=replay,
     )
@@ -198,6 +297,108 @@ def _preview(payload: dict[str, object]) -> dict[str, object]:
     return {key: payload[key] for key in allowed if key in payload}
 
 
+def _scanner_severities(item: Any) -> ScannerReportSeverityCountsResponse:
+    return ScannerReportSeverityCountsResponse.model_validate(item, from_attributes=True)
+
+
+def _scanner_summary(item: Any) -> ScannerReportSummaryResponse:
+    return ScannerReportSummaryResponse(
+        import_id=item.import_id,
+        source_code=item.source_code,
+        source_display_name=item.source_display_name,
+        status=item.status,
+        created_at=item.created_at,
+        completed_at=item.completed_at,
+        total_records=item.total_records,
+        valid_records=item.valid_records,
+        rejected_records=item.rejected_records,
+        published_records=item.published_records,
+        quarantined_records=item.quarantined_records,
+        unresolved_records=item.unresolved_records,
+        ambiguous_records=item.ambiguous_records,
+        conflict_records=item.conflict_records,
+        cancelled_records=item.cancelled_records,
+        resolved_assets_count=item.resolved_assets_count,
+        severity_counts=_scanner_severities(item.severity_counts),
+        records_with_cve=item.records_with_cve,
+        records_without_cve=item.records_without_cve,
+        distinct_cve_count=item.distinct_cve_count,
+        sensitive_evidence_records=item.sensitive_evidence_records,
+        unsafe_url_not_promoted_count=item.unsafe_url_not_promoted_count,
+        informational_records=item.informational_records,
+    )
+
+
+def _scanner_detail(item: Any) -> ScannerReportDetailResponse:
+    return ScannerReportDetailResponse(
+        summary=_scanner_summary(item.summary),
+        technical_context=ScannerReportTechnicalContextResponse.model_validate(
+            item.technical_context, from_attributes=True
+        ),
+        evidence_sensitivity_counts=ScannerReportEvidenceCountsResponse.model_validate(
+            item.evidence_sensitivity_counts, from_attributes=True
+        ),
+        assets=tuple(
+            ScannerReportAssetResponse(
+                resolved_asset_id=asset.resolved_asset_id,
+                display_name=asset.display_name,
+                preferred_display_name=asset.preferred_display_name,
+                source_asset_ids=asset.source_asset_ids,
+                observed_ips=asset.observed_ips,
+                observed_hostnames=asset.observed_hostnames,
+                service_contexts=tuple(
+                    ScannerReportServiceContextResponse.model_validate(
+                        context, from_attributes=True
+                    )
+                    for context in asset.service_contexts
+                ),
+                severity_counts=_scanner_severities(asset.severity_counts),
+                published_findings_count=asset.published_findings_count,
+            )
+            for asset in item.assets
+        ),
+        issues=tuple(
+            ScannerReportIssueSummaryResponse.model_validate(issue, from_attributes=True)
+            for issue in item.issues
+        ),
+        messages=item.messages,
+    )
+
+
+@router.get("/scanner-reports", response_model=ScannerReportListResponse)
+def scanner_reports(
+    response: Response,
+    db: DatabaseSession,
+    access: ReadAccess,
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=scanner_report_service.MAX_PAGE_SIZE)] = 50,
+) -> ScannerReportListResponse:
+    try:
+        page = scanner_report_service.list_scanner_reports(db, access, cursor=cursor, limit=limit)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return ScannerReportListResponse(
+        items=tuple(_scanner_summary(item) for item in page.items),
+        next_cursor=page.next_cursor,
+    )
+
+
+@router.get("/scanner-reports/{import_id}", response_model=ScannerReportDetailResponse)
+def scanner_report_detail(
+    import_id: UUID,
+    response: Response,
+    db: DatabaseSession,
+    access: ReadAccess,
+) -> ScannerReportDetailResponse:
+    try:
+        item = scanner_report_service.get_scanner_report(db, access, import_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _scanner_detail(item)
+
+
 @router.get("/sources", response_model=SourceListResponse)
 def sources(response: Response, db: DatabaseSession, access: ReadAccess) -> SourceListResponse:
     try:
@@ -244,7 +445,38 @@ def imports(
     )
 
 
-@router.post("/imports", response_model=ImportBatchResponse, status_code=201)
+@router.get("/imports/intake-policy", response_model=IntakePolicyResponse)
+def intake_policy(
+    response: Response, settings: SettingsDependency, access: UploadAccess
+) -> IntakePolicyResponse:
+    del access
+    response.headers.update(NO_STORE_HEADERS)
+    return IntakePolicyResponse(
+        maximum_bytes=settings.artifact_upload_max_bytes,
+        formats=(
+            IntakeFormatPolicyResponse(
+                format_kind="JSON", extensions=(".json",), intake_status="ACCEPTED"
+            ),
+            IntakeFormatPolicyResponse(
+                format_kind="XML", extensions=(".xml",), intake_status="ACCEPTED"
+            ),
+            IntakeFormatPolicyResponse(
+                format_kind="CSV", extensions=(".csv", ".tsv"), intake_status="PROFILING_ONLY"
+            ),
+            IntakeFormatPolicyResponse(
+                format_kind="XLSX", extensions=(".xlsx",), intake_status="PROFILING_ONLY"
+            ),
+            IntakeFormatPolicyResponse(
+                format_kind="XLS",
+                extensions=(".xls",),
+                intake_status="REJECTED",
+                safe_code="XLS_SUPPORT_NOT_ENABLED",
+            ),
+        ),
+    )
+
+
+@router.post("/imports", response_model=ImportIntakeResponse, status_code=201)
 def upload_import(
     response: Response,
     db: DatabaseSession,
@@ -252,54 +484,46 @@ def upload_import(
     settings: SettingsDependency,
     correlation_id: CorrelationId,
     artifact: Annotated[UploadFile, File()],
-    source_code: Annotated[str, Form()] = TIVM_JSON_SOURCE_CODE,
-) -> ImportBatchResponse:
+) -> ImportIntakeResponse:
     storage = LocalArtifactStorage(
         settings.artifact_storage_dir, maximum_bytes=settings.artifact_upload_max_bytes
     )
-    selected_source = source_code.strip().upper()
-    if selected_source not in {TIVM_JSON_SOURCE_CODE, GREENBONE_GVM_XML_SOURCE_CODE}:
-        raise HTTPException(
-            status_code=422, detail="Invalid source contract", headers=NO_STORE_HEADERS
-        )
-    format_kind = "XML" if selected_source == GREENBONE_GVM_XML_SOURCE_CODE else "JSON"
-    filename = artifact.filename or ("artifact.xml" if format_kind == "XML" else "artifact.json")
+    filename = artifact.filename or "artifact"
     try:
         staged = storage.stage(
             artifact.file,
             declared_media_type=artifact.content_type,
             original_filename=filename,
-            format_kind=format_kind,
+            format_kind=None,
         )
     except ArtifactTooLarge as exc:
         raise HTTPException(
             status_code=413, detail="Artifact too large", headers=NO_STORE_HEADERS
-        ) from exc
-    except UnsupportedArtifactType as exc:
-        raise HTTPException(
-            status_code=415, detail="Unsupported media type", headers=NO_STORE_HEADERS
         ) from exc
     except ArtifactStorageError as exc:
         raise HTTPException(
             status_code=503, detail="Service unavailable", headers=NO_STORE_HEADERS
         ) from exc
     try:
-        create_import = (
-            greenbone_import_service.create_greenbone_import
-            if selected_source == GREENBONE_GVM_XML_SOURCE_CODE
-            else service.create_json_import
-        )
-        result = create_import(
+        detection = detect_artifact(staged.temporary_path, filename)
+        result = intake_service.create_intake(
             db,
             access,
             staged=staged,
+            detection=detection,
             storage=storage,
             original_filename=filename,
             declared_media_type=artifact.content_type,
             correlation_id=correlation_id,
-            maximum_records=settings.artifact_import_max_records,
         )
-    except (IngestionError, SourceManagementError) as exc:
+    except ArtifactDetectionError as exc:
+        storage.discard(staged)
+        raise HTTPException(
+            status_code=415,
+            detail={"code": exc.code, "message": exc.safe_message},
+            headers=NO_STORE_HEADERS,
+        ) from exc
+    except IngestionError as exc:
         storage.discard(staged)
         raise _error(exc) from exc
     except Exception as exc:
@@ -308,7 +532,208 @@ def upload_import(
     if result.replay:
         storage.discard(staged)
     response.headers.update(NO_STORE_HEADERS)
-    return _batch(result.batch, replay=result.replay)
+    return _intake(result)
+
+
+@router.get("/imports/{import_id}/intake", response_model=ImportIntakeResponse)
+def import_intake_detail(
+    import_id: UUID, response: Response, db: DatabaseSession, access: ReadAccess
+) -> ImportIntakeResponse:
+    try:
+        result = intake_service.get_intake(db, access, import_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _intake(result)
+
+
+@router.post("/imports/{import_id}/profile", response_model=ProfileRunResponse)
+def start_import_profile(
+    import_id: UUID,
+    payload: StartProfileRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: UploadAccess,
+    settings: SettingsDependency,
+    correlation_id: CorrelationId,
+) -> ProfileRunResponse:
+    storage = LocalArtifactStorage(
+        settings.artifact_storage_dir, maximum_bytes=settings.artifact_upload_max_bytes
+    )
+    try:
+        result = profile_service.profile_import(
+            db,
+            access,
+            import_id=import_id,
+            expected_version=payload.expected_version,
+            correlation_id=correlation_id,
+            storage=storage,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _profile_run(result.run, result.batch, replay=result.replay)
+
+
+@router.get("/imports/{import_id}/profile", response_model=ProfileRunResponse)
+def import_profile(
+    import_id: UUID, response: Response, db: DatabaseSession, access: ReadAccess
+) -> ProfileRunResponse:
+    try:
+        result = profile_service.get_profile_run(db, access, import_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _profile_run(result.run, result.batch)
+
+
+@router.get("/imports/{import_id}/profile/summary", response_model=ProfileSummaryResponse)
+def import_profile_summary(
+    import_id: UUID, response: Response, db: DatabaseSession, access: ReadAccess
+) -> ProfileSummaryResponse:
+    try:
+        summary = profile_service.get_profile_summary(db, access, import_id)
+        batch = service.get_import(db, access, import_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return ProfileSummaryResponse(
+        profile=_profile_run(summary.run, batch),
+        absence_count=summary.absence_count,
+        invalid_count=summary.invalid_count,
+        issue_info_count=summary.issue_info_count,
+        issue_warning_count=summary.issue_warning_count,
+        issue_error_count=summary.issue_error_count,
+    )
+
+
+@router.get("/imports/{import_id}/profile/fields", response_model=ProfileFieldListResponse)
+def import_profile_fields(
+    import_id: UUID,
+    response: Response,
+    db: DatabaseSession,
+    access: ReadAccess,
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=profile_service.MAX_PAGE_SIZE)] = 50,
+) -> ProfileFieldListResponse:
+    try:
+        page = profile_service.list_profile_fields(
+            db, access, import_id, cursor=cursor, limit=limit
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return ProfileFieldListResponse(
+        items=tuple(
+            ProfileFieldResponse(
+                id=item.id,
+                field_sequence=item.field_sequence,
+                scope=item.scope,
+                field_path=item.field_path,
+                source_name=item.source_name,
+                ordinal=item.ordinal,
+                field_kind=item.field_kind,
+                inferred_type=item.inferred_type,
+                requiredness=item.requiredness,
+                total_count=item.total_count,
+                present_count=item.present_count,
+                null_count=item.null_count,
+                empty_count=item.empty_count,
+                whitespace_count=item.whitespace_count,
+                not_applicable_count=item.not_applicable_count,
+                na_count=item.na_count,
+                none_count=item.none_count,
+                textual_null_count=item.textual_null_count,
+                missing_count=item.missing_count,
+                unknown_count=item.unknown_count,
+                invalid_count=item.invalid_count,
+                distinct_count=item.distinct_count,
+                distinct_count_is_exact=item.distinct_count_is_exact,
+                min_cardinality=item.min_cardinality,
+                max_cardinality=item.max_cardinality,
+                type_counts=item.type_counts,
+                safe_examples=tuple(str(value) for value in item.safe_examples),
+            )
+            for item in page.items
+        ),
+        next_cursor=page.next_cursor,
+    )
+
+
+@router.get("/imports/{import_id}/profile/issues", response_model=StagingIssueListResponse)
+def import_profile_issues(
+    import_id: UUID,
+    response: Response,
+    db: DatabaseSession,
+    access: ReadAccess,
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=profile_service.MAX_PAGE_SIZE)] = 50,
+) -> StagingIssueListResponse:
+    try:
+        page = profile_service.list_profile_issues(
+            db, access, import_id, cursor=cursor, limit=limit
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return StagingIssueListResponse(
+        items=tuple(
+            StagingIssueResponse(
+                id=item.id,
+                staging_record_id=item.staging_record_id,
+                phase=item.phase,
+                issue_code=item.issue_code,
+                severity=item.severity,
+                field_path=item.field_path,
+                safe_message=item.safe_message,
+                disposition_effect=item.disposition_effect,
+                occurred_at=item.occurred_at,
+            )
+            for item in page.items
+        ),
+        next_cursor=page.next_cursor,
+    )
+
+
+@router.get("/imports/{import_id}/source-candidates", response_model=SourceCandidateListResponse)
+def import_source_candidates(
+    import_id: UUID, response: Response, db: DatabaseSession, access: ReadAccess
+) -> SourceCandidateListResponse:
+    try:
+        candidates = intake_service.list_source_candidates(db, access, import_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return SourceCandidateListResponse(
+        items=tuple(
+            SourceCandidateResponse.model_validate(candidate, from_attributes=True)
+            for candidate in candidates
+        )
+    )
+
+
+@router.post("/imports/{import_id}/source-selection", response_model=ImportBatchResponse)
+def select_import_source(
+    import_id: UUID,
+    payload: SelectImportSourceRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: UploadAccess,
+    correlation_id: CorrelationId,
+) -> ImportBatchResponse:
+    try:
+        batch, replay = intake_service.select_source(
+            db,
+            access,
+            import_id=import_id,
+            source_instance_id=payload.source_instance_id,
+            expected_version=payload.expected_version,
+            correlation_id=correlation_id,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _batch(batch, replay=replay)
 
 
 @router.get("/imports/{import_id}", response_model=ImportBatchResponse)
@@ -321,6 +746,58 @@ def import_detail(
         raise _error(exc) from exc
     response.headers.update(NO_STORE_HEADERS)
     return _batch(item)
+
+
+@router.get("/imports/{import_id}/original", response_class=Response)
+def download_import_original(
+    import_id: UUID,
+    db: DatabaseSession,
+    access: OriginalDownloadAccess,
+    settings: SettingsDependency,
+    correlation_id: CorrelationId,
+) -> Response:
+    storage = LocalArtifactStorage(
+        settings.artifact_storage_dir, maximum_bytes=settings.artifact_upload_max_bytes
+    )
+    try:
+        result = intake_service.issue_original_download(
+            db,
+            access,
+            import_id=import_id,
+            correlation_id=correlation_id,
+            storage=storage,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    if result.integrity_failed:
+        return Response(
+            content='{"detail":"Artifact unavailable"}',
+            status_code=409,
+            media_type="application/json",
+            headers=NO_STORE_HEADERS,
+        )
+    assert result.payload is not None
+    fallback = (
+        "".join(
+            character
+            for character in result.artifact.original_filename
+            if character.isascii() and (character.isalnum() or character in "._-")
+        )
+        or "artifact"
+    )
+    encoded = quote(result.artifact.original_filename, safe="")
+    return Response(
+        content=result.payload,
+        media_type="application/octet-stream",
+        headers={
+            **NO_STORE_HEADERS,
+            "Content-Disposition": (
+                f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Content-Length": str(len(result.payload)),
+        },
+    )
 
 
 @router.get("/imports/{import_id}/records", response_model=StagingRecordListResponse)
@@ -346,6 +823,7 @@ def import_records(
                 resolution_state=item.resolution_state,
                 publication_state=item.publication_state,
                 final_disposition=item.final_disposition,
+                resolved_asset_id=item.resolved_asset_id,
                 source_record_id=item.source_record_id,
                 source_occurrence_id=item.source_occurrence_id,
                 preview=_preview(item.normalized_payload),

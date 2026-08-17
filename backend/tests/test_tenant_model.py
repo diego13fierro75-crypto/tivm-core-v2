@@ -22,6 +22,8 @@ def test_metadata_contains_tenant_and_authorized_authentication_models() -> None
         "ingestion.command_receipts",
         "ingestion.events",
         "ingestion.parser_runs",
+        "ingestion.profile_runs",
+        "ingestion.profile_fields",
         "asset.asset_command_receipts",
         "asset.asset_events",
         "asset.asset_identifiers",

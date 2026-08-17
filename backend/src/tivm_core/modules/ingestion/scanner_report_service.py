@@ -1,0 +1,630 @@
+"""Proyeccion de lectura segura para reportes de scanners tenant-scoped."""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from uuid import UUID
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from tivm_core.modules.asset_identity import service as asset_service
+from tivm_core.modules.iam.tenant_access import TenantAccessContext
+from tivm_core.modules.ingestion.service import (
+    IngestionNotFound,
+    InvalidIngestionInput,
+    _require_transaction,
+)
+from tivm_core.modules.vulnerability_management import service as vulnerability_service
+
+MAX_PAGE_SIZE = 100
+
+
+@dataclass(frozen=True, slots=True)
+class SeverityCounts:
+    critical: int
+    high: int
+    medium: int
+    low: int
+    unknown: int
+
+
+@dataclass(frozen=True, slots=True)
+class ScannerReportSummary:
+    import_id: UUID
+    source_code: str
+    source_display_name: str
+    status: str
+    created_at: datetime
+    completed_at: datetime | None
+    total_records: int
+    valid_records: int
+    rejected_records: int
+    published_records: int
+    quarantined_records: int
+    unresolved_records: int
+    ambiguous_records: int
+    conflict_records: int
+    cancelled_records: int
+    resolved_assets_count: int
+    severity_counts: SeverityCounts
+    records_with_cve: int
+    records_without_cve: int
+    distinct_cve_count: int
+    sensitive_evidence_records: int
+    unsafe_url_not_promoted_count: int
+    informational_records: int
+
+
+@dataclass(frozen=True, slots=True)
+class ScannerReportPage:
+    items: tuple[ScannerReportSummary, ...]
+    next_cursor: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceSensitivityCounts:
+    credentials: int
+    command_output: int
+    long_banner_or_raw_response: int
+    internal_url: int
+    internal_path: int
+    redaction_applied: int
+
+
+@dataclass(frozen=True, slots=True)
+class TechnicalContext:
+    observed_from: datetime | None
+    observed_to: datetime | None
+    records_with_ip: int
+    distinct_ip_count: int
+    records_with_hostname: int
+    distinct_hostname_count: int
+    records_with_port: int
+    distinct_port_count: int
+    records_with_protocol: int
+    distinct_protocol_count: int
+    records_with_nominal_service: int
+    distinct_nominal_service_count: int
+    qod_min: Decimal | None
+    qod_max: Decimal | None
+    cvss_min: Decimal | None
+    cvss_max: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class ObservedServiceContext:
+    port: int | None
+    protocol: str | None
+    service: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class DetectedAsset:
+    resolved_asset_id: UUID
+    display_name: str
+    preferred_display_name: str
+    source_asset_ids: tuple[str, ...]
+    observed_ips: tuple[str, ...]
+    observed_hostnames: tuple[str, ...]
+    service_contexts: tuple[ObservedServiceContext, ...]
+    severity_counts: SeverityCounts
+    published_findings_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class IssueSummary:
+    severity: str
+    issue_code: str
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ScannerReportDetail:
+    summary: ScannerReportSummary
+    technical_context: TechnicalContext
+    evidence_sensitivity_counts: EvidenceSensitivityCounts
+    assets: tuple[DetectedAsset, ...]
+    issues: tuple[IssueSummary, ...]
+    messages: tuple[str, ...]
+
+
+_REPORT_SELECT = """
+SELECT
+    b.id AS import_id,
+    ss.code AS source_code,
+    ss.display_name AS source_display_name,
+    b.state AS status,
+    b.created_at,
+    b.completed_at,
+    b.total_records,
+    b.valid_records,
+    b.invalid_records AS rejected_records,
+    b.published_records,
+    b.quarantined_records,
+    b.unresolved_records,
+    b.ambiguous_records,
+    b.conflict_records,
+    b.cancelled_records,
+    COALESCE(records.resolved_assets_count, 0) AS resolved_assets_count,
+    COALESCE(records.critical, 0) AS critical,
+    COALESCE(records.high, 0) AS high,
+    COALESCE(records.medium, 0) AS medium,
+    COALESCE(records.low, 0) AS low,
+    COALESCE(records.unknown, 0) AS unknown,
+    COALESCE(records.records_with_cve, 0) AS records_with_cve,
+    GREATEST(COALESCE(records.staging_records, 0) - COALESCE(records.records_with_cve, 0), 0)
+        AS records_without_cve,
+    COALESCE(cves.distinct_cve_count, 0) AS distinct_cve_count,
+    COALESCE(records.sensitive_evidence_records, 0) AS sensitive_evidence_records,
+    COALESCE(issues.unsafe_url_not_promoted_count, 0) AS unsafe_url_not_promoted_count,
+    COALESCE(records.informational_records, 0) AS informational_records
+FROM ingestion.import_batches b
+JOIN source.source_instances si
+  ON si.tenant_id = b.tenant_id AND si.id = b.source_instance_id
+JOIN source.source_systems ss ON ss.id = si.source_system_id
+LEFT JOIN LATERAL (
+    SELECT
+        count(*) AS staging_records,
+        count(DISTINCT sr.resolved_asset_id)
+            FILTER (WHERE sr.resolved_asset_id IS NOT NULL) AS resolved_assets_count,
+        count(*) FILTER (
+            WHERE sr.normalized_payload->>'normalized_technical_severity_candidate' = 'CRITICAL'
+        ) AS critical,
+        count(*) FILTER (
+            WHERE sr.normalized_payload->>'normalized_technical_severity_candidate' = 'HIGH'
+        ) AS high,
+        count(*) FILTER (
+            WHERE sr.normalized_payload->>'normalized_technical_severity_candidate' = 'MEDIUM'
+        ) AS medium,
+        count(*) FILTER (
+            WHERE sr.normalized_payload->>'normalized_technical_severity_candidate' = 'LOW'
+        ) AS low,
+        count(*) FILTER (
+            WHERE sr.normalized_payload->>'finding_type_candidate' IS NULL
+               OR (
+                   sr.normalized_payload->>'finding_type_candidate' = 'ACTIONABLE'
+                   AND sr.normalized_payload->>'normalized_technical_severity_candidate' IS NULL
+               )
+        ) AS unknown,
+        count(*) FILTER (
+            WHERE EXISTS (
+                SELECT 1
+                FROM jsonb_array_elements(
+                    COALESCE(sr.normalized_payload->'references', '[]'::jsonb)
+                ) reference
+                WHERE reference->>'identifier_type' = 'CVE'
+            )
+        ) AS records_with_cve,
+        count(*) FILTER (
+            WHERE sr.normalized_payload #>> '{evidence_sensitivity_flags,credentials}' = 'true'
+               OR sr.normalized_payload #>> '{evidence_sensitivity_flags,command_output}' = 'true'
+               OR sr.normalized_payload #>>
+                    '{evidence_sensitivity_flags,long_banner_or_raw_response}' = 'true'
+               OR sr.normalized_payload #>> '{evidence_sensitivity_flags,internal_url}' = 'true'
+               OR sr.normalized_payload #>> '{evidence_sensitivity_flags,internal_path}' = 'true'
+        ) AS sensitive_evidence_records,
+        count(*) FILTER (
+            WHERE sr.normalized_payload->>'finding_type_candidate' = 'INFORMATIONAL'
+        ) AS informational_records
+    FROM ingestion.staging_records sr
+    WHERE sr.tenant_id = b.tenant_id AND sr.batch_id = b.id
+) records ON true
+LEFT JOIN LATERAL (
+    SELECT count(DISTINCT reference->>'normalized_value') AS distinct_cve_count
+    FROM ingestion.staging_records sr
+    CROSS JOIN LATERAL jsonb_array_elements(
+        COALESCE(sr.normalized_payload->'references', '[]'::jsonb)
+    ) reference
+    WHERE sr.tenant_id = b.tenant_id
+      AND sr.batch_id = b.id
+      AND reference->>'identifier_type' = 'CVE'
+) cves ON true
+LEFT JOIN LATERAL (
+    SELECT count(*) AS unsafe_url_not_promoted_count
+    FROM ingestion.staging_issues issue
+    WHERE issue.tenant_id = b.tenant_id
+      AND issue.batch_id = b.id
+      AND issue.issue_code = 'SENSITIVE_URL_NOT_PROMOTED'
+) issues ON true
+"""
+
+
+def _severity(row: object) -> SeverityCounts:
+    mapping = row._mapping  # type: ignore[attr-defined]
+    return SeverityCounts(
+        critical=int(mapping["critical"]),
+        high=int(mapping["high"]),
+        medium=int(mapping["medium"]),
+        low=int(mapping["low"]),
+        unknown=int(mapping["unknown"]),
+    )
+
+
+def _summary(row: object) -> ScannerReportSummary:
+    mapping = row._mapping  # type: ignore[attr-defined]
+    return ScannerReportSummary(
+        import_id=mapping["import_id"],
+        source_code=mapping["source_code"],
+        source_display_name=mapping["source_display_name"],
+        status=mapping["status"],
+        created_at=mapping["created_at"],
+        completed_at=mapping["completed_at"],
+        total_records=int(mapping["total_records"]),
+        valid_records=int(mapping["valid_records"]),
+        rejected_records=int(mapping["rejected_records"]),
+        published_records=int(mapping["published_records"]),
+        quarantined_records=int(mapping["quarantined_records"]),
+        unresolved_records=int(mapping["unresolved_records"]),
+        ambiguous_records=int(mapping["ambiguous_records"]),
+        conflict_records=int(mapping["conflict_records"]),
+        cancelled_records=int(mapping["cancelled_records"]),
+        resolved_assets_count=int(mapping["resolved_assets_count"]),
+        severity_counts=_severity(row),
+        records_with_cve=int(mapping["records_with_cve"]),
+        records_without_cve=int(mapping["records_without_cve"]),
+        distinct_cve_count=int(mapping["distinct_cve_count"]),
+        sensitive_evidence_records=int(mapping["sensitive_evidence_records"]),
+        unsafe_url_not_promoted_count=int(mapping["unsafe_url_not_promoted_count"]),
+        informational_records=int(mapping["informational_records"]),
+    )
+
+
+def _encode_cursor(value: UUID) -> str:
+    return base64.urlsafe_b64encode(value.bytes).rstrip(b"=").decode()
+
+
+def _decode_cursor(value: str | None) -> UUID | None:
+    if value is None:
+        return None
+    try:
+        decoded = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+        if len(decoded) != 16:
+            raise ValueError
+        return UUID(bytes=decoded)
+    except (TypeError, ValueError) as exc:
+        raise InvalidIngestionInput("invalid cursor") from exc
+
+
+def list_scanner_reports(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    cursor: str | None,
+    limit: int,
+) -> ScannerReportPage:
+    _require_transaction(session)
+    if not 1 <= limit <= MAX_PAGE_SIZE:
+        raise InvalidIngestionInput("invalid page limit")
+    cursor_id = _decode_cursor(cursor)
+    rows = tuple(
+        session.execute(
+            sa.text(
+                _REPORT_SELECT
+                + " WHERE b.tenant_id = :tenant_id "
+                + " AND (CAST(:cursor_id AS uuid) IS NULL OR b.id < CAST(:cursor_id AS uuid)) "
+                + " ORDER BY b.id DESC LIMIT :fetch_limit"
+            ),
+            {
+                "tenant_id": access.tenant_id,
+                "cursor_id": cursor_id,
+                "fetch_limit": limit + 1,
+            },
+        ).all()
+    )
+    items = tuple(_summary(row) for row in rows[:limit])
+    return ScannerReportPage(
+        items=items,
+        next_cursor=_encode_cursor(items[-1].import_id) if len(rows) > limit and items else None,
+    )
+
+
+def get_scanner_report_summary(
+    session: Session,
+    access: TenantAccessContext,
+    import_id: UUID,
+) -> ScannerReportSummary:
+    _require_transaction(session)
+    row = session.execute(
+        sa.text(_REPORT_SELECT + " WHERE b.tenant_id = :tenant_id AND b.id = :import_id"),
+        {"tenant_id": access.tenant_id, "import_id": import_id},
+    ).one_or_none()
+    if row is None:
+        raise IngestionNotFound("scanner report not found")
+    return _summary(row)
+
+
+def _technical_context(
+    session: Session,
+    access: TenantAccessContext,
+    import_id: UUID,
+) -> tuple[TechnicalContext, EvidenceSensitivityCounts]:
+    row = session.execute(
+        sa.text(
+            """
+            SELECT
+                min(NULLIF(sr.normalized_payload #>> '{source_observed_at,value}', '')::timestamptz)
+                    AS observed_from,
+                max(NULLIF(sr.normalized_payload #>> '{source_observed_at,value}', '')::timestamptz)
+                    AS observed_to,
+                count(DISTINCT sr.id) FILTER (
+                    WHERE identifier->>'identifier_type' = 'IP_ADDRESS'
+                      AND identifier #>> '{value,value}' IS NOT NULL
+                ) AS records_with_ip,
+                count(DISTINCT identifier #>> '{value,value}') FILTER (
+                    WHERE identifier->>'identifier_type' = 'IP_ADDRESS'
+                ) AS distinct_ip_count,
+                count(DISTINCT sr.id) FILTER (
+                    WHERE identifier->>'identifier_type' IN ('HOSTNAME', 'FQDN')
+                      AND identifier #>> '{value,value}' IS NOT NULL
+                ) AS records_with_hostname,
+                count(DISTINCT identifier #>> '{value,value}') FILTER (
+                    WHERE identifier->>'identifier_type' IN ('HOSTNAME', 'FQDN')
+                ) AS distinct_hostname_count,
+                count(DISTINCT sr.id) FILTER (
+                    WHERE sr.normalized_payload #>> '{service_context,port,value}' IS NOT NULL
+                ) AS records_with_port,
+                count(DISTINCT sr.normalized_payload #>> '{service_context,port,value}')
+                    FILTER (
+                        WHERE sr.normalized_payload #>> '{service_context,port,value}' IS NOT NULL
+                    ) AS distinct_port_count,
+                count(DISTINCT sr.id) FILTER (
+                    WHERE sr.normalized_payload #>> '{service_context,protocol,value}' IS NOT NULL
+                ) AS records_with_protocol,
+                count(DISTINCT sr.normalized_payload #>> '{service_context,protocol,value}')
+                    FILTER (
+                        WHERE sr.normalized_payload #>>
+                            '{service_context,protocol,value}' IS NOT NULL
+                    ) AS distinct_protocol_count,
+                count(DISTINCT sr.id) FILTER (
+                    WHERE sr.normalized_payload #>> '{service_context,service,value}' IS NOT NULL
+                ) AS records_with_nominal_service,
+                count(DISTINCT sr.normalized_payload #>> '{service_context,service,value}')
+                    FILTER (
+                        WHERE sr.normalized_payload #>>
+                            '{service_context,service,value}' IS NOT NULL
+                    ) AS distinct_nominal_service_count,
+                min(NULLIF(sr.normalized_payload #>> '{qod_value,value}', '')::numeric) AS qod_min,
+                max(NULLIF(sr.normalized_payload #>> '{qod_value,value}', '')::numeric) AS qod_max,
+                min(NULLIF(sr.normalized_payload #>> '{cvss_base_score,value}', '')::numeric)
+                    AS cvss_min,
+                max(NULLIF(sr.normalized_payload #>> '{cvss_base_score,value}', '')::numeric)
+                    AS cvss_max,
+                count(DISTINCT sr.id) FILTER (
+                    WHERE sr.normalized_payload #>>
+                        '{evidence_sensitivity_flags,credentials}' = 'true'
+                ) AS credentials,
+                count(DISTINCT sr.id) FILTER (
+                    WHERE sr.normalized_payload #>>
+                        '{evidence_sensitivity_flags,command_output}' = 'true'
+                ) AS command_output,
+                count(DISTINCT sr.id) FILTER (
+                    WHERE sr.normalized_payload #>>
+                        '{evidence_sensitivity_flags,long_banner_or_raw_response}' = 'true'
+                ) AS long_banner_or_raw_response,
+                count(DISTINCT sr.id) FILTER (
+                    WHERE sr.normalized_payload #>>
+                        '{evidence_sensitivity_flags,internal_url}' = 'true'
+                ) AS internal_url,
+                count(DISTINCT sr.id) FILTER (
+                    WHERE sr.normalized_payload #>>
+                        '{evidence_sensitivity_flags,internal_path}' = 'true'
+                ) AS internal_path,
+                count(DISTINCT sr.id) FILTER (
+                    WHERE sr.normalized_payload #>>
+                        '{evidence_sensitivity_flags,redaction_applied}' = 'true'
+                ) AS redaction_applied
+            FROM ingestion.staging_records sr
+            LEFT JOIN LATERAL jsonb_array_elements(
+                COALESCE(sr.normalized_payload->'observed_asset_identifiers', '[]'::jsonb)
+            ) identifier ON true
+            WHERE sr.tenant_id = :tenant_id AND sr.batch_id = :import_id
+            """
+        ),
+        {"tenant_id": access.tenant_id, "import_id": import_id},
+    ).one()
+    mapping = row._mapping
+    return (
+        TechnicalContext(
+            observed_from=mapping["observed_from"],
+            observed_to=mapping["observed_to"],
+            records_with_ip=int(mapping["records_with_ip"]),
+            distinct_ip_count=int(mapping["distinct_ip_count"]),
+            records_with_hostname=int(mapping["records_with_hostname"]),
+            distinct_hostname_count=int(mapping["distinct_hostname_count"]),
+            records_with_port=int(mapping["records_with_port"]),
+            distinct_port_count=int(mapping["distinct_port_count"]),
+            records_with_protocol=int(mapping["records_with_protocol"]),
+            distinct_protocol_count=int(mapping["distinct_protocol_count"]),
+            records_with_nominal_service=int(mapping["records_with_nominal_service"]),
+            distinct_nominal_service_count=int(mapping["distinct_nominal_service_count"]),
+            qod_min=mapping["qod_min"],
+            qod_max=mapping["qod_max"],
+            cvss_min=mapping["cvss_min"],
+            cvss_max=mapping["cvss_max"],
+        ),
+        EvidenceSensitivityCounts(
+            credentials=int(mapping["credentials"]),
+            command_output=int(mapping["command_output"]),
+            long_banner_or_raw_response=int(mapping["long_banner_or_raw_response"]),
+            internal_url=int(mapping["internal_url"]),
+            internal_path=int(mapping["internal_path"]),
+            redaction_applied=int(mapping["redaction_applied"]),
+        ),
+    )
+
+
+def _asset_rows(
+    session: Session, access: TenantAccessContext, import_id: UUID
+) -> tuple[object, ...]:
+    return tuple(
+        session.execute(
+            sa.text(
+                """
+                SELECT
+                    sr.resolved_asset_id,
+                    array_remove(array_agg(DISTINCT
+                        sr.normalized_payload #>> '{source_asset_id,value}'), NULL)
+                        AS source_asset_ids,
+                    array_remove(array_agg(DISTINCT identifier #>> '{value,value}') FILTER (
+                        WHERE identifier->>'identifier_type' = 'IP_ADDRESS'
+                    ), NULL) AS observed_ips,
+                    array_remove(array_agg(DISTINCT identifier #>> '{value,value}') FILTER (
+                        WHERE identifier->>'identifier_type' IN ('HOSTNAME', 'FQDN')
+                    ), NULL) AS observed_hostnames,
+                    COALESCE(jsonb_agg(DISTINCT jsonb_build_object(
+                        'port', NULLIF(
+                            sr.normalized_payload #>> '{service_context,port,value}', ''
+                        )::integer,
+                        'protocol', sr.normalized_payload #>>
+                            '{service_context,protocol,value}',
+                        'service', sr.normalized_payload #>>
+                            '{service_context,service,value}'
+                    )) FILTER (
+                        WHERE sr.normalized_payload #>> '{service_context,port,value}' IS NOT NULL
+                           OR sr.normalized_payload #>>
+                                '{service_context,protocol,value}' IS NOT NULL
+                           OR sr.normalized_payload #>>
+                                '{service_context,service,value}' IS NOT NULL
+                    ), '[]'::jsonb) AS service_contexts,
+                    array_agg(DISTINCT sr.id) AS correlation_ids
+                FROM ingestion.staging_records sr
+                LEFT JOIN LATERAL jsonb_array_elements(
+                    COALESCE(sr.normalized_payload->'observed_asset_identifiers', '[]'::jsonb)
+                ) identifier ON true
+                WHERE sr.tenant_id = :tenant_id
+                  AND sr.batch_id = :import_id
+                  AND sr.resolved_asset_id IS NOT NULL
+                GROUP BY sr.resolved_asset_id
+                ORDER BY sr.resolved_asset_id
+                """
+            ),
+            {"tenant_id": access.tenant_id, "import_id": import_id},
+        ).all()
+    )
+
+
+def _detected_assets(
+    session: Session,
+    access: TenantAccessContext,
+    import_id: UUID,
+) -> tuple[DetectedAsset, ...]:
+    rows = _asset_rows(session, access, import_id)
+    all_correlations = tuple(
+        correlation for row in rows for correlation in row._mapping["correlation_ids"]
+    )
+    finding_counts = {
+        item.asset_id: item
+        for item in vulnerability_service.published_finding_counts_for_correlations(
+            session, access, all_correlations
+        )
+    }
+    result: list[DetectedAsset] = []
+    for row in rows:
+        mapping = row._mapping
+        asset = asset_service.get_asset(session, access, mapping["resolved_asset_id"])
+        source_asset_ids = tuple(sorted(mapping["source_asset_ids"] or ()))
+        observed_ips = tuple(sorted(mapping["observed_ips"] or ()))
+        observed_hostnames = tuple(sorted(mapping["observed_hostnames"] or ()))
+        contexts = tuple(
+            sorted(
+                (
+                    ObservedServiceContext(
+                        port=item.get("port"),
+                        protocol=item.get("protocol"),
+                        service=item.get("service"),
+                    )
+                    for item in (mapping["service_contexts"] or ())
+                ),
+                key=lambda item: (
+                    item.port is None,
+                    item.port or 0,
+                    item.protocol or "",
+                    item.service or "",
+                ),
+            )
+        )
+        canonical = finding_counts.get(asset.id)
+        severities = SeverityCounts(
+            critical=canonical.critical if canonical else 0,
+            high=canonical.high if canonical else 0,
+            medium=canonical.medium if canonical else 0,
+            low=canonical.low if canonical else 0,
+            unknown=canonical.unknown if canonical else 0,
+        )
+        result.append(
+            DetectedAsset(
+                resolved_asset_id=asset.id,
+                display_name=asset.display_name,
+                preferred_display_name=(
+                    observed_hostnames[0]
+                    if observed_hostnames
+                    else observed_ips[0]
+                    if observed_ips
+                    else asset.display_name
+                ),
+                source_asset_ids=source_asset_ids,
+                observed_ips=observed_ips,
+                observed_hostnames=observed_hostnames,
+                service_contexts=contexts,
+                severity_counts=severities,
+                published_findings_count=canonical.total if canonical else 0,
+            )
+        )
+    return tuple(result)
+
+
+def _issue_summaries(
+    session: Session,
+    access: TenantAccessContext,
+    import_id: UUID,
+) -> tuple[IssueSummary, ...]:
+    rows = session.execute(
+        sa.text(
+            """
+            SELECT severity, issue_code, count(*) AS issue_count
+            FROM ingestion.staging_issues
+            WHERE tenant_id = :tenant_id AND batch_id = :import_id
+            GROUP BY severity, issue_code
+            ORDER BY severity, issue_code
+            """
+        ),
+        {"tenant_id": access.tenant_id, "import_id": import_id},
+    )
+    return tuple(IssueSummary(row.severity, row.issue_code, int(row.issue_count)) for row in rows)
+
+
+def get_scanner_report(
+    session: Session,
+    access: TenantAccessContext,
+    import_id: UUID,
+) -> ScannerReportDetail:
+    _require_transaction(session)
+    summary = get_scanner_report_summary(session, access, import_id)
+    technical_context, evidence_counts = _technical_context(session, access, import_id)
+    messages: list[str] = []
+    if summary.informational_records == 0:
+        messages.append("Este import no generó informativos.")
+    if (
+        summary.total_records > 0
+        and summary.published_records == summary.total_records
+        and summary.unresolved_records == 0
+        and summary.ambiguous_records == 0
+        and summary.conflict_records == 0
+        and summary.quarantined_records == 0
+        and summary.cancelled_records == 0
+    ):
+        messages.append("Todos los registros fueron resueltos y publicados.")
+    if summary.quarantined_records == 0:
+        messages.append("No existen registros en cuarentena para este import.")
+    return ScannerReportDetail(
+        summary=summary,
+        technical_context=technical_context,
+        evidence_sensitivity_counts=evidence_counts,
+        assets=_detected_assets(session, access, import_id),
+        issues=_issue_summaries(session, access, import_id),
+        messages=tuple(messages),
+    )

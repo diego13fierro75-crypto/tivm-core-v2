@@ -566,5 +566,5 @@ def test_downgrade_with_asset_data_is_rejected_and_preserves_head(
     ):
         command.downgrade(Config("alembic.ini"), "20260809_0012")
     with migration_engine.connect() as connection:
-        assert MigrationContext.configure(connection).get_current_revision() == "20260816_0019"
+        assert MigrationContext.configure(connection).get_current_revision() == "20260817_0021"
         assert connection.scalar(text("SELECT count(*) FROM asset.assets")) > 0

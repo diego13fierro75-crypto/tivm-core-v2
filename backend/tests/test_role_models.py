@@ -34,6 +34,8 @@ EXPECTED_TABLES = {
     "ingestion.command_receipts",
     "ingestion.events",
     "ingestion.parser_runs",
+    "ingestion.profile_runs",
+    "ingestion.profile_fields",
     "asset.asset_command_receipts",
     "asset.asset_events",
     "asset.asset_identifiers",
@@ -81,13 +83,15 @@ def test_role_enums_and_capability_catalog_are_closed() -> None:
         "ROLE_REVOKED",
         "ROLE_REASSIGNED",
     }
-    assert len(CAPABILITY_CODES) == 20
+    assert len(CAPABILITY_CODES) == 22
     assert "tenant.owners.manage" in CAPABILITY_CODES
     assert {"assets.read", "assets.manage", "assets.classify"} <= set(CAPABILITY_CODES)
     assert {"vulnerabilities.read", "vulnerabilities.evidence.read"} <= set(CAPABILITY_CODES)
     assert {"imports.read", "imports.upload", "imports.publish", "imports.reconcile"} <= set(
         CAPABILITY_CODES
     )
+    assert "imports.original.download" in CAPABILITY_CODES
+    assert "imports.mapping.manage" in CAPABILITY_CODES
 
 
 @pytest.mark.parametrize(

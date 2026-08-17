@@ -26,19 +26,33 @@ def test_i4_routes_are_exactly_tenant_scoped_and_have_publish_only_under_import(
     routes = {
         (method, route.path): route
         for route in _routes(app.routes)
-        if route.path.startswith(f"{PREFIX}/imports") or route.path == f"{PREFIX}/sources"
+        if route.path.startswith(f"{PREFIX}/imports")
+        or route.path.startswith(f"{PREFIX}/scanner-reports")
+        or route.path == f"{PREFIX}/sources"
         for method in route.methods
     }
     assert set(routes) == {
         ("GET", f"{PREFIX}/sources"),
         ("GET", f"{PREFIX}/imports"),
         ("POST", f"{PREFIX}/imports"),
+        ("GET", f"{PREFIX}/imports/intake-policy"),
         ("GET", f"{PREFIX}/imports/{{import_id}}"),
+        ("GET", f"{PREFIX}/imports/{{import_id}}/intake"),
+        ("GET", f"{PREFIX}/imports/{{import_id}}/source-candidates"),
+        ("POST", f"{PREFIX}/imports/{{import_id}}/source-selection"),
+        ("GET", f"{PREFIX}/imports/{{import_id}}/original"),
+        ("POST", f"{PREFIX}/imports/{{import_id}}/profile"),
+        ("GET", f"{PREFIX}/imports/{{import_id}}/profile"),
+        ("GET", f"{PREFIX}/imports/{{import_id}}/profile/summary"),
+        ("GET", f"{PREFIX}/imports/{{import_id}}/profile/fields"),
+        ("GET", f"{PREFIX}/imports/{{import_id}}/profile/issues"),
         ("GET", f"{PREFIX}/imports/{{import_id}}/records"),
         ("GET", f"{PREFIX}/imports/{{import_id}}/issues"),
         ("POST", f"{PREFIX}/imports/{{import_id}}/cancel"),
         ("POST", f"{PREFIX}/imports/{{import_id}}/resolve-assets"),
         ("POST", f"{PREFIX}/imports/{{import_id}}/publish"),
+        ("GET", f"{PREFIX}/scanner-reports"),
+        ("GET", f"{PREFIX}/scanner-reports/{{import_id}}"),
     }
     assert not any(
         route.path == "/api/v1/imports" or route.path.startswith("/api/v1/imports/")
@@ -52,12 +66,24 @@ def test_i2_routes_use_exact_capabilities_and_mutations_require_correlation() ->
         (f"{PREFIX}/sources", "get"): "imports.read",
         (f"{PREFIX}/imports", "get"): "imports.read",
         (f"{PREFIX}/imports", "post"): "imports.upload",
+        (f"{PREFIX}/imports/intake-policy", "get"): "imports.upload",
         (f"{PREFIX}/imports/{{import_id}}", "get"): "imports.read",
+        (f"{PREFIX}/imports/{{import_id}}/intake", "get"): "imports.read",
+        (f"{PREFIX}/imports/{{import_id}}/source-candidates", "get"): "imports.read",
+        (f"{PREFIX}/imports/{{import_id}}/source-selection", "post"): "imports.upload",
+        (f"{PREFIX}/imports/{{import_id}}/original", "get"): "imports.original.download",
+        (f"{PREFIX}/imports/{{import_id}}/profile", "post"): "imports.upload",
+        (f"{PREFIX}/imports/{{import_id}}/profile", "get"): "imports.read",
+        (f"{PREFIX}/imports/{{import_id}}/profile/summary", "get"): "imports.read",
+        (f"{PREFIX}/imports/{{import_id}}/profile/fields", "get"): "imports.read",
+        (f"{PREFIX}/imports/{{import_id}}/profile/issues", "get"): "imports.read",
         (f"{PREFIX}/imports/{{import_id}}/records", "get"): "imports.read",
         (f"{PREFIX}/imports/{{import_id}}/issues", "get"): "imports.read",
         (f"{PREFIX}/imports/{{import_id}}/cancel", "post"): "imports.upload",
         (f"{PREFIX}/imports/{{import_id}}/resolve-assets", "post"): "imports.upload",
         (f"{PREFIX}/imports/{{import_id}}/publish", "post"): "imports.publish",
+        (f"{PREFIX}/scanner-reports", "get"): "imports.read",
+        (f"{PREFIX}/scanner-reports/{{import_id}}", "get"): "imports.read",
     }
     routes = tuple(_routes(app.routes))
     for (path, method), capability in expected.items():
@@ -71,7 +97,7 @@ def test_i2_routes_use_exact_capabilities_and_mutations_require_correlation() ->
         ]
         assert [item.__tivm_capability_code__ for item in marked] == [capability]
         parameters = {(item["name"], item["in"]) for item in schema[path][method]["parameters"]}
-        if method == "post":
+        if method == "post" or path.endswith("/original"):
             assert ("X-Correlation-ID", "header") in parameters
         else:
             assert ("X-Correlation-ID", "header") not in parameters
@@ -85,6 +111,7 @@ def test_ingestion_services_do_not_own_transactions_or_write_canonical_tables() 
         ROOT / "src/tivm_core/modules/ingestion/json_tivm_v1.py",
         ROOT / "src/tivm_core/modules/ingestion/storage.py",
         ROOT / "src/tivm_core/modules/ingestion/publication_service.py",
+        ROOT / "src/tivm_core/modules/ingestion/intake_service.py",
     )
     source = "\n".join(path.read_text(encoding="utf-8") for path in paths)
     tree = ast.parse(source)

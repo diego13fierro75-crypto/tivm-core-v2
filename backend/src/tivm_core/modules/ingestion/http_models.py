@@ -1,6 +1,7 @@
 """Contratos HTTP saneados para imports versionados, resolución y publicación."""
 
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -32,8 +33,8 @@ class SourceListResponse(StrictModel):
 class ImportBatchResponse(StrictModel):
     id: UUID
     state: str
-    source_instance_id: UUID
-    source_contract_id: UUID
+    source_instance_id: UUID | None
+    source_contract_id: UUID | None
     processing_generation: int
     total_records: int
     parsed_records: int
@@ -59,6 +60,136 @@ class ImportListResponse(StrictModel):
     next_cursor: str | None
 
 
+class IntakeFormatPolicyResponse(StrictModel):
+    format_kind: str
+    extensions: tuple[str, ...]
+    intake_status: str
+    safe_code: str | None = None
+
+
+class IntakePolicyResponse(StrictModel):
+    maximum_bytes: int
+    formats: tuple[IntakeFormatPolicyResponse, ...]
+    backend_detection_authoritative: bool = True
+
+
+class IntakeArtifactResponse(StrictModel):
+    id: UUID
+    original_filename: str
+    byte_size: int
+    sha256: str
+    declared_media_type: str | None
+    detected_media_type: str
+    detected_format_kind: str
+    detection_outcome: str
+    detected_profile_key: str | None
+    detected_profile_version: str | None
+    status: str
+    quarantine_reason: str | None
+    received_at: datetime
+
+
+class ImportIntakeResponse(StrictModel):
+    id: UUID
+    state: str
+    version_no: int
+    artifact: IntakeArtifactResponse
+    source_contract_id: UUID | None
+    source_instance_id: UUID | None
+    source_selection_method: str | None
+    processing_path: str
+    next_action: str
+    original_download_available: bool
+    replay: bool = False
+
+
+class SourceCandidateResponse(StrictModel):
+    source_instance_id: UUID
+    source_code: str
+    display_name: str
+    namespace: str
+
+
+class SourceCandidateListResponse(StrictModel):
+    items: tuple[SourceCandidateResponse, ...]
+
+
+class SelectImportSourceRequest(StrictModel):
+    source_instance_id: UUID
+    expected_version: int = Field(ge=1)
+
+
+class StartProfileRequest(StrictModel):
+    expected_version: int = Field(ge=1)
+
+
+class ProfileRunResponse(StrictModel):
+    id: UUID
+    import_id: UUID
+    run_sequence: int
+    state: str
+    batch_state: str
+    format_kind: str
+    structure_kind: str
+    profiler_key: str
+    profiler_version: str
+    record_count: int
+    field_count: int
+    value_count: int
+    warning_count: int
+    error_count: int
+    summary: dict[str, object]
+    safe_error_code: str | None
+    started_at: datetime
+    finished_at: datetime | None
+    version_no: int
+    replay: bool = False
+
+
+class ProfileFieldResponse(StrictModel):
+    id: UUID
+    field_sequence: int
+    scope: str
+    field_path: str
+    source_name: str | None
+    ordinal: int | None
+    field_kind: str
+    inferred_type: str
+    requiredness: str
+    total_count: int
+    present_count: int
+    null_count: int
+    empty_count: int
+    whitespace_count: int
+    not_applicable_count: int
+    na_count: int
+    none_count: int
+    textual_null_count: int
+    missing_count: int
+    unknown_count: int
+    invalid_count: int
+    distinct_count: int
+    distinct_count_is_exact: bool
+    min_cardinality: int | None
+    max_cardinality: int | None
+    type_counts: dict[str, object]
+    safe_examples: tuple[str, ...]
+
+
+class ProfileFieldListResponse(StrictModel):
+    items: tuple[ProfileFieldResponse, ...]
+    next_cursor: str | None
+
+
+class ProfileSummaryResponse(StrictModel):
+    profile: ProfileRunResponse
+    absence_count: int
+    invalid_count: int
+    issue_info_count: int
+    issue_warning_count: int
+    issue_error_count: int
+
+
 class StagingRecordPreviewResponse(StrictModel):
     id: UUID
     record_sequence: int
@@ -66,6 +197,7 @@ class StagingRecordPreviewResponse(StrictModel):
     resolution_state: str
     publication_state: str
     final_disposition: str | None
+    resolved_asset_id: UUID | None
     source_record_id: str | None
     source_occurrence_id: str | None
     preview: dict[str, object]
@@ -92,6 +224,106 @@ class StagingIssueResponse(StrictModel):
 class StagingIssueListResponse(StrictModel):
     items: tuple[StagingIssueResponse, ...]
     next_cursor: str | None
+
+
+class ScannerReportSeverityCountsResponse(StrictModel):
+    critical: int
+    high: int
+    medium: int
+    low: int
+    unknown: int
+
+
+class ScannerReportSummaryResponse(StrictModel):
+    import_id: UUID
+    source_code: str
+    source_display_name: str
+    status: str
+    created_at: datetime
+    completed_at: datetime | None
+    total_records: int
+    valid_records: int
+    rejected_records: int
+    published_records: int
+    quarantined_records: int
+    unresolved_records: int
+    ambiguous_records: int
+    conflict_records: int
+    cancelled_records: int
+    resolved_assets_count: int
+    severity_counts: ScannerReportSeverityCountsResponse
+    records_with_cve: int
+    records_without_cve: int
+    distinct_cve_count: int
+    sensitive_evidence_records: int
+    unsafe_url_not_promoted_count: int
+    informational_records: int
+
+
+class ScannerReportListResponse(StrictModel):
+    items: tuple[ScannerReportSummaryResponse, ...]
+    next_cursor: str | None
+
+
+class ScannerReportTechnicalContextResponse(StrictModel):
+    observed_from: datetime | None
+    observed_to: datetime | None
+    records_with_ip: int
+    distinct_ip_count: int
+    records_with_hostname: int
+    distinct_hostname_count: int
+    records_with_port: int
+    distinct_port_count: int
+    records_with_protocol: int
+    distinct_protocol_count: int
+    records_with_nominal_service: int
+    distinct_nominal_service_count: int
+    qod_min: Decimal | None
+    qod_max: Decimal | None
+    cvss_min: Decimal | None
+    cvss_max: Decimal | None
+
+
+class ScannerReportEvidenceCountsResponse(StrictModel):
+    credentials: int
+    command_output: int
+    long_banner_or_raw_response: int
+    internal_url: int
+    internal_path: int
+    redaction_applied: int
+
+
+class ScannerReportServiceContextResponse(StrictModel):
+    port: int | None
+    protocol: str | None
+    service: str | None
+
+
+class ScannerReportAssetResponse(StrictModel):
+    resolved_asset_id: UUID
+    display_name: str
+    preferred_display_name: str
+    source_asset_ids: tuple[str, ...]
+    observed_ips: tuple[str, ...]
+    observed_hostnames: tuple[str, ...]
+    service_contexts: tuple[ScannerReportServiceContextResponse, ...]
+    severity_counts: ScannerReportSeverityCountsResponse
+    published_findings_count: int
+
+
+class ScannerReportIssueSummaryResponse(StrictModel):
+    severity: str
+    issue_code: str
+    count: int
+
+
+class ScannerReportDetailResponse(StrictModel):
+    summary: ScannerReportSummaryResponse
+    technical_context: ScannerReportTechnicalContextResponse
+    evidence_sensitivity_counts: ScannerReportEvidenceCountsResponse
+    assets: tuple[ScannerReportAssetResponse, ...]
+    issues: tuple[ScannerReportIssueSummaryResponse, ...]
+    messages: tuple[str, ...]
 
 
 class ResolveAssetsRequest(StrictModel):

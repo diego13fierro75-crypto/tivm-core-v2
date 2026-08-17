@@ -10,6 +10,18 @@ export function Sidebar() {
     { to: `${base}/dashboard`, label: "Resumen", show: true, icon: "▦" },
     { to: `${base}/assets`, label: "Activos", show: hasCapability("assets.read"), icon: "◇" },
     {
+      to: `${base}/imports/new`,
+      label: "Importar archivo",
+      show: hasCapability("imports.upload"),
+      icon: "+",
+    },
+    {
+      to: `${base}/imports`,
+      label: "Reportes importados",
+      show: hasCapability("imports.read"),
+      icon: "⇩",
+    },
+    {
       to: `${base}/findings`,
       label: "Accionables",
       show: hasCapability("vulnerabilities.read"),
@@ -34,7 +46,7 @@ export function Sidebar() {
       <div className="brand"><span className="brand-mark small">T</span><span>TIVM CORE V2</span></div>
       <nav aria-label="Navegación principal">
         {links.filter((item) => item.show).map((item) => (
-          <NavLink key={item.to} to={item.to} className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
+          <NavLink key={item.to} to={item.to} end={item.to === `${base}/imports`} className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
             <span className="nav-icon" aria-hidden="true">{item.icon}</span>{item.label}
           </NavLink>
         ))}

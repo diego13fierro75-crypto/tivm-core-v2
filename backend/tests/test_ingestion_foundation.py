@@ -15,6 +15,8 @@ from tivm_core.modules.ingestion.models import (
     IngestionArtifact,
     IngestionEvent,
     ParserRun,
+    ProfileField,
+    ProfileRun,
     StagingIssue,
     StagingRecord,
 )
@@ -42,7 +44,7 @@ from tivm_core.modules.vulnerability_management.models import Vulnerability
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_ingestion_registers_exact_eleven_domain_tables() -> None:
+def test_ingestion_registers_exact_thirteen_domain_tables() -> None:
     assert Asset.__table__.fullname == "asset.assets"
     assert Vulnerability.__table__.fullname == "knowledge.vulnerabilities"
     assert {
@@ -57,6 +59,8 @@ def test_ingestion_registers_exact_eleven_domain_tables() -> None:
         CommandReceipt.__table__.fullname,
         IngestionEvent.__table__.fullname,
         ParserRun.__table__.fullname,
+        ProfileRun.__table__.fullname,
+        ProfileField.__table__.fullname,
     } == {
         "source.source_systems",
         "source.source_contracts",
@@ -69,6 +73,8 @@ def test_ingestion_registers_exact_eleven_domain_tables() -> None:
         "ingestion.command_receipts",
         "ingestion.events",
         "ingestion.parser_runs",
+        "ingestion.profile_runs",
+        "ingestion.profile_fields",
     }
 
 

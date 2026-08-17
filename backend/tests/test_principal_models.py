@@ -27,6 +27,8 @@ def test_metadata_contains_only_authorized_iam_tables() -> None:
         "ingestion.command_receipts",
         "ingestion.events",
         "ingestion.parser_runs",
+        "ingestion.profile_runs",
+        "ingestion.profile_fields",
         "asset.asset_command_receipts",
         "asset.asset_events",
         "asset.asset_identifiers",

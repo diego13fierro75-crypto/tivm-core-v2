@@ -3,6 +3,8 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from io import BytesIO
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -13,6 +15,7 @@ from sqlalchemy.orm import Session
 from tivm_core.modules.asset_identity.models import Asset  # noqa: F401
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.iam.tenant_context import set_tenant_context
+from tivm_core.modules.ingestion.artifact_detection import DetectionResult
 from tivm_core.modules.ingestion.contracts import (
     ExternalReference,
     FieldPresence,
@@ -21,8 +24,20 @@ from tivm_core.modules.ingestion.contracts import (
     PresenceState,
     TechnicalSeverityCandidate,
 )
+from tivm_core.modules.ingestion.intake_service import (
+    create_intake,
+    issue_original_download,
+    select_source,
+)
 from tivm_core.modules.ingestion.parser_runs import start_parser_run
+from tivm_core.modules.ingestion.profile_service import (
+    get_profile_summary,
+    list_profile_fields,
+    list_profile_issues,
+    profile_import,
+)
 from tivm_core.modules.ingestion.service import create_import_batch, register_artifact_metadata
+from tivm_core.modules.ingestion.storage import LocalArtifactStorage
 from tivm_core.modules.ingestion.validation_service import validate_and_stage_record
 
 pytestmark = pytest.mark.integration
@@ -144,6 +159,8 @@ def test_rls_force_public_acl_and_global_catalog_read_only(
         ("ingestion", "command_receipts"),
         ("ingestion", "events"),
         ("ingestion", "parser_runs"),
+        ("ingestion", "profile_runs"),
+        ("ingestion", "profile_fields"),
     )
     with migration_engine.connect() as connection:
         for schema, table in tenant_tables:
@@ -345,9 +362,11 @@ def test_receipt_event_sequence_and_append_only_are_enforced(
                 text(
                     "INSERT INTO ingestion.ingestion_artifacts("
                     "tenant_id,source_instance_id,original_filename,byte_size,sha256,"
-                    "storage_provider,storage_reference,received_by_principal_id) VALUES("
+                    "storage_provider,storage_reference,detected_format_kind,detection_outcome,"
+                    "detector_key,detector_version,received_by_principal_id) VALUES("
                     ":tenant_id,:source_instance_id,'ledger.json',1,:digest,'TEST',"
-                    "'object/ledger',:principal_id) RETURNING id"
+                    "'object/ledger','JSON','KNOWN_CONTRACT','test-fixture','1',"
+                    ":principal_id) RETURNING id"
                 ),
                 {
                     "tenant_id": ingestion_case.tenant_a,
@@ -360,9 +379,10 @@ def test_receipt_event_sequence_and_append_only_are_enforced(
                 text(
                     "INSERT INTO ingestion.import_batches("
                     "tenant_id,artifact_id,source_instance_id,source_contract_id,"
-                    "processing_generation,requested_by_principal_id) VALUES("
+                    "processing_generation,requested_by_principal_id,source_selection_method,"
+                    "source_selected_at,source_selected_by_principal_id) VALUES("
                     ":tenant_id,:artifact_id,:source_instance_id,:source_contract_id,1,"
-                    ":principal_id) RETURNING id"
+                    ":principal_id,'LEGACY_UPLOAD',CURRENT_TIMESTAMP,:principal_id) RETURNING id"
                 ),
                 {
                     "tenant_id": ingestion_case.tenant_a,
@@ -471,7 +491,213 @@ def test_import_capability_catalog_and_role_mappings_are_exact(
         ).all()
         transaction.rollback()
     by_role = {code: capabilities for code, capabilities in rows}
-    all_imports = ["imports.publish", "imports.read", "imports.reconcile", "imports.upload"]
+    all_imports = [
+        "imports.mapping.manage",
+        "imports.original.download",
+        "imports.publish",
+        "imports.read",
+        "imports.reconcile",
+        "imports.upload",
+    ]
     assert by_role.get("OWNER") == all_imports
     assert by_role.get("TENANT_ADMIN") == all_imports
     assert by_role.get("AUDITOR") == ["imports.read"]
+
+
+def test_csv_profile_persists_safe_fields_issues_and_awaits_explicit_mapping(
+    database_engines: tuple[Engine, Engine],
+    ingestion_case: IngestionCase,
+    tmp_path: Path,
+) -> None:
+    app_engine, _ = database_engines
+    access = TenantAccessContext(
+        principal_id=ingestion_case.principal_id,
+        tenant_id=ingestion_case.tenant_a,
+        tenant_slug="integration",
+        tenant_display_name="Integration",
+        membership_id=uuid4(),
+        authorization_version=1,
+        capability_codes=frozenset({"imports.upload", "imports.read"}),
+    )
+    storage = LocalArtifactStorage(tmp_path / "profile-artifacts", maximum_bytes=1024 * 1024)
+    staged = storage.stage(
+        BytesIO(b"severity,port,password\nHigh,443,do-not-retain\nLow,80,secret\n"),
+        declared_media_type="text/csv",
+        original_filename="generic.csv",
+        format_kind=None,
+    )
+    detection = DetectionResult(
+        format_kind="CSV",
+        detected_media_type="text/csv",
+        outcome="PROFILING_ONLY",
+    )
+    with Session(app_engine, expire_on_commit=False) as session:
+        transaction = session.begin()
+        set_tenant_context(session.connection(), ingestion_case.tenant_a)
+        intake = create_intake(
+            session,
+            access,
+            staged=staged,
+            detection=detection,
+            storage=storage,
+            original_filename="generic.csv",
+            declared_media_type="text/csv",
+            correlation_id=uuid4(),
+        )
+        assert intake.batch.state == "STORED"
+
+        profiled = profile_import(
+            session,
+            access,
+            import_id=intake.batch.id,
+            expected_version=intake.batch.version_no,
+            correlation_id=uuid4(),
+            storage=storage,
+        )
+        assert profiled.run.state == "SUCCEEDED"
+        assert profiled.batch.state == "AWAITING_MAPPING"
+        assert profiled.run.record_count == 2
+        assert profiled.run.field_count == 3
+
+        summary = get_profile_summary(session, access, intake.batch.id)
+        fields = list_profile_fields(session, access, intake.batch.id, cursor=None, limit=100)
+        issues = list_profile_issues(session, access, intake.batch.id, cursor=None, limit=100)
+        by_name = {item.source_name: item for item in fields.items}
+        assert by_name["severity"].safe_examples == ["High", "Low"]
+        assert by_name["password"].safe_examples == []
+        assert summary.issue_error_count == 0
+        assert issues.items == ()
+        assert session.in_transaction()
+        transaction.rollback()
+
+
+def test_intake_custody_auto_source_and_verified_download_are_audited(
+    database_engines: tuple[Engine, Engine],
+    ingestion_case: IngestionCase,
+    tmp_path: Path,
+) -> None:
+    app_engine, _ = database_engines
+    access = TenantAccessContext(
+        principal_id=ingestion_case.principal_id,
+        tenant_id=ingestion_case.tenant_a,
+        tenant_slug="integration",
+        tenant_display_name="Integration",
+        membership_id=uuid4(),
+        authorization_version=1,
+        capability_codes=frozenset({"imports.upload", "imports.read", "imports.original.download"}),
+    )
+    storage = LocalArtifactStorage(tmp_path / "artifacts", maximum_bytes=1024 * 1024)
+    staged = storage.stage(
+        BytesIO(b'{"format":"synthetic"}'),
+        declared_media_type="application/json",
+        original_filename="synthetic.json",
+        format_kind=None,
+    )
+    detection = DetectionResult(
+        format_kind="JSON",
+        detected_media_type="application/json",
+        outcome="KNOWN_CONTRACT",
+        profile_key=ingestion_case.system_code,
+        profile_version="1",
+        source_contract_id=ingestion_case.contract_id,
+    )
+    with Session(app_engine, expire_on_commit=False) as session:
+        transaction = session.begin()
+        set_tenant_context(session.connection(), ingestion_case.tenant_a)
+        intake = create_intake(
+            session,
+            access,
+            staged=staged,
+            detection=detection,
+            storage=storage,
+            original_filename="synthetic.json",
+            declared_media_type="application/json",
+            correlation_id=uuid4(),
+        )
+        assert intake.batch.state == "STORED"
+        assert intake.batch.source_instance_id == ingestion_case.instance_a
+        assert intake.batch.source_selection_method == "AUTO_UNIQUE"
+        assert intake.artifact.source_instance_id is None
+
+        issued = issue_original_download(
+            session,
+            access,
+            import_id=intake.batch.id,
+            correlation_id=uuid4(),
+            storage=storage,
+        )
+        assert issued.payload == b'{"format":"synthetic"}'
+        assert issued.integrity_failed is False
+
+        stored_path = storage.path_for_reference(intake.artifact.storage_reference)
+        stored_path.chmod(0o600)
+        stored_path.write_bytes(b"tampered")
+        stored_path.chmod(0o400)
+        denied = issue_original_download(
+            session,
+            access,
+            import_id=intake.batch.id,
+            correlation_id=uuid4(),
+            storage=storage,
+        )
+        assert denied.payload is None
+        assert denied.integrity_failed is True
+        assert intake.artifact.status == "QUARANTINED"
+        assert intake.artifact.quarantine_reason == "ARTIFACT_INTEGRITY_FAILED"
+        session.flush()
+        event_types = set(
+            session.scalars(
+                text(
+                    "SELECT event_type FROM ingestion.events "
+                    "WHERE tenant_id=:tenant_id AND batch_id=:batch_id"
+                ).bindparams(tenant_id=ingestion_case.tenant_a, batch_id=intake.batch.id)
+            )
+        )
+        assert "ORIGINAL_DOWNLOAD_ISSUED" in event_types
+        assert "ARTIFACT_INTEGRITY_FAILED" in event_types
+
+        second_instance = session.scalar(
+            text(
+                "INSERT INTO source.source_instances("
+                "tenant_id,source_system_id,source_contract_id,namespace,display_name,"
+                "created_by_principal_id) VALUES("
+                ":tenant_id,:system_id,:contract_id,'instance-a-second','Second instance',"
+                ":principal_id) RETURNING id"
+            ).bindparams(
+                tenant_id=ingestion_case.tenant_a,
+                system_id=ingestion_case.system_id,
+                contract_id=ingestion_case.contract_id,
+                principal_id=ingestion_case.principal_id,
+            )
+        )
+        second_staged = storage.stage(
+            BytesIO(b'{"format":"needs-source"}'),
+            declared_media_type="application/json",
+            original_filename="needs-source.json",
+            format_kind=None,
+        )
+        awaiting = create_intake(
+            session,
+            access,
+            staged=second_staged,
+            detection=detection,
+            storage=storage,
+            original_filename="needs-source.json",
+            declared_media_type="application/json",
+            correlation_id=uuid4(),
+        )
+        assert awaiting.batch.state == "AWAITING_SOURCE_SELECTION"
+        assert awaiting.batch.source_instance_id is None
+        selected, replay = select_source(
+            session,
+            access,
+            import_id=awaiting.batch.id,
+            source_instance_id=second_instance,
+            expected_version=awaiting.batch.version_no,
+            correlation_id=uuid4(),
+        )
+        assert replay is False
+        assert selected.state == "STORED"
+        assert selected.source_instance_id == second_instance
+        assert selected.source_selection_method == "HUMAN"
+        transaction.rollback()

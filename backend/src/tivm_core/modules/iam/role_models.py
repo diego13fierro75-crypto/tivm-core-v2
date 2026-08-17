@@ -60,6 +60,8 @@ CAPABILITY_CODES = (
     "vulnerabilities.evidence.read",
     "imports.read",
     "imports.upload",
+    "imports.original.download",
+    "imports.mapping.manage",
     "imports.publish",
     "imports.reconcile",
 )

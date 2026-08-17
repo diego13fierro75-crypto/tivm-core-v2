@@ -32,7 +32,7 @@ def _offline(*arguments: str) -> str:
 
 def test_greenbone_revision_is_the_single_head() -> None:
     scripts = ScriptDirectory.from_config(Config(ROOT / "alembic.ini"))
-    assert scripts.get_heads() == ["20260816_0019"]
+    assert scripts.get_heads() == ["20260817_0021"]
     assert scripts.get_revision("20260816_0019").down_revision == "20260811_0018"
 
 

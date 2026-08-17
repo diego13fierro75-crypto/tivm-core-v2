@@ -20,6 +20,7 @@ from tivm_core.modules.ingestion.states import (
     IssuePhase,
     IssueSeverity,
     ParserRunState,
+    ProfileRunState,
     PublicationState,
     ResolutionState,
     ValidationState,
@@ -73,6 +74,28 @@ class IngestionArtifact(Base):
             "char_length(storage_reference) BETWEEN 1 AND 512",
             name="storage_reference",
         ),
+        sa.CheckConstraint(
+            "detected_format_kind IN ('JSON','XML','CSV','XLSX')",
+            name="detected_format_kind",
+        ),
+        sa.CheckConstraint(
+            "detection_outcome IN ('KNOWN_CONTRACT','PROFILING_ONLY','QUARANTINED')",
+            name="detection_outcome",
+        ),
+        sa.CheckConstraint(
+            "char_length(btrim(detector_key)) BETWEEN 1 AND 128",
+            name="detector_key",
+        ),
+        sa.CheckConstraint(
+            "char_length(btrim(detector_version)) BETWEEN 1 AND 64",
+            name="detector_version",
+        ),
+        sa.CheckConstraint(
+            "((detected_profile_key IS NULL AND detected_profile_version IS NULL) OR "
+            "(char_length(btrim(detected_profile_key)) BETWEEN 1 AND 128 AND "
+            "char_length(btrim(detected_profile_version)) BETWEEN 1 AND 64))",
+            name="detected_profile_pair",
+        ),
         sa.CheckConstraint(f"status IN ({_quoted(ArtifactStatus)})", name="status"),
         sa.CheckConstraint(
             "((status='QUARANTINED') = (quarantine_reason IS NOT NULL))",
@@ -105,7 +128,7 @@ class IngestionArtifact(Base):
         PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
     )
     tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
-    source_instance_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    source_instance_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     original_filename: Mapped[str] = mapped_column(sa.String(255), nullable=False)
     byte_size: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
     declared_media_type: Mapped[str | None] = mapped_column(sa.String(255))
@@ -113,6 +136,12 @@ class IngestionArtifact(Base):
     sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
     storage_provider: Mapped[str] = mapped_column(sa.String(64), nullable=False)
     storage_reference: Mapped[str] = mapped_column(sa.String(512), nullable=False)
+    detected_format_kind: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    detection_outcome: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    detector_key: Mapped[str] = mapped_column(sa.String(128), nullable=False)
+    detector_version: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    detected_profile_key: Mapped[str | None] = mapped_column(sa.String(128))
+    detected_profile_version: Mapped[str | None] = mapped_column(sa.String(64))
     status: Mapped[str] = mapped_column(
         sa.String(24), server_default=sa.text("'RECEIVED'"), nullable=False
     )
@@ -130,7 +159,9 @@ class IngestionArtifact(Base):
     )
 
     @validates("id", "tenant_id", "source_instance_id", "sha256", "storage_reference")
-    def validate_identity(self, key: str, value: UUID | bytes | str) -> UUID | bytes | str:
+    def validate_identity(
+        self, key: str, value: UUID | bytes | str | None
+    ) -> UUID | bytes | str | None:
         current = getattr(self, key, None)
         if current is not None and current != value:
             raise ValueError("artifact identity and evidence reference are immutable")
@@ -148,13 +179,15 @@ class ImportBatch(Base):
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
-            ["tenant_id", "artifact_id", "source_instance_id"],
-            [
-                "ingestion.ingestion_artifacts.tenant_id",
-                "ingestion.ingestion_artifacts.id",
-                "ingestion.ingestion_artifacts.source_instance_id",
-            ],
-            name="fk_import_batches_tenant_artifact_source_instance",
+            ["tenant_id", "artifact_id"],
+            ["ingestion.ingestion_artifacts.tenant_id", "ingestion.ingestion_artifacts.id"],
+            name="fk_import_batches_tenant_artifact",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["source_contract_id"],
+            ["source.source_contracts.id"],
+            name="fk_import_batches_source_contract",
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
@@ -173,6 +206,12 @@ class ImportBatch(Base):
             name="fk_import_batches_requested_by_principal_id_principals",
             ondelete="RESTRICT",
         ),
+        sa.ForeignKeyConstraint(
+            ["source_selected_by_principal_id"],
+            ["iam.principals.id"],
+            name="fk_import_batches_source_selected_by_principal_id_principals",
+            ondelete="RESTRICT",
+        ),
         sa.UniqueConstraint("tenant_id", "id", name="uq_import_batches_tenant_id_id"),
         sa.UniqueConstraint(
             "tenant_id",
@@ -183,9 +222,21 @@ class ImportBatch(Base):
         sa.UniqueConstraint(
             "tenant_id",
             "artifact_id",
-            "source_contract_id",
             "processing_generation",
             name="uq_import_batches_execution_identity",
+        ),
+        sa.CheckConstraint(
+            "source_instance_id IS NULL OR source_contract_id IS NOT NULL",
+            name="source_instance_requires_contract",
+        ),
+        sa.CheckConstraint(
+            "(source_selection_method IS NULL AND source_selected_at IS NULL "
+            "AND source_selected_by_principal_id IS NULL AND source_instance_id IS NULL) OR "
+            "(source_selection_method IN ('AUTO_UNIQUE','HUMAN','LEGACY_UPLOAD') "
+            "AND source_selected_at IS NOT NULL AND source_instance_id IS NOT NULL "
+            "AND ((source_selection_method='AUTO_UNIQUE') = "
+            "(source_selected_by_principal_id IS NULL)))",
+            name="source_selection_audit",
         ),
         sa.CheckConstraint("processing_generation >= 1", name="processing_generation_gte_1"),
         sa.CheckConstraint(f"state IN ({_quoted(BatchState)})", name="state"),
@@ -238,14 +289,19 @@ class ImportBatch(Base):
     )
     tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     artifact_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
-    source_instance_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
-    source_contract_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    source_instance_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    source_contract_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     processing_generation: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     state: Mapped[str] = mapped_column(
         sa.String(40), server_default=sa.text("'RECEIVED'"), nullable=False
     )
     requested_by_principal_id: Mapped[UUID] = mapped_column(
         PostgreSQLUUID(as_uuid=True), nullable=False
+    )
+    source_selection_method: Mapped[str | None] = mapped_column(sa.String(24))
+    source_selected_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    source_selected_by_principal_id: Mapped[UUID | None] = mapped_column(
+        PostgreSQLUUID(as_uuid=True)
     )
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
@@ -295,12 +351,292 @@ class ImportBatch(Base):
         sa.BigInteger, server_default=sa.text("1"), nullable=False
     )
 
-    @validates("id", "tenant_id", "artifact_id", "source_instance_id", "source_contract_id")
+    @validates("id", "tenant_id", "artifact_id")
     def validate_identity(self, key: str, value: UUID) -> UUID:
         current = getattr(self, key, None)
         if current is not None and current != value:
             raise ValueError("batch identity is immutable")
         return value
+
+
+class ProfileRun(Base):
+    """Ejecución tenant-aware de profiling sin conservar contenido fuente."""
+
+    __tablename__ = "profile_runs"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_profile_runs"),
+        sa.ForeignKeyConstraint(
+            ["tenant_id"],
+            ["iam.tenants.id"],
+            name="fk_profile_runs_tenant_id_tenants",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "batch_id"],
+            ["ingestion.import_batches.tenant_id", "ingestion.import_batches.id"],
+            name="fk_profile_runs_tenant_batch",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["requested_by_principal_id"],
+            ["iam.principals.id"],
+            name="fk_profile_runs_requested_by_principal_id_principals",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint("tenant_id", "id", name="uq_profile_runs_tenant_id_id"),
+        sa.UniqueConstraint("tenant_id", "id", "batch_id", name="uq_profile_runs_tenant_id_batch"),
+        sa.UniqueConstraint(
+            "tenant_id", "batch_id", "run_sequence", name="uq_profile_runs_batch_sequence"
+        ),
+        sa.CheckConstraint("run_sequence >= 1", name="run_sequence"),
+        sa.CheckConstraint("octet_length(artifact_sha256)=32", name="artifact_sha256"),
+        sa.CheckConstraint(
+            "char_length(btrim(profiler_key)) BETWEEN 1 AND 128", name="profiler_key"
+        ),
+        sa.CheckConstraint(
+            "char_length(btrim(profiler_version)) BETWEEN 1 AND 64", name="profiler_version"
+        ),
+        sa.CheckConstraint("format_kind IN ('CSV','JSON','XML','XLSX')", name="format_kind"),
+        sa.CheckConstraint(
+            "structure_kind IN ('TABULAR','STRUCTURAL','CONTAINER')", name="structure_kind"
+        ),
+        sa.CheckConstraint(f"state IN ({_quoted(ProfileRunState)})", name="state"),
+        sa.CheckConstraint("structural_signature_version >= 1", name="signature_version"),
+        sa.CheckConstraint(
+            "structural_signature_sha256 IS NULL OR octet_length(structural_signature_sha256)=32",
+            name="signature_sha256",
+        ),
+        sa.CheckConstraint(
+            "record_count>=0 AND field_count>=0 AND value_count>=0 "
+            "AND warning_count>=0 AND error_count>=0",
+            name="counters",
+        ),
+        sa.CheckConstraint("jsonb_typeof(summary)='object'", name="summary"),
+        sa.CheckConstraint(
+            "(state='STARTED' AND finished_at IS NULL AND safe_error_code IS NULL "
+            "AND structural_signature_sha256 IS NULL) OR "
+            "(state='SUCCEEDED' AND finished_at IS NOT NULL AND safe_error_code IS NULL "
+            "AND structural_signature_sha256 IS NOT NULL) OR "
+            "(state='FAILED' AND finished_at IS NOT NULL AND safe_error_code IS NOT NULL) OR "
+            "(state='SUPERSEDED' AND finished_at IS NOT NULL)",
+            name="lifecycle",
+        ),
+        sa.CheckConstraint(
+            "finished_at IS NULL OR finished_at>=started_at", name="finished_not_before_started"
+        ),
+        sa.CheckConstraint("version_no >= 1", name="version_no"),
+        sa.Index(
+            "ix_profile_runs_tenant_batch_state",
+            "tenant_id",
+            "batch_id",
+            "state",
+            "run_sequence",
+        ),
+        {"schema": "ingestion"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    run_sequence: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    artifact_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    profiler_key: Mapped[str] = mapped_column(sa.String(128), nullable=False)
+    profiler_version: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    format_kind: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    structure_kind: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    state: Mapped[str] = mapped_column(
+        sa.String(16), server_default=sa.text("'STARTED'"), nullable=False
+    )
+    structural_signature_version: Mapped[int] = mapped_column(
+        sa.SmallInteger, server_default=sa.text("1"), nullable=False
+    )
+    structural_signature_sha256: Mapped[bytes | None] = mapped_column(sa.LargeBinary)
+    record_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    field_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    value_count: Mapped[int] = mapped_column(
+        sa.BigInteger, server_default=sa.text("0"), nullable=False
+    )
+    warning_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    error_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    summary: Mapped[dict[str, object]] = mapped_column(
+        JSONB, server_default=sa.text("'{}'::jsonb"), nullable=False
+    )
+    safe_error_code: Mapped[str | None] = mapped_column(sa.String(100))
+    requested_by_principal_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), nullable=False
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    version_no: Mapped[int] = mapped_column(
+        sa.BigInteger, server_default=sa.text("1"), nullable=False
+    )
+
+    @validates(
+        "id",
+        "tenant_id",
+        "batch_id",
+        "run_sequence",
+        "artifact_sha256",
+        "profiler_key",
+        "profiler_version",
+        "format_kind",
+        "structure_kind",
+        "requested_by_principal_id",
+    )
+    def validate_identity(self, key: str, value: object) -> object:
+        current = getattr(self, key, None)
+        if current is not None and current != value:
+            raise ValueError("profile run identity is immutable")
+        return value
+
+
+class ProfileField(Base):
+    """Métrica estructural inmutable de una columna o path perfilado."""
+
+    __tablename__ = "profile_fields"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_profile_fields"),
+        sa.ForeignKeyConstraint(
+            ["tenant_id"],
+            ["iam.tenants.id"],
+            name="fk_profile_fields_tenant_id_tenants",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "profile_run_id", "batch_id"],
+            [
+                "ingestion.profile_runs.tenant_id",
+                "ingestion.profile_runs.id",
+                "ingestion.profile_runs.batch_id",
+            ],
+            name="fk_profile_fields_tenant_run_batch",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint("tenant_id", "id", name="uq_profile_fields_tenant_id_id"),
+        sa.UniqueConstraint(
+            "tenant_id",
+            "profile_run_id",
+            "field_sequence",
+            name="uq_profile_fields_run_sequence",
+        ),
+        sa.CheckConstraint("field_sequence >= 1", name="field_sequence"),
+        sa.CheckConstraint("char_length(btrim(scope)) BETWEEN 1 AND 200", name="scope"),
+        sa.CheckConstraint("char_length(btrim(field_path)) BETWEEN 1 AND 2000", name="field_path"),
+        sa.CheckConstraint(
+            "source_name IS NULL OR char_length(source_name)<=32768", name="source_name"
+        ),
+        sa.CheckConstraint("ordinal IS NULL OR ordinal>=1", name="ordinal"),
+        sa.CheckConstraint("field_kind IN ('COLUMN','PATH','ATTRIBUTE','TEXT')", name="field_kind"),
+        sa.CheckConstraint(
+            "inferred_type IN ('UNKNOWN','NULL','BOOLEAN','INTEGER','DECIMAL','DATETIME',"
+            "'IP_ADDRESS','CVE','STRING','OBJECT','ARRAY','MIXED')",
+            name="inferred_type",
+        ),
+        sa.CheckConstraint(
+            "requiredness IN ('REQUIRED','OPTIONAL','UNKNOWN')", name="requiredness"
+        ),
+        sa.CheckConstraint(
+            "total_count>=0 AND present_count>=0 AND null_count>=0 AND empty_count>=0 "
+            "AND whitespace_count>=0 AND not_applicable_count>=0 AND na_count>=0 "
+            "AND none_count>=0 AND textual_null_count>=0 AND missing_count>=0 "
+            "AND unknown_count>=0 AND invalid_count>=0 AND distinct_count>=0",
+            name="counters_nonnegative",
+        ),
+        sa.CheckConstraint(
+            "present_count<=total_count AND "
+            "null_count+empty_count+whitespace_count+not_applicable_count+na_count+"
+            "none_count+textual_null_count+missing_count+unknown_count<=total_count "
+            "AND invalid_count<=present_count",
+            name="counters_bounded",
+        ),
+        sa.CheckConstraint(
+            "(min_cardinality IS NULL AND max_cardinality IS NULL) OR "
+            "(min_cardinality>=0 AND max_cardinality>=min_cardinality)",
+            name="cardinality",
+        ),
+        sa.CheckConstraint("jsonb_typeof(type_counts)='object'", name="type_counts"),
+        sa.CheckConstraint("jsonb_typeof(safe_examples)='array'", name="safe_examples"),
+        sa.Index(
+            "ix_profile_fields_tenant_run_sequence",
+            "tenant_id",
+            "profile_run_id",
+            "field_sequence",
+        ),
+        {"schema": "ingestion"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    profile_run_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    field_sequence: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    scope: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    field_path: Mapped[str] = mapped_column(sa.String(2000), nullable=False)
+    source_name: Mapped[str | None] = mapped_column(sa.String(32768))
+    ordinal: Mapped[int | None] = mapped_column(sa.Integer)
+    field_kind: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    inferred_type: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    requiredness: Mapped[str] = mapped_column(
+        sa.String(16), server_default=sa.text("'UNKNOWN'"), nullable=False
+    )
+    total_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    present_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    null_count: Mapped[int] = mapped_column(sa.Integer, server_default=sa.text("0"), nullable=False)
+    empty_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    whitespace_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    not_applicable_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    na_count: Mapped[int] = mapped_column(sa.Integer, server_default=sa.text("0"), nullable=False)
+    none_count: Mapped[int] = mapped_column(sa.Integer, server_default=sa.text("0"), nullable=False)
+    textual_null_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    missing_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    unknown_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    invalid_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    distinct_count: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    distinct_count_is_exact: Mapped[bool] = mapped_column(
+        sa.Boolean, server_default=sa.true(), nullable=False
+    )
+    min_cardinality: Mapped[int | None] = mapped_column(sa.Integer)
+    max_cardinality: Mapped[int | None] = mapped_column(sa.Integer)
+    type_counts: Mapped[dict[str, object]] = mapped_column(
+        JSONB, server_default=sa.text("'{}'::jsonb"), nullable=False
+    )
+    safe_examples: Mapped[list[object]] = mapped_column(
+        JSONB, server_default=sa.text("'[]'::jsonb"), nullable=False
+    )
 
 
 class StagingRecord(Base):
@@ -437,6 +773,16 @@ class StagingIssue(Base):
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
+            ["tenant_id", "profile_run_id", "batch_id"],
+            [
+                "ingestion.profile_runs.tenant_id",
+                "ingestion.profile_runs.id",
+                "ingestion.profile_runs.batch_id",
+            ],
+            name="fk_staging_issues_tenant_profile_run_batch",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
             ["tenant_id", "batch_id"],
             ["ingestion.import_batches.tenant_id", "ingestion.import_batches.id"],
             name="fk_staging_issues_tenant_batch",
@@ -454,6 +800,7 @@ class StagingIssue(Base):
         ),
         sa.UniqueConstraint("tenant_id", "id", name="uq_staging_issues_tenant_id_id"),
         sa.CheckConstraint(f"phase IN ({_quoted(IssuePhase)})", name="phase"),
+        sa.CheckConstraint("(phase='PROFILE')=(profile_run_id IS NOT NULL)", name="profile_scope"),
         sa.CheckConstraint(f"severity IN ({_quoted(IssueSeverity)})", name="severity"),
         sa.CheckConstraint("char_length(issue_code) BETWEEN 1 AND 100", name="issue_code"),
         sa.CheckConstraint("char_length(safe_message) BETWEEN 1 AND 1000", name="safe_message"),
@@ -474,6 +821,7 @@ class StagingIssue(Base):
     tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     staging_record_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    profile_run_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     phase: Mapped[str] = mapped_column(sa.String(24), nullable=False)
     issue_code: Mapped[str] = mapped_column(sa.String(100), nullable=False)
     severity: Mapped[str] = mapped_column(sa.String(16), nullable=False)
@@ -609,7 +957,9 @@ class IngestionEvent(Base):
             "(event_type='STAGING_RECORD_RESOLVED' AND staging_record_id IS NOT NULL "
             "AND previous_state='NOT_ATTEMPTED' AND new_state IN "
             "('MATCHED','UNRESOLVED','AMBIGUOUS','CONFLICT','QUARANTINED')) OR "
-            "event_type IN ('STAGING_RECORD_ADDED','STAGING_ISSUE_ADDED')",
+            "event_type IN ('ARTIFACT_STORED','DETECTION_COMPLETED','SOURCE_SELECTED',"
+            "'ORIGINAL_DOWNLOAD_ISSUED','ARTIFACT_INTEGRITY_FAILED',"
+            "'STAGING_RECORD_ADDED','STAGING_ISSUE_ADDED')",
             name="state_transition_shape",
         ),
         sa.CheckConstraint(

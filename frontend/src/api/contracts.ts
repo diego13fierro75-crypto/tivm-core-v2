@@ -120,6 +120,293 @@ export type ObservationListResponse = {
   next_cursor: string | null;
 };
 
+export type FieldPresence<T> = {
+  state: string;
+  value?: T;
+};
+
+export type ScannerSeverityCounts = {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  unknown: number;
+};
+
+export type ScannerReportSummary = {
+  import_id: string;
+  source_code: string;
+  source_display_name: string;
+  status: string;
+  created_at: string;
+  completed_at: string | null;
+  total_records: number;
+  valid_records: number;
+  rejected_records: number;
+  published_records: number;
+  quarantined_records: number;
+  unresolved_records: number;
+  ambiguous_records: number;
+  conflict_records: number;
+  cancelled_records: number;
+  resolved_assets_count: number;
+  severity_counts: ScannerSeverityCounts;
+  records_with_cve: number;
+  records_without_cve: number;
+  distinct_cve_count: number;
+  sensitive_evidence_records: number;
+  unsafe_url_not_promoted_count: number;
+  informational_records: number;
+};
+
+export type ScannerReportListResponse = {
+  items: ScannerReportSummary[];
+  next_cursor: string | null;
+};
+
+export type ScannerTechnicalContext = {
+  observed_from: string | null;
+  observed_to: string | null;
+  records_with_ip: number;
+  distinct_ip_count: number;
+  records_with_hostname: number;
+  distinct_hostname_count: number;
+  records_with_port: number;
+  distinct_port_count: number;
+  records_with_protocol: number;
+  distinct_protocol_count: number;
+  records_with_nominal_service: number;
+  distinct_nominal_service_count: number;
+  qod_min: string | number | null;
+  qod_max: string | number | null;
+  cvss_min: string | number | null;
+  cvss_max: string | number | null;
+};
+
+export type ScannerEvidenceCounts = {
+  credentials: number;
+  command_output: number;
+  long_banner_or_raw_response: number;
+  internal_url: number;
+  internal_path: number;
+  redaction_applied: number;
+};
+
+export type ScannerServiceContext = {
+  port: number | null;
+  protocol: string | null;
+  service: string | null;
+};
+
+export type ScannerReportAsset = {
+  resolved_asset_id: string;
+  display_name: string;
+  preferred_display_name: string;
+  source_asset_ids: string[];
+  observed_ips: string[];
+  observed_hostnames: string[];
+  service_contexts: ScannerServiceContext[];
+  severity_counts: ScannerSeverityCounts;
+  published_findings_count: number;
+};
+
+export type ScannerReportIssueSummary = {
+  severity: string;
+  issue_code: string;
+  count: number;
+};
+
+export type ScannerReportDetail = {
+  summary: ScannerReportSummary;
+  technical_context: ScannerTechnicalContext;
+  evidence_sensitivity_counts: ScannerEvidenceCounts;
+  assets: ScannerReportAsset[];
+  issues: ScannerReportIssueSummary[];
+  messages: string[];
+};
+
+export type ObservedAssetIdentifierPreview = {
+  identifier_type: string;
+  value: FieldPresence<string>;
+};
+
+export type ScannerRecordPreview = {
+  source_asset_id?: FieldPresence<string>;
+  observed_asset_identifiers?: ObservedAssetIdentifierPreview[];
+  reported_title?: FieldPresence<string>;
+  reported_severity?: FieldPresence<string>;
+  normalized_technical_severity_candidate?: string | null;
+  finding_type_candidate?: string | null;
+  plugin_id?: FieldPresence<string>;
+  plugin_name?: FieldPresence<string>;
+  cves?: string[];
+  cve_count?: number;
+  cvss_base_score?: FieldPresence<string | number>;
+  qod_value?: FieldPresence<string | number>;
+  qod_type?: FieldPresence<string>;
+  service_context?: {
+    port?: FieldPresence<number>;
+    protocol?: FieldPresence<string>;
+    service?: FieldPresence<string>;
+  };
+  sensitive_evidence?: boolean;
+};
+
+export type ScannerStagingRecord = {
+  id: string;
+  record_sequence: number;
+  validation_state: string;
+  resolution_state: string;
+  publication_state: string;
+  final_disposition: string | null;
+  resolved_asset_id: string | null;
+  source_record_id: string | null;
+  source_occurrence_id: string | null;
+  preview: ScannerRecordPreview;
+  created_at: string;
+};
+
+export type ScannerRecordListResponse = {
+  items: ScannerStagingRecord[];
+  next_cursor: string | null;
+};
+
+export type ScannerIssue = {
+  id: string;
+  staging_record_id: string | null;
+  phase: string;
+  issue_code: string;
+  severity: string;
+  field_path: string | null;
+  safe_message: string;
+  disposition_effect: string | null;
+  occurred_at: string;
+};
+
+export type ScannerIssueListResponse = {
+  items: ScannerIssue[];
+  next_cursor: string | null;
+};
+
+export type IntakeFormatPolicy = {
+  format_kind: string;
+  extensions: string[];
+  intake_status: string;
+  safe_code: string | null;
+};
+
+export type IntakePolicy = {
+  maximum_bytes: number;
+  formats: IntakeFormatPolicy[];
+  backend_detection_authoritative: boolean;
+};
+
+export type IntakeArtifact = {
+  id: string;
+  original_filename: string;
+  byte_size: number;
+  sha256: string;
+  declared_media_type: string | null;
+  detected_media_type: string;
+  detected_format_kind: string;
+  detection_outcome: string;
+  detected_profile_key: string | null;
+  detected_profile_version: string | null;
+  status: string;
+  quarantine_reason: string | null;
+  received_at: string;
+};
+
+export type ImportIntake = {
+  id: string;
+  state: string;
+  version_no: number;
+  artifact: IntakeArtifact;
+  source_contract_id: string | null;
+  source_instance_id: string | null;
+  source_selection_method: string | null;
+  processing_path: string;
+  next_action: string;
+  original_download_available: boolean;
+  replay: boolean;
+};
+
+export type SourceCandidate = {
+  source_instance_id: string;
+  source_code: string;
+  display_name: string;
+  namespace: string;
+};
+
+export type SourceCandidateListResponse = { items: SourceCandidate[] };
+
+export type ImportProfileRun = {
+  id: string;
+  import_id: string;
+  run_sequence: number;
+  state: string;
+  batch_state: string;
+  format_kind: string;
+  structure_kind: string;
+  profiler_key: string;
+  profiler_version: string;
+  record_count: number;
+  field_count: number;
+  value_count: number;
+  warning_count: number;
+  error_count: number;
+  summary: Record<string, unknown>;
+  safe_error_code: string | null;
+  started_at: string;
+  finished_at: string | null;
+  version_no: number;
+  replay: boolean;
+};
+
+export type ImportProfileField = {
+  id: string;
+  field_sequence: number;
+  scope: string;
+  field_path: string;
+  source_name: string | null;
+  ordinal: number | null;
+  field_kind: string;
+  inferred_type: string;
+  requiredness: string;
+  total_count: number;
+  present_count: number;
+  null_count: number;
+  empty_count: number;
+  whitespace_count: number;
+  not_applicable_count: number;
+  na_count: number;
+  none_count: number;
+  textual_null_count: number;
+  missing_count: number;
+  unknown_count: number;
+  invalid_count: number;
+  distinct_count: number;
+  distinct_count_is_exact: boolean;
+  min_cardinality: number | null;
+  max_cardinality: number | null;
+  type_counts: Record<string, unknown>;
+  safe_examples: string[];
+};
+
+export type ImportProfileFieldList = {
+  items: ImportProfileField[];
+  next_cursor: string | null;
+};
+
+export type ImportProfileSummary = {
+  profile: ImportProfileRun;
+  absence_count: number;
+  invalid_count: number;
+  issue_info_count: number;
+  issue_warning_count: number;
+  issue_error_count: number;
+};
+
 export type RemediationLoginResponse = {
   state: "CREDENTIAL_REMEDIATION_REQUIRED";
 };
