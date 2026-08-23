@@ -23,6 +23,7 @@ from tivm_core.modules.iam.http_tenants import require_capability
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.ingestion import (
     asset_resolution_service,
+    historical_comparison_service,
     intake_service,
     known_contract_processing,
     profile_service,
@@ -38,11 +39,17 @@ from tivm_core.modules.ingestion.artifact_detection import (
 )
 from tivm_core.modules.ingestion.greenbone_gvm_xml import GreenboneXmlError
 from tivm_core.modules.ingestion.http_models import (
+    ApproveImportRequest,
     AssetResolutionCountsResponse,
     AssetResolutionRecordResponse,
+    HistoricalComparisonCountsResponse,
+    HistoricalComparisonRecordResponse,
+    HistoricalComparisonResponse,
+    ImportApprovalResponse,
     ImportBatchResponse,
     ImportIntakeResponse,
     ImportListResponse,
+    ImportReconciliationResponse,
     IntakeArtifactResponse,
     IntakeFormatPolicyResponse,
     IntakePolicyResponse,
@@ -51,6 +58,7 @@ from tivm_core.modules.ingestion.http_models import (
     MappingContextResponse,
     MappingDryRunIssueResponse,
     MappingDryRunResponse,
+    PrepareHistoricalComparisonRequest,
     ProcessImportRequest,
     ProcessImportResponse,
     ProfileFieldListResponse,
@@ -105,6 +113,7 @@ MappingAccess = Annotated[
     TenantAccessContext, Depends(require_capability("imports.mapping.manage"))
 ]
 PublishAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.publish"))]
+ReconcileAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.reconcile"))]
 OriginalDownloadAccess = Annotated[
     TenantAccessContext, Depends(require_capability("imports.original.download"))
 ]
@@ -148,6 +157,7 @@ def _batch(item: Any, *, replay: bool = False) -> ImportBatchResponse:
         quarantined_records=item.quarantined_records,
         ready_records=item.ready_records,
         published_records=item.published_records,
+        duplicate_records=item.duplicate_records,
         cancelled_records=item.cancelled_records,
         last_error_code=item.last_error_code,
         created_at=item.created_at,
@@ -274,6 +284,26 @@ def _dry_run(item: tenant_mapping_service.DryRunResult) -> MappingDryRunResponse
                 severity="WARNING" if warning else "ERROR",
             )
             for code, field_path, safe_message, warning in item.issues
+        ),
+    )
+
+
+def _historical_comparison(
+    view: historical_comparison_service.ComparisonView,
+) -> HistoricalComparisonResponse:
+    item = view.comparison
+    return HistoricalComparisonResponse(
+        id=item.id,
+        import_id=item.batch_id,
+        technical_snapshot_id=item.technical_snapshot_id,
+        snapshot_sha256=item.snapshot_sha256.hex(),
+        comparison_sha256=item.comparison_sha256.hex(),
+        state=view.batch.state,
+        version_no=view.batch.version_no,
+        counts=HistoricalComparisonCountsResponse.model_validate(view.counts, from_attributes=True),
+        records=tuple(
+            HistoricalComparisonRecordResponse.model_validate(record, from_attributes=True)
+            for record in view.records
         ),
     )
 
@@ -1239,6 +1269,86 @@ def resolve_import_assets(
     )
 
 
+@router.post(
+    "/imports/{import_id}/historical-comparison",
+    response_model=HistoricalComparisonResponse,
+)
+def prepare_historical_comparison(
+    import_id: UUID,
+    payload: PrepareHistoricalComparisonRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: ReconcileAccess,
+    correlation_id: CorrelationId,
+) -> HistoricalComparisonResponse:
+    try:
+        result = historical_comparison_service.prepare_historical_comparison(
+            db,
+            access,
+            import_id=import_id,
+            expected_version=payload.expected_version,
+            correlation_id=correlation_id,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _historical_comparison(result)
+
+
+@router.get(
+    "/imports/{import_id}/historical-comparison",
+    response_model=HistoricalComparisonResponse,
+)
+def historical_comparison(
+    import_id: UUID,
+    response: Response,
+    db: DatabaseSession,
+    access: ReadAccess,
+) -> HistoricalComparisonResponse:
+    try:
+        result = historical_comparison_service.get_historical_comparison(db, access, import_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _historical_comparison(result)
+
+
+@router.post("/imports/{import_id}/approve", response_model=ImportApprovalResponse)
+def approve_import(
+    import_id: UUID,
+    payload: ApproveImportRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: PublishAccess,
+    correlation_id: CorrelationId,
+) -> ImportApprovalResponse:
+    try:
+        result = historical_comparison_service.approve_import(
+            db,
+            access,
+            import_id=import_id,
+            comparison_id=payload.comparison_id,
+            expected_version=payload.expected_version,
+            accept_warnings=payload.accept_warnings,
+            correlation_id=correlation_id,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return ImportApprovalResponse(
+        id=result.approval.id,
+        import_id=result.batch.id,
+        comparison_id=result.approval.comparison_id,
+        technical_snapshot_id=result.approval.technical_snapshot_id,
+        approved_by_principal_id=result.approval.approved_by_principal_id,
+        approved_at=result.approval.approved_at,
+        warnings_accepted=result.approval.warnings_accepted,
+        state=result.batch.state,
+        version_no=result.batch.version_no,
+        replay=result.replay,
+    )
+
+
 @router.post("/imports/{import_id}/publish", response_model=PublishImportResponse)
 def publish_import(
     import_id: UUID,
@@ -1269,5 +1379,8 @@ def publish_import(
         records=tuple(
             PublicationRecordResponse.model_validate(item, from_attributes=True)
             for item in result.records
+        ),
+        reconciliation=ImportReconciliationResponse.model_validate(
+            result.reconciliation, from_attributes=True
         ),
     )

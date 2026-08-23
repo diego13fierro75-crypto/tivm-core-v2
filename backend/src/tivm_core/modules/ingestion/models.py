@@ -256,7 +256,8 @@ class ImportBatch(Base):
             "AND invalid_records >= 0 AND unresolved_records >= 0 "
             "AND ambiguous_records >= 0 AND conflict_records >= 0 "
             "AND quarantined_records >= 0 AND ready_records >= 0 "
-            "AND published_records >= 0 AND cancelled_records >= 0",
+            "AND published_records >= 0 AND duplicate_records >= 0 "
+            "AND cancelled_records >= 0",
             name="counters_nonnegative",
         ),
         sa.CheckConstraint(
@@ -264,18 +265,21 @@ class ImportBatch(Base):
             "AND invalid_records <= total_records AND unresolved_records <= total_records "
             "AND ambiguous_records <= total_records AND conflict_records <= total_records "
             "AND quarantined_records <= total_records AND ready_records <= total_records "
-            "AND published_records <= total_records AND cancelled_records <= total_records",
+            "AND published_records <= total_records AND duplicate_records <= total_records "
+            "AND cancelled_records <= total_records",
             name="counters_not_above_total",
         ),
         sa.CheckConstraint(
             "state NOT IN ('COMPLETED','COMPLETED_WITH_QUARANTINE',"
             "'FAILED_BEFORE_PUBLISH','CANCELLED_BEFORE_PUBLISH') OR "
             "total_records = invalid_records + unresolved_records + ambiguous_records + "
-            "conflict_records + quarantined_records + published_records + cancelled_records",
+            "conflict_records + quarantined_records + published_records + duplicate_records + "
+            "cancelled_records",
             name="terminal_dispositions_complete",
         ),
         sa.CheckConstraint(
-            "state <> 'COMPLETED' OR (published_records=total_records AND total_records>0)",
+            "state <> 'COMPLETED' OR "
+            "(published_records+duplicate_records=total_records AND total_records>0)",
             name="completed_all_published",
         ),
         sa.CheckConstraint("updated_at >= created_at", name="updated_not_before_created"),
@@ -353,6 +357,9 @@ class ImportBatch(Base):
         sa.Integer, server_default=sa.text("0"), nullable=False
     )
     published_records: Mapped[int] = mapped_column(
+        sa.Integer, server_default=sa.text("0"), nullable=False
+    )
+    duplicate_records: Mapped[int] = mapped_column(
         sa.Integer, server_default=sa.text("0"), nullable=False
     )
     cancelled_records: Mapped[int] = mapped_column(
@@ -1322,3 +1329,370 @@ class TechnicalSnapshot(Base):
         if current is not None and current != value:
             raise ValueError("technical snapshot identity and digest are immutable")
         return value
+
+
+class HistoricalComparison(Base):
+    """Resultado inmutable de comparar un snapshot técnico con el histórico canónico."""
+
+    __tablename__ = "historical_comparisons"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_historical_comparisons"),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "batch_id"],
+            ["ingestion.import_batches.tenant_id", "ingestion.import_batches.id"],
+            name="fk_historical_comparisons_tenant_batch",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "artifact_id"],
+            ["ingestion.ingestion_artifacts.tenant_id", "ingestion.ingestion_artifacts.id"],
+            name="fk_historical_comparisons_tenant_artifact",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "technical_snapshot_id"],
+            ["ingestion.technical_snapshots.tenant_id", "ingestion.technical_snapshots.id"],
+            name="fk_historical_comparisons_tenant_snapshot",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "source_instance_id"],
+            ["source.source_instances.tenant_id", "source.source_instances.id"],
+            name="fk_historical_comparisons_tenant_source_instance",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["created_by_principal_id"],
+            ["iam.principals.id"],
+            name="fk_historical_comparisons_created_by_principal",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint("tenant_id", "id", name="uq_historical_comparisons_tenant_id"),
+        sa.UniqueConstraint(
+            "tenant_id", "id", "batch_id", name="uq_historical_comparisons_tenant_batch_id"
+        ),
+        sa.UniqueConstraint(
+            "tenant_id",
+            "id",
+            "batch_id",
+            "artifact_id",
+            "technical_snapshot_id",
+            name="uq_historical_comparisons_approval_scope",
+        ),
+        sa.UniqueConstraint("tenant_id", "batch_id", name="uq_historical_comparisons_batch"),
+        sa.CheckConstraint(
+            "octet_length(snapshot_sha256)=32 AND octet_length(history_basis_sha256)=32 "
+            "AND octet_length(comparison_sha256)=32",
+            name="hashes",
+        ),
+        sa.CheckConstraint(
+            "total_records>=0 AND new_count>=0 AND reobserved_count>=0 "
+            "AND duplicate_count>=0 AND rejected_count>=0 AND not_processable_count>=0 "
+            "AND informational_count>=0 AND warning_count>=0 "
+            "AND matched_assets_count>=0 AND unmatched_assets_count>=0",
+            name="counts_nonnegative",
+        ),
+        sa.CheckConstraint(
+            "total_records=new_count+reobserved_count+duplicate_count+rejected_count+"
+            "not_processable_count",
+            name="accounting",
+        ),
+        sa.CheckConstraint("informational_count<=total_records", name="informational_count"),
+        sa.Index(
+            "ix_historical_comparisons_tenant_created",
+            "tenant_id",
+            sa.desc("created_at"),
+            "id",
+        ),
+        {"schema": "ingestion"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    artifact_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    technical_snapshot_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), nullable=False
+    )
+    source_instance_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    snapshot_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    history_basis_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    comparison_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    total_records: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    new_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    reobserved_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    duplicate_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    rejected_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    not_processable_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    informational_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    matched_assets_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    unmatched_assets_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    warning_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    created_by_principal_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+
+
+class HistoricalComparisonRecord(Base):
+    """Clasificación histórica inmutable de una unidad fuente del snapshot."""
+
+    __tablename__ = "historical_comparison_records"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_historical_comparison_records"),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "comparison_id", "batch_id"],
+            [
+                "ingestion.historical_comparisons.tenant_id",
+                "ingestion.historical_comparisons.id",
+                "ingestion.historical_comparisons.batch_id",
+            ],
+            name="fk_historical_comparison_records_comparison",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "staging_record_id", "batch_id"],
+            [
+                "ingestion.staging_records.tenant_id",
+                "ingestion.staging_records.id",
+                "ingestion.staging_records.batch_id",
+            ],
+            name="fk_historical_comparison_records_staging",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "duplicate_of_staging_record_id", "batch_id"],
+            [
+                "ingestion.staging_records.tenant_id",
+                "ingestion.staging_records.id",
+                "ingestion.staging_records.batch_id",
+            ],
+            name="fk_historical_comparison_records_duplicate",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "matched_finding_id"],
+            ["finding.findings.tenant_id", "finding.findings.id"],
+            name="fk_historical_comparison_records_finding",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "matched_observation_id"],
+            ["detection.observations.tenant_id", "detection.observations.id"],
+            name="fk_historical_comparison_records_observation",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint(
+            "tenant_id",
+            "comparison_id",
+            "staging_record_id",
+            name="uq_historical_comparison_records_staging",
+        ),
+        sa.CheckConstraint(
+            "result IN ('NEW','REOBSERVED','DUPLICATE','REJECTED','NOT_PROCESSABLE')",
+            name="result",
+        ),
+        sa.CheckConstraint("record_sequence>=1", name="record_sequence"),
+        sa.CheckConstraint(
+            "historical_identity_key IS NULL OR octet_length(historical_identity_key)=32",
+            name="identity_key",
+        ),
+        sa.CheckConstraint(
+            "historical_identity_version IS NULL OR historical_identity_version>=1",
+            name="identity_version",
+        ),
+        sa.CheckConstraint(
+            "(result='NEW' AND historical_identity_key IS NOT NULL "
+            "AND historical_identity_version IS NOT NULL AND matched_finding_id IS NULL "
+            "AND matched_finding_version IS NULL AND matched_observation_id IS NULL "
+            "AND duplicate_of_staging_record_id IS NULL) OR "
+            "(result='REOBSERVED' AND historical_identity_key IS NOT NULL "
+            "AND historical_identity_version IS NOT NULL AND matched_finding_id IS NOT NULL "
+            "AND matched_finding_version>=1 AND matched_observation_id IS NULL "
+            "AND duplicate_of_staging_record_id IS NULL) OR "
+            "(result='DUPLICATE' AND historical_identity_key IS NOT NULL "
+            "AND historical_identity_version IS NOT NULL "
+            "AND num_nonnulls(matched_observation_id,duplicate_of_staging_record_id)=1) OR "
+            "(result IN ('REJECTED','NOT_PROCESSABLE') "
+            "AND historical_identity_key IS NULL AND historical_identity_version IS NULL "
+            "AND matched_finding_id IS NULL AND matched_finding_version IS NULL "
+            "AND matched_observation_id IS NULL AND duplicate_of_staging_record_id IS NULL)",
+            name="result_shape",
+        ),
+        sa.Index(
+            "ix_historical_comparison_records_result",
+            "tenant_id",
+            "comparison_id",
+            "result",
+            "record_sequence",
+        ),
+        {"schema": "ingestion"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    comparison_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    staging_record_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    record_sequence: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    result: Mapped[str] = mapped_column(sa.String(24), nullable=False)
+    is_informational: Mapped[bool] = mapped_column(
+        sa.Boolean, server_default=sa.false(), nullable=False
+    )
+    historical_identity_key: Mapped[bytes | None] = mapped_column(sa.LargeBinary)
+    historical_identity_version: Mapped[int | None] = mapped_column(sa.SmallInteger)
+    matched_finding_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    matched_finding_version: Mapped[int | None] = mapped_column(sa.BigInteger)
+    matched_observation_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    duplicate_of_staging_record_id: Mapped[UUID | None] = mapped_column(
+        PostgreSQLUUID(as_uuid=True)
+    )
+    reason_code: Mapped[str | None] = mapped_column(sa.String(100))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+
+
+class ImportApproval(Base):
+    """Aprobación humana append-only de snapshot y comparación exactos."""
+
+    __tablename__ = "import_approvals"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_import_approvals"),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "comparison_id", "batch_id", "artifact_id", "technical_snapshot_id"],
+            [
+                "ingestion.historical_comparisons.tenant_id",
+                "ingestion.historical_comparisons.id",
+                "ingestion.historical_comparisons.batch_id",
+                "ingestion.historical_comparisons.artifact_id",
+                "ingestion.historical_comparisons.technical_snapshot_id",
+            ],
+            name="fk_import_approvals_comparison_scope",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["approved_by_principal_id"],
+            ["iam.principals.id"],
+            name="fk_import_approvals_approved_by_principal",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint("tenant_id", "id", name="uq_import_approvals_tenant_id"),
+        sa.UniqueConstraint(
+            "tenant_id",
+            "id",
+            "batch_id",
+            "comparison_id",
+            "technical_snapshot_id",
+            name="uq_import_approvals_reconciliation_scope",
+        ),
+        sa.UniqueConstraint("tenant_id", "batch_id", name="uq_import_approvals_batch"),
+        sa.CheckConstraint(
+            "octet_length(snapshot_sha256)=32 AND octet_length(comparison_sha256)=32 "
+            "AND octet_length(approval_sha256)=32",
+            name="hashes",
+        ),
+        sa.CheckConstraint("warning_count>=0", name="warning_count"),
+        sa.CheckConstraint("warning_count=0 OR warnings_accepted", name="warnings_accepted"),
+        {"schema": "ingestion"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    artifact_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    technical_snapshot_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), nullable=False
+    )
+    comparison_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    snapshot_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    comparison_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    approval_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    warning_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    warnings_accepted: Mapped[bool] = mapped_column(sa.Boolean, nullable=False)
+    approved_by_principal_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), nullable=False
+    )
+    approved_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+
+
+class ImportReconciliation(Base):
+    """Cierre append-only que demuestra la contabilidad completa de publicación."""
+
+    __tablename__ = "import_reconciliations"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_import_reconciliations"),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "approval_id", "batch_id", "comparison_id", "technical_snapshot_id"],
+            [
+                "ingestion.import_approvals.tenant_id",
+                "ingestion.import_approvals.id",
+                "ingestion.import_approvals.batch_id",
+                "ingestion.import_approvals.comparison_id",
+                "ingestion.import_approvals.technical_snapshot_id",
+            ],
+            name="fk_import_reconciliations_approval_scope",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint("tenant_id", "id", name="uq_import_reconciliations_tenant_id"),
+        sa.UniqueConstraint("tenant_id", "batch_id", name="uq_import_reconciliations_batch"),
+        sa.CheckConstraint(
+            "expected_records>=0 AND new_count>=0 AND reobserved_count>=0 "
+            "AND duplicate_count>=0 AND rejected_count>=0 AND not_processable_count>=0 "
+            "AND informational_count>=0 AND findings_created>=0 AND findings_reused>=0 "
+            "AND observations_created>=0 AND matched_assets_count>=0 "
+            "AND unmatched_assets_count>=0",
+            name="counts_nonnegative",
+        ),
+        sa.CheckConstraint(
+            "expected_records=new_count+reobserved_count+duplicate_count+rejected_count+"
+            "not_processable_count",
+            name="source_accounting",
+        ),
+        sa.CheckConstraint(
+            "findings_created=new_count AND findings_reused=reobserved_count "
+            "AND observations_created=new_count+reobserved_count",
+            name="publication_accounting",
+        ),
+        sa.CheckConstraint("reconciled", name="reconciled"),
+        sa.CheckConstraint("octet_length(reconciliation_sha256)=32", name="hash"),
+        {"schema": "ingestion"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    technical_snapshot_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), nullable=False
+    )
+    comparison_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    approval_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    expected_records: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    new_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    reobserved_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    duplicate_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    rejected_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    not_processable_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    informational_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    findings_created: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    findings_reused: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    observations_created: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    matched_assets_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    unmatched_assets_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    reconciliation_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    reconciled: Mapped[bool] = mapped_column(sa.Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )

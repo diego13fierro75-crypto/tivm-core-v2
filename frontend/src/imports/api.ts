@@ -1,6 +1,10 @@
 import { apiGet, apiRaw, buildQuery, jsonHeaders, readCsrfToken } from "../api/client";
 import type {
+  AssetResolutionResult,
+  HistoricalComparison,
+  ImportApproval,
   ImportIntake,
+  ImportPublication,
   ImportProfileFieldList,
   ImportProfileRun,
   ImportProfileSummary,
@@ -298,6 +302,97 @@ export function getTechnicalPreview(
     `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/technical-preview`,
     signal,
   );
+}
+
+export async function resolveImportAssets(
+  tenantId: string,
+  importId: string,
+  expectedVersion: number,
+): Promise<AssetResolutionResult> {
+  return postImportAction<AssetResolutionResult>(
+    tenantId,
+    importId,
+    "resolve-assets",
+    { expected_version: expectedVersion },
+  );
+}
+
+export async function prepareHistoricalComparison(
+  tenantId: string,
+  importId: string,
+  expectedVersion: number,
+): Promise<HistoricalComparison> {
+  return postImportAction<HistoricalComparison>(
+    tenantId,
+    importId,
+    "historical-comparison",
+    { expected_version: expectedVersion },
+  );
+}
+
+export function getHistoricalComparison(
+  tenantId: string,
+  importId: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<HistoricalComparison>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/historical-comparison`,
+    signal,
+  );
+}
+
+export async function approveImport(
+  tenantId: string,
+  importId: string,
+  comparisonId: string,
+  expectedVersion: number,
+  acceptWarnings: boolean,
+): Promise<ImportApproval> {
+  return postImportAction<ImportApproval>(
+    tenantId,
+    importId,
+    "approve",
+    {
+      comparison_id: comparisonId,
+      expected_version: expectedVersion,
+      accept_warnings: acceptWarnings,
+    },
+  );
+}
+
+export async function publishImport(
+  tenantId: string,
+  importId: string,
+  expectedVersion: number,
+): Promise<ImportPublication> {
+  return postImportAction<ImportPublication>(
+    tenantId,
+    importId,
+    "publish",
+    { expected_version: expectedVersion },
+  );
+}
+
+async function postImportAction<T>(
+  tenantId: string,
+  importId: string,
+  action: string,
+  payload: Record<string, unknown>,
+): Promise<T> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/${action}`,
+    {
+      method: "POST",
+      headers: jsonHeaders({
+        "X-CSRF-Token": csrf,
+        "X-Correlation-ID": crypto.randomUUID(),
+      }),
+      body: JSON.stringify(payload),
+    },
+  );
+  return (await response.json()) as T;
 }
 
 export async function downloadOriginal(

@@ -520,7 +520,103 @@ export type TechnicalPreview = {
   tenant_mapping_version_id: string | null;
   normalization_key: string | null;
   normalization_version: string | null;
-  historical_comparison: "PENDING";
+  historical_comparison: "PENDING" | "READY";
+};
+
+export type AssetResolutionResult = {
+  import_id: string;
+  previous_state: string;
+  current_state: string;
+  version_no: number;
+  counts: {
+    total: number;
+    matched: number;
+    unresolved: number;
+    ambiguous: number;
+    conflict: number;
+    quarantined: number;
+    ready: number;
+  };
+};
+
+export type HistoricalComparison = {
+  id: string;
+  import_id: string;
+  technical_snapshot_id: string;
+  snapshot_sha256: string;
+  comparison_sha256: string;
+  state: string;
+  version_no: number;
+  counts: {
+    total: number;
+    new: number;
+    reobserved: number;
+    duplicate: number;
+    rejected: number;
+    not_processable: number;
+    informational: number;
+    matched_assets: number;
+    unmatched_assets: number;
+    warnings: number;
+  };
+  records: Array<{
+    staging_record_id: string;
+    record_sequence: number;
+    result: string;
+    is_informational: boolean;
+    matched_finding_id: string | null;
+    reason_code: string | null;
+  }>;
+};
+
+export type ImportApproval = {
+  id: string;
+  import_id: string;
+  comparison_id: string;
+  technical_snapshot_id: string;
+  approved_by_principal_id: string;
+  approved_at: string;
+  warnings_accepted: boolean;
+  state: string;
+  version_no: number;
+  replay: boolean;
+};
+
+export type ImportPublication = {
+  import_id: string;
+  previous_state: string;
+  current_state: string;
+  version_no: number;
+  replay: boolean;
+  counts: {
+    ready: number;
+    published: number;
+    not_publishable: number;
+    quarantined: number;
+    failed: number;
+    new: number;
+    reobserved: number;
+    duplicate: number;
+    rejected: number;
+    not_processable: number;
+    reconciled: boolean;
+  };
+  reconciliation: {
+    id: string;
+    expected_records: number;
+    new_count: number;
+    reobserved_count: number;
+    duplicate_count: number;
+    rejected_count: number;
+    not_processable_count: number;
+    informational_count: number;
+    findings_created: number;
+    findings_reused: number;
+    observations_created: number;
+    matched_assets_count: number;
+    unmatched_assets_count: number;
+    reconciled: boolean;
+  };
 };
 
 export type RemediationLoginResponse = {

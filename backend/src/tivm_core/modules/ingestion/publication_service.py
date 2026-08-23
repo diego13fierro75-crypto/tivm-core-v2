@@ -12,7 +12,16 @@ from sqlalchemy.orm import Session
 
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.ingestion.fingerprints import fingerprint_payload
-from tivm_core.modules.ingestion.models import ImportBatch, IngestionArtifact, StagingRecord
+from tivm_core.modules.ingestion.models import (
+    HistoricalComparison,
+    HistoricalComparisonRecord,
+    ImportApproval,
+    ImportBatch,
+    ImportReconciliation,
+    IngestionArtifact,
+    StagingRecord,
+    TechnicalSnapshot,
+)
 from tivm_core.modules.ingestion.service import (
     CorrelationConflict,
     IngestionNotFound,
@@ -20,7 +29,6 @@ from tivm_core.modules.ingestion.service import (
     InvalidBatchTransition,
     InvalidIngestionInput,
     _require_transaction,
-    add_staging_issue,
     lock_command_correlation,
     record_event,
     register_command_receipt,
@@ -32,24 +40,25 @@ from tivm_core.modules.ingestion.states import (
     BatchState,
     EventType,
     FinalDisposition,
-    IssuePhase,
-    IssueSeverity,
     PublicationState,
     ResolutionState,
-    ValidationState,
 )
 from tivm_core.modules.source_management.models import SourceContract, SourceInstance, SourceSystem
 from tivm_core.modules.vulnerability_management.identifiers import VulnerabilityIdentifierType
 from tivm_core.modules.vulnerability_management.models import (
+    Finding,
     FindingType,
+    Observation,
     PublicationStatus,
     TechnicalSeverity,
 )
 from tivm_core.modules.vulnerability_management.service import (
+    DEDUPLICATION_VERSION,
     FindingConflict,
     InvalidFindingInput,
     ObservationInput,
     ReferenceInput,
+    historical_identity_key,
     publish_observation,
 )
 
@@ -64,6 +73,7 @@ class PublicationRecordSummary:
     final_disposition: FinalDisposition
     observation_id: UUID | None
     finding_id: UUID | None
+    comparison_result: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +83,12 @@ class PublicationCounts:
     not_publishable: int
     quarantined: int
     failed: int
+    new: int
+    reobserved: int
+    duplicate: int
+    rejected: int
+    not_processable: int
+    reconciled: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +97,7 @@ class PublishImportResult:
     previous_state: BatchState
     counts: PublicationCounts
     records: tuple[PublicationRecordSummary, ...]
+    reconciliation: ImportReconciliation
     replay: bool
 
 
@@ -137,6 +154,27 @@ def _present_decimal(payload: dict[str, object], name: str) -> Decimal | None:
         raise InvalidIngestionInput("validated decimal is invalid") from exc
 
 
+def _service_context(payload: dict[str, object]) -> tuple[int | None, str | None, str | None]:
+    raw = payload.get("service_context")
+    if not isinstance(raw, dict):
+        return None, None, None
+
+    def value(name: str) -> object | None:
+        field = raw.get(name)
+        if isinstance(field, dict) and field.get("state") == "PRESENT":
+            return field.get("value")
+        return None
+
+    port = value("port")
+    protocol = value("protocol")
+    service = value("service")
+    return (
+        port if isinstance(port, int) and not isinstance(port, bool) else None,
+        protocol.strip().lower() if isinstance(protocol, str) and protocol.strip() else None,
+        service.strip().lower() if isinstance(service, str) and service.strip() else None,
+    )
+
+
 def _references(payload: dict[str, object]) -> tuple[tuple[ReferenceInput, ...], str | None]:
     raw_references = payload.get("references", [])
     if not isinstance(raw_references, list):
@@ -175,6 +213,7 @@ def staging_record_to_observation_input(
     record: StagingRecord,
     *,
     authority: _SourceAuthority,
+    snapshot: TechnicalSnapshot | None = None,
 ) -> _MappedObservation:
     """Mapea solo datos validados; tenant y autoridad se obtienen de relaciones persistentes."""
     payload = record.normalized_payload
@@ -212,6 +251,7 @@ def staging_record_to_observation_input(
     cvss_vector = _present_text(payload, "cvss_vector") if is_v2 else None
     cvss_base_score = _present_decimal(payload, "cvss_base_score") if is_v2 else None
     cvss_source = _present_text(payload, "cvss_source") if is_v2 else None
+    service_port, service_protocol, affected_service = _service_context(payload)
     item = ObservationInput(
         asset_id=record.resolved_asset_id,
         source_system=authority.source_code,
@@ -240,6 +280,14 @@ def staging_record_to_observation_input(
         evidence_sha256=evidence_digest,
         references=references,
         quarantine_reason=quarantine_issue,
+        service_port=service_port,
+        service_protocol=service_protocol,
+        affected_service=affected_service,
+        import_batch_id=(record.batch_id if snapshot is not None else None),
+        artifact_id=(authority.artifact.id if snapshot is not None else None),
+        source_instance_id=(authority.instance.id if snapshot is not None else None),
+        technical_snapshot_id=(snapshot.id if snapshot is not None else None),
+        staging_record_id=(record.id if snapshot is not None else None),
     )
     fingerprint_material: dict[str, object] = {
         "asset_id": str(record.resolved_asset_id),
@@ -257,6 +305,7 @@ def staging_record_to_observation_input(
             record.resolution_fingerprint.hex() if record.resolution_fingerprint else None
         ),
         "source_instance_id": str(authority.instance.id),
+        "technical_snapshot_id": str(snapshot.id) if snapshot is not None else None,
     }
     if is_v2:
         fingerprint_material["normalized_v2"] = {
@@ -320,103 +369,206 @@ def _records(
     )
 
 
+def _non_publishable_disposition(record: StagingRecord) -> FinalDisposition:
+    return {
+        ResolutionState.UNRESOLVED: FinalDisposition.UNRESOLVED_ASSET,
+        ResolutionState.AMBIGUOUS: FinalDisposition.AMBIGUOUS_ASSET,
+        ResolutionState.CONFLICT: FinalDisposition.CONFLICT,
+    }.get(ResolutionState(record.resolution_state), FinalDisposition.QUARANTINED)
+
+
+def _publication_scope(
+    session: Session,
+    access: TenantAccessContext,
+    batch: ImportBatch,
+) -> tuple[
+    HistoricalComparison,
+    ImportApproval,
+    TechnicalSnapshot,
+    tuple[HistoricalComparisonRecord, ...],
+]:
+    comparison = session.scalar(
+        sa.select(HistoricalComparison).where(
+            HistoricalComparison.tenant_id == access.tenant_id,
+            HistoricalComparison.batch_id == batch.id,
+        )
+    )
+    approval = session.scalar(
+        sa.select(ImportApproval).where(
+            ImportApproval.tenant_id == access.tenant_id,
+            ImportApproval.batch_id == batch.id,
+        )
+    )
+    if comparison is None or approval is None:
+        raise InvalidBatchTransition("human approval is required")
+    snapshot = session.scalar(
+        sa.select(TechnicalSnapshot).where(
+            TechnicalSnapshot.tenant_id == access.tenant_id,
+            TechnicalSnapshot.id == comparison.technical_snapshot_id,
+            TechnicalSnapshot.batch_id == batch.id,
+            TechnicalSnapshot.state == "CURRENT",
+        )
+    )
+    if (
+        snapshot is None
+        or approval.comparison_id != comparison.id
+        or approval.technical_snapshot_id != snapshot.id
+        or approval.artifact_id != batch.artifact_id
+        or approval.snapshot_sha256 != snapshot.snapshot_sha256
+        or approval.comparison_sha256 != comparison.comparison_sha256
+    ):
+        raise InvalidBatchTransition("approved snapshot or comparison changed")
+    entries = tuple(
+        session.scalars(
+            sa.select(HistoricalComparisonRecord)
+            .where(
+                HistoricalComparisonRecord.tenant_id == access.tenant_id,
+                HistoricalComparisonRecord.comparison_id == comparison.id,
+            )
+            .order_by(HistoricalComparisonRecord.record_sequence)
+        )
+    )
+    if len(entries) != comparison.total_records:
+        raise InvalidBatchTransition("approved comparison accounting changed")
+    return comparison, approval, snapshot, entries
+
+
 def _request_fingerprint(
     access: TenantAccessContext,
     batch: ImportBatch,
-    records: tuple[StagingRecord, ...],
+    approval: ImportApproval,
+    comparison: HistoricalComparison,
     expected_version: int,
 ) -> bytes:
-    publishable = [
-        {
-            "id": str(record.id),
-            "record_sequence": record.record_sequence,
-            "resolved_asset_id": str(record.resolved_asset_id),
-            "resolution_fingerprint": (
-                record.resolution_fingerprint.hex() if record.resolution_fingerprint else None
-            ),
-            "source_record_fingerprint": (
-                record.source_record_fingerprint.hex() if record.source_record_fingerprint else None
-            ),
-            "validation_fingerprint": (
-                record.validation_fingerprint.hex() if record.validation_fingerprint else None
-            ),
-        }
-        for record in records
-        if record.validation_state == ValidationState.VALID
-        and record.resolution_state == ResolutionState.MATCHED
-        and record.resolved_asset_id is not None
-    ]
     return fingerprint_payload(
         {
+            "approval_id": str(approval.id),
+            "approval_sha256": approval.approval_sha256.hex(),
             "command": COMMAND_TYPE,
+            "comparison_id": str(comparison.id),
+            "comparison_sha256": comparison.comparison_sha256.hex(),
             "expected_version": expected_version,
             "import_id": str(batch.id),
-            "records": publishable,
             "tenant_id": str(access.tenant_id),
         }
     )
 
 
-def _non_publishable_disposition(record: StagingRecord) -> FinalDisposition:
-    if record.validation_state == ValidationState.INVALID:
-        return FinalDisposition.REJECTED
-    return {
-        ResolutionState.UNRESOLVED: FinalDisposition.UNRESOLVED_ASSET,
-        ResolutionState.AMBIGUOUS: FinalDisposition.AMBIGUOUS_ASSET,
-        ResolutionState.CONFLICT: FinalDisposition.CONFLICT,
-        ResolutionState.QUARANTINED: FinalDisposition.QUARANTINED,
-    }.get(ResolutionState(record.resolution_state), FinalDisposition.QUARANTINED)
+def _finding_for_identity(
+    session: Session,
+    access: TenantAccessContext,
+    record: StagingRecord,
+    mapped: _MappedObservation,
+    identity_key: bytes,
+) -> Finding | None:
+    return session.scalar(
+        sa.select(Finding)
+        .where(
+            Finding.tenant_id == access.tenant_id,
+            Finding.asset_id == record.resolved_asset_id,
+            Finding.finding_type == mapped.item.normalized_finding_type.value,
+            Finding.deduplication_version == DEDUPLICATION_VERSION,
+            Finding.deduplication_key == identity_key,
+        )
+        .with_for_update()
+    )
 
 
-def _summaries_for_replay(
+def _verify_history_unchanged(
     session: Session,
     access: TenantAccessContext,
     authority: _SourceAuthority,
-    records: tuple[StagingRecord, ...],
+    snapshot: TechnicalSnapshot,
+    records_by_id: dict[UUID, StagingRecord],
+    entries: tuple[HistoricalComparisonRecord, ...],
+) -> dict[UUID, _MappedObservation]:
+    keys = sorted(
+        {
+            entry.historical_identity_key
+            for entry in entries
+            if entry.result in {"NEW", "REOBSERVED"} and entry.historical_identity_key is not None
+        }
+    )
+    for key in keys:
+        session.execute(
+            sa.text(
+                "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(:identity,0))"
+            ),
+            {"identity": f"finding-dedup:{access.tenant_id}:{key.hex()}"},
+        )
+    mapped_by_record: dict[UUID, _MappedObservation] = {}
+    for entry in entries:
+        if entry.result not in {"NEW", "REOBSERVED"}:
+            continue
+        record = records_by_id.get(entry.staging_record_id)
+        if record is None:
+            raise InvalidBatchTransition("approved staging record is missing")
+        mapped = staging_record_to_observation_input(record, authority=authority, snapshot=snapshot)
+        key = historical_identity_key(access, mapped.item)
+        if key is None or key != entry.historical_identity_key:
+            raise InvalidBatchTransition("approved historical identity changed")
+        finding = _finding_for_identity(session, access, record, mapped, key)
+        if entry.result == "NEW" and finding is not None:
+            raise InvalidBatchTransition("historical state changed after comparison")
+        if entry.result == "REOBSERVED" and (
+            finding is None
+            or finding.id != entry.matched_finding_id
+            or finding.version_no != entry.matched_finding_version
+        ):
+            raise InvalidBatchTransition("historical state changed after comparison")
+        mapped_by_record[record.id] = mapped
+    return mapped_by_record
+
+
+def _counts_from_comparison(comparison: HistoricalComparison) -> PublicationCounts:
+    published = comparison.new_count + comparison.reobserved_count
+    return PublicationCounts(
+        ready=published,
+        published=published,
+        not_publishable=(
+            comparison.duplicate_count
+            + comparison.rejected_count
+            + comparison.not_processable_count
+        ),
+        quarantined=comparison.not_processable_count,
+        failed=0,
+        new=comparison.new_count,
+        reobserved=comparison.reobserved_count,
+        duplicate=comparison.duplicate_count,
+        rejected=comparison.rejected_count,
+        not_processable=comparison.not_processable_count,
+        reconciled=True,
+    )
+
+
+def _replay_summaries(
+    session: Session,
+    access: TenantAccessContext,
+    records_by_id: dict[UUID, StagingRecord],
+    entries: tuple[HistoricalComparisonRecord, ...],
 ) -> tuple[PublicationRecordSummary, ...]:
     summaries: list[PublicationRecordSummary] = []
-    for record in records:
-        observation_id: UUID | None = None
-        finding_id: UUID | None = None
-        if record.final_disposition == FinalDisposition.PUBLISHED:
-            mapped = staging_record_to_observation_input(record, authority=authority)
-            result = publish_observation(
-                session, access, mapped.item, correlation_id=record.id, observation_sequence=1
+    for entry in entries:
+        record = records_by_id[entry.staging_record_id]
+        observation = session.scalar(
+            sa.select(Observation).where(
+                Observation.tenant_id == access.tenant_id,
+                Observation.import_batch_id == record.batch_id,
+                Observation.staging_record_id == record.id,
             )
-            observation_id = result.observation.id
-            finding_id = result.finding.id if result.finding else None
-        disposition = FinalDisposition(record.final_disposition)
-        if disposition is FinalDisposition.PUBLISHED:
-            previous_state = PublicationState.READY
-        elif disposition is FinalDisposition.REJECTED:
-            previous_state = PublicationState.NOT_PUBLISHABLE
-        else:
-            previous_state = PublicationState.NOT_READY
+        )
         summaries.append(
             PublicationRecordSummary(
-                record.id,
-                previous_state,
-                PublicationState(record.publication_state),
-                disposition,
-                observation_id,
-                finding_id,
+                staging_record_id=record.id,
+                previous_publication_state=PublicationState.READY,
+                publication_state=PublicationState(record.publication_state),
+                final_disposition=FinalDisposition(record.final_disposition),
+                observation_id=observation.id if observation else None,
+                finding_id=observation.finding_id if observation else entry.matched_finding_id,
+                comparison_result=entry.result,
             )
         )
     return tuple(summaries)
-
-
-def _counts(summaries: tuple[PublicationRecordSummary, ...], ready: int) -> PublicationCounts:
-    return PublicationCounts(
-        ready=ready,
-        published=sum(item.final_disposition is FinalDisposition.PUBLISHED for item in summaries),
-        not_publishable=sum(
-            item.publication_state is PublicationState.NOT_PUBLISHABLE for item in summaries
-        ),
-        quarantined=sum(
-            item.final_disposition is FinalDisposition.QUARANTINED for item in summaries
-        ),
-        failed=0,
-    )
 
 
 def publish_import(
@@ -427,12 +579,16 @@ def publish_import(
     expected_version: int,
     correlation_id: UUID,
 ) -> PublishImportResult:
-    """Publica atómicamente records READY mediante el servicio canónico existente."""
+    """Publica atómicamente solo el snapshot/comparación aprobados y reconcilia todo."""
     _require_transaction(session)
     lock_command_correlation(session, access, correlation_id)
     batch, authority = _load_batch_authority(session, access, import_id)
     records = _records(session, access, batch.id)
-    request_fingerprint = _request_fingerprint(access, batch, records, expected_version)
+    records_by_id = {record.id: record for record in records}
+    comparison, approval, snapshot, entries = _publication_scope(session, access, batch)
+    request_fingerprint = _request_fingerprint(
+        access, batch, approval, comparison, expected_version
+    )
     replay = replay_command_batch(
         session,
         access,
@@ -441,48 +597,48 @@ def publish_import(
         request_fingerprint=request_fingerprint,
     )
     if replay is not None:
-        summaries = _summaries_for_replay(session, access, authority, records)
-        original_ready = sum(
-            record.validation_state == ValidationState.VALID
-            and record.resolution_state == ResolutionState.MATCHED
-            and record.resolved_asset_id is not None
-            for record in records
+        reconciliation = session.scalar(
+            sa.select(ImportReconciliation).where(
+                ImportReconciliation.tenant_id == access.tenant_id,
+                ImportReconciliation.batch_id == replay.id,
+            )
         )
+        if reconciliation is None:
+            raise IngestionNotFound("import reconciliation not found")
         return PublishImportResult(
             replay,
             BatchState.READY_TO_PUBLISH,
-            _counts(summaries, ready=original_ready),
-            summaries,
+            _counts_from_comparison(comparison),
+            _replay_summaries(session, access, records_by_id, entries),
+            reconciliation,
             True,
         )
-
     if batch.state != BatchState.READY_TO_PUBLISH:
-        raise InvalidBatchTransition("import cannot publish in its current state")
+        raise InvalidBatchTransition("import cannot publish without approval")
     if batch.version_no != expected_version:
         raise IngestionVersionConflict("import version is stale")
-    ready_records = tuple(
-        record
-        for record in records
-        if record.validation_state == ValidationState.VALID
-        and record.resolution_state == ResolutionState.MATCHED
-        and record.publication_state == PublicationState.READY
-        and record.resolved_asset_id is not None
-    )
-    if not ready_records:
-        raise InvalidBatchTransition("import has no ready records")
+    if len(records) != comparison.total_records:
+        raise InvalidBatchTransition("approved record accounting changed")
 
+    mapped_by_record = _verify_history_unchanged(
+        session, access, authority, snapshot, records_by_id, entries
+    )
     now = datetime.now(UTC)
     transition_batch(session, access, batch_id=batch.id, new_state=BatchState.PUBLISHING, now=now)
     summaries: list[PublicationRecordSummary] = []
-    for record in records:
+    findings_created = 0
+    findings_reused = 0
+    observations_created = 0
+    for entry in entries:
+        record = records_by_id[entry.staging_record_id]
         previous_state = PublicationState(record.publication_state)
         observation_id: UUID | None = None
-        finding_id: UUID | None = None
-        if record in ready_records:
+        finding_id: UUID | None = entry.matched_finding_id
+        if entry.result in {"NEW", "REOBSERVED"}:
+            mapped = mapped_by_record[record.id]
             record.publication_state = PublicationState.PUBLISHING
             record.updated_at = now
             record.version_no += 1
-            mapped = staging_record_to_observation_input(record, authority=authority)
             try:
                 canonical = publish_observation(
                     session,
@@ -495,68 +651,128 @@ def publish_import(
                 raise CorrelationConflict("canonical publication conflict") from exc
             except InvalidFindingInput as exc:
                 raise InvalidIngestionInput("canonical publication input is invalid") from exc
-            observation_id = canonical.observation.id
-            finding_id = canonical.finding.id if canonical.finding else None
+            if canonical.status is not PublicationStatus.PUBLISHED or canonical.finding is None:
+                raise InvalidBatchTransition("approved canonical result changed")
+            if entry.result == "REOBSERVED" and canonical.finding.id != entry.matched_finding_id:
+                raise InvalidBatchTransition("approved finding identity changed")
             record.publication_fingerprint = mapped.fingerprint
-            if canonical.status is PublicationStatus.PUBLISHED:
-                record.publication_state = PublicationState.PUBLISHED
-                disposition = FinalDisposition.PUBLISHED
+            record.publication_state = PublicationState.PUBLISHED
+            disposition = FinalDisposition.PUBLISHED
+            observation_id = canonical.observation.id
+            finding_id = canonical.finding.id
+            observations_created += 1
+            if entry.result == "NEW":
+                findings_created += 1
             else:
-                record.publication_state = PublicationState.NOT_PUBLISHABLE
-                disposition = FinalDisposition.QUARANTINED
-                issue_code = mapped.quarantine_issue or f"CANONICAL_{canonical.status.value}"
-                add_staging_issue(
-                    session,
-                    access,
-                    batch_id=batch.id,
-                    staging_record_id=record.id,
-                    phase=IssuePhase.PUBLISH,
-                    issue_code=issue_code,
-                    severity=IssueSeverity.WARNING,
-                    safe_message="Canonical publication retained the record without a finding.",
-                    disposition_effect=disposition,
-                )
+                findings_reused += 1
+        elif entry.result == "DUPLICATE":
+            disposition = FinalDisposition.DUPLICATE
+            record.publication_state = PublicationState.NOT_PUBLISHABLE
+        elif entry.result == "REJECTED":
+            disposition = FinalDisposition.REJECTED
+            record.publication_state = PublicationState.NOT_PUBLISHABLE
         else:
             disposition = _non_publishable_disposition(record)
-            if record.publication_state != PublicationState.NOT_PUBLISHABLE:
-                record.publication_state = PublicationState.NOT_PUBLISHABLE
-                record.updated_at = now
-                record.version_no += 1
+            record.publication_state = PublicationState.NOT_PUBLISHABLE
         record.final_disposition = disposition
         record.disposed_at = now
         record.updated_at = now
+        if entry.result not in {"NEW", "REOBSERVED"}:
+            record.version_no += 1
         summaries.append(
             PublicationRecordSummary(
-                record.id,
-                previous_state,
-                PublicationState(record.publication_state),
-                disposition,
-                observation_id,
-                finding_id,
+                staging_record_id=record.id,
+                previous_publication_state=previous_state,
+                publication_state=PublicationState(record.publication_state),
+                final_disposition=disposition,
+                observation_id=observation_id,
+                finding_id=finding_id,
+                comparison_result=entry.result,
             )
         )
 
-    published = sum(item.final_disposition is FinalDisposition.PUBLISHED for item in summaries)
-    batch.invalid_records = sum(
-        item.final_disposition is FinalDisposition.REJECTED for item in summaries
+    unresolved = sum(
+        entry.result == "NOT_PROCESSABLE"
+        and records_by_id[entry.staging_record_id].resolution_state == ResolutionState.UNRESOLVED
+        for entry in entries
     )
-    batch.unresolved_records = sum(
-        item.final_disposition is FinalDisposition.UNRESOLVED_ASSET for item in summaries
+    ambiguous = sum(
+        entry.result == "NOT_PROCESSABLE"
+        and records_by_id[entry.staging_record_id].resolution_state == ResolutionState.AMBIGUOUS
+        for entry in entries
     )
-    batch.ambiguous_records = sum(
-        item.final_disposition is FinalDisposition.AMBIGUOUS_ASSET for item in summaries
+    conflict = sum(
+        entry.result == "NOT_PROCESSABLE"
+        and records_by_id[entry.staging_record_id].resolution_state == ResolutionState.CONFLICT
+        for entry in entries
     )
-    batch.conflict_records = sum(
-        item.final_disposition is FinalDisposition.CONFLICT for item in summaries
-    )
-    batch.quarantined_records = sum(
-        item.final_disposition is FinalDisposition.QUARANTINED for item in summaries
-    )
+    quarantined = comparison.not_processable_count - unresolved - ambiguous - conflict
+    batch.invalid_records = comparison.rejected_count
+    batch.unresolved_records = unresolved
+    batch.ambiguous_records = ambiguous
+    batch.conflict_records = conflict
+    batch.quarantined_records = quarantined
     batch.ready_records = 0
-    batch.published_records = published
+    batch.published_records = observations_created
+    batch.duplicate_records = comparison.duplicate_count
+    reconciled = (
+        comparison.total_records
+        == comparison.new_count
+        + comparison.reobserved_count
+        + comparison.duplicate_count
+        + comparison.rejected_count
+        + comparison.not_processable_count
+        and findings_created == comparison.new_count
+        and findings_reused == comparison.reobserved_count
+        and observations_created == comparison.new_count + comparison.reobserved_count
+    )
+    if not reconciled:
+        raise InvalidBatchTransition("publication reconciliation failed")
+    reconciliation_hash = fingerprint_payload(
+        {
+            "approval_id": str(approval.id),
+            "comparison_id": str(comparison.id),
+            "counts": {
+                "duplicate": comparison.duplicate_count,
+                "findings_created": findings_created,
+                "findings_reused": findings_reused,
+                "new": comparison.new_count,
+                "not_processable": comparison.not_processable_count,
+                "observations_created": observations_created,
+                "rejected": comparison.rejected_count,
+                "reobserved": comparison.reobserved_count,
+                "total": comparison.total_records,
+            },
+            "snapshot_id": str(snapshot.id),
+        }
+    )
+    reconciliation = ImportReconciliation(
+        tenant_id=access.tenant_id,
+        batch_id=batch.id,
+        technical_snapshot_id=snapshot.id,
+        comparison_id=comparison.id,
+        approval_id=approval.id,
+        expected_records=comparison.total_records,
+        new_count=comparison.new_count,
+        reobserved_count=comparison.reobserved_count,
+        duplicate_count=comparison.duplicate_count,
+        rejected_count=comparison.rejected_count,
+        not_processable_count=comparison.not_processable_count,
+        informational_count=comparison.informational_count,
+        findings_created=findings_created,
+        findings_reused=findings_reused,
+        observations_created=observations_created,
+        matched_assets_count=comparison.matched_assets_count,
+        unmatched_assets_count=comparison.unmatched_assets_count,
+        reconciliation_sha256=reconciliation_hash,
+        reconciled=True,
+    )
+    session.add(reconciliation)
     session.flush()
     final_state = (
-        BatchState.COMPLETED if published == len(records) else BatchState.COMPLETED_WITH_QUARANTINE
+        BatchState.COMPLETED
+        if comparison.rejected_count == 0 and comparison.not_processable_count == 0
+        else BatchState.COMPLETED_WITH_QUARANTINE
     )
     transition_batch(session, access, batch_id=batch.id, new_state=final_state, now=now)
     register_command_receipt(
@@ -566,9 +782,9 @@ def publish_import(
         command_type=COMMAND_TYPE,
         request_fingerprint=request_fingerprint,
         batch_id=batch.id,
-        result_type="IMPORT_BATCH",
+        result_type="IMPORT_RECONCILIATION",
         result_status=final_state,
-        result_id=batch.id,
+        result_id=reconciliation.id,
     )
     record_event(
         session,
@@ -580,7 +796,7 @@ def publish_import(
         actor_kind=ActorKind.HUMAN,
         previous_state=BatchState.READY_TO_PUBLISH,
         new_state=BatchState.PUBLISHING,
-        changes={"state": BatchState.PUBLISHING},
+        changes={"approval_id": str(approval.id), "state": BatchState.PUBLISHING},
     )
     record_event(
         session,
@@ -592,18 +808,24 @@ def publish_import(
         actor_kind=ActorKind.HUMAN,
         previous_state=BatchState.PUBLISHING,
         new_state=final_state,
-        changes={"published_records": published, "state": final_state},
+        changes={
+            "duplicate": comparison.duplicate_count,
+            "new": comparison.new_count,
+            "reconciliation_id": str(reconciliation.id),
+            "reobserved": comparison.reobserved_count,
+            "state": final_state,
+        },
         reason=(
             "NON_PUBLISHABLE_RECORDS_RETAINED"
             if final_state is BatchState.COMPLETED_WITH_QUARANTINE
             else None
         ),
     )
-    frozen = tuple(summaries)
     return PublishImportResult(
         batch,
         BatchState.READY_TO_PUBLISH,
-        _counts(frozen, ready=len(ready_records)),
-        frozen,
+        _counts_from_comparison(comparison),
+        tuple(summaries),
+        reconciliation,
         False,
     )

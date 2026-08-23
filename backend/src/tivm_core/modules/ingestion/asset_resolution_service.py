@@ -217,10 +217,16 @@ def resolve_import_assets(
     )
     if replay is not None:
         records = _summaries(session, access, replay.id)
-        return ResolveImportResult(replay, BatchState.VALIDATED, _counts(records), records, True)
+        return ResolveImportResult(
+            replay, BatchState.TECHNICAL_PREVIEW_READY, _counts(records), records, True
+        )
 
     batch, authority = _load_batch_authority(session, access, import_id)
-    if batch.state != BatchState.VALIDATED:
+    previous_state = BatchState(batch.state)
+    if previous_state not in {
+        BatchState.VALIDATED,
+        BatchState.TECHNICAL_PREVIEW_READY,
+    }:
         raise InvalidBatchTransition("import cannot resolve assets in its current state")
     if batch.version_no != expected_version:
         raise IngestionVersionConflict("import version is stale")
@@ -271,14 +277,7 @@ def resolve_import_assets(
             )
         )
 
-    final_state = (
-        BatchState.READY_TO_PUBLISH
-        if any(
-            decision.state is ResolutionState.MATCHED and _classification_ready(record)
-            for record, decision in decisions
-        )
-        else BatchState.ASSET_RESOLUTION_COMPLETED
-    )
+    final_state = BatchState.ASSET_RESOLUTION_COMPLETED
     register_command_receipt(
         session,
         access,
@@ -306,7 +305,7 @@ def resolve_import_assets(
         event_sequence=sequence,
         event_type=EventType.BATCH_STATE_CHANGED,
         actor_kind=ActorKind.HUMAN,
-        previous_state=BatchState.VALIDATED,
+        previous_state=previous_state,
         new_state=BatchState.RESOLVING_ASSETS,
         changes={"state": BatchState.RESOLVING_ASSETS},
     )
@@ -412,4 +411,4 @@ def resolve_import_assets(
             "unresolved": counts.unresolved,
         },
     )
-    return ResolveImportResult(batch, BatchState.VALIDATED, counts, result_records, False)
+    return ResolveImportResult(batch, previous_state, counts, result_records, False)

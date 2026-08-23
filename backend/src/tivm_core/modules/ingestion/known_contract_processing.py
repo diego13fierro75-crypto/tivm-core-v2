@@ -967,7 +967,16 @@ def get_technical_preview(
     )
     if batch is None:
         raise IngestionNotFound("import not found")
-    if batch.state != BatchState.TECHNICAL_PREVIEW_READY:
+    if batch.state not in {
+        BatchState.TECHNICAL_PREVIEW_READY,
+        BatchState.RESOLVING_ASSETS,
+        BatchState.ASSET_RESOLUTION_COMPLETED,
+        BatchState.HISTORICAL_COMPARISON_READY,
+        BatchState.READY_TO_PUBLISH,
+        BatchState.PUBLISHING,
+        BatchState.COMPLETED,
+        BatchState.COMPLETED_WITH_QUARANTINE,
+    }:
         raise InvalidBatchTransition("technical preview is not ready")
     profile = _latest_profile_run(session, access, import_id)
     run = _latest_parser_run(session, access, import_id)

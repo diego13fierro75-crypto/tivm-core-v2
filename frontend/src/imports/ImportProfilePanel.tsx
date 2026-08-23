@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 
 import type {
   ImportIntake,
+  HistoricalComparison,
+  ImportPublication,
   ImportProfileFieldList,
   ImportProfileRun,
   ImportProfileSummary,
@@ -10,10 +12,15 @@ import type {
 import { CursorControls } from "../components/CursorControls";
 import { useTenantAccess } from "../tenants/useTenantAccess";
 import {
+  approveImport,
+  getHistoricalComparison,
   getTechnicalPreview,
   getImportProfileSummary,
   listImportProfileFields,
+  prepareHistoricalComparison,
   processImport,
+  publishImport,
+  resolveImportAssets,
   startImportProfile,
 } from "./api";
 import { ImportRecordTable } from "./ImportRecordTable";
@@ -24,7 +31,30 @@ type Props = {
   onRefresh: () => Promise<void>;
 };
 
-const PROFILED_STATES = new Set(["PROFILED", "AWAITING_MAPPING", "TECHNICAL_PREVIEW_READY"]);
+const PROFILED_STATES = new Set([
+  "PROFILED",
+  "AWAITING_MAPPING",
+  "TECHNICAL_PREVIEW_READY",
+  "ASSET_RESOLUTION_COMPLETED",
+  "HISTORICAL_COMPARISON_READY",
+  "READY_TO_PUBLISH",
+  "COMPLETED",
+  "COMPLETED_WITH_QUARANTINE",
+]);
+const PREVIEW_STATES = new Set([
+  "TECHNICAL_PREVIEW_READY",
+  "ASSET_RESOLUTION_COMPLETED",
+  "HISTORICAL_COMPARISON_READY",
+  "READY_TO_PUBLISH",
+  "COMPLETED",
+  "COMPLETED_WITH_QUARANTINE",
+]);
+const COMPARISON_STATES = new Set([
+  "HISTORICAL_COMPARISON_READY",
+  "READY_TO_PUBLISH",
+  "COMPLETED",
+  "COMPLETED_WITH_QUARANTINE",
+]);
 
 export function ImportProfilePanel({ intake, onRefresh }: Props) {
   const { tenantId } = useTenantAccess();
@@ -32,6 +62,9 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
   const [summary, setSummary] = useState<ImportProfileSummary | null>(null);
   const [fields, setFields] = useState<ImportProfileFieldList | null>(null);
   const [technicalPreview, setTechnicalPreview] = useState<TechnicalPreview | null>(null);
+  const [comparison, setComparison] = useState<HistoricalComparison | null>(null);
+  const [publication, setPublication] = useState<ImportPublication | null>(null);
+  const [warningsAccepted, setWarningsAccepted] = useState(false);
   const [cursor, setCursor] = useState<string | undefined>();
   const [history, setHistory] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -64,13 +97,27 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
   }, [tenantId, intake.id, intake.state]);
 
   useEffect(() => {
-    if (intake.state !== "TECHNICAL_PREVIEW_READY") return;
+    if (!PREVIEW_STATES.has(intake.state)) return;
     const controller = new AbortController();
     getTechnicalPreview(tenantId, intake.id, controller.signal).then(
       setTechnicalPreview,
       (caught: unknown) => {
         if (!(caught instanceof DOMException && caught.name === "AbortError")) {
           setError("No fue posible consultar el preview técnico.");
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [tenantId, intake.id, intake.state]);
+
+  useEffect(() => {
+    if (!COMPARISON_STATES.has(intake.state)) return;
+    const controller = new AbortController();
+    getHistoricalComparison(tenantId, intake.id, controller.signal).then(
+      setComparison,
+      (caught: unknown) => {
+        if (!(caught instanceof DOMException && caught.name === "AbortError")) {
+          setError("No fue posible consultar la comparación histórica.");
         }
       },
     );
@@ -122,6 +169,34 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
       await onRefresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "No fue posible procesar el archivo.");
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runBlockBAction(action: "resolve" | "compare" | "approve" | "publish") {
+    setBusy(true);
+    setError(null);
+    try {
+      if (action === "resolve") {
+        await resolveImportAssets(tenantId, intake.id, intake.version_no);
+      } else if (action === "compare") {
+        setComparison(await prepareHistoricalComparison(tenantId, intake.id, intake.version_no));
+      } else if (action === "approve" && comparison) {
+        await approveImport(
+          tenantId,
+          intake.id,
+          comparison.id,
+          intake.version_no,
+          warningsAccepted,
+        );
+      } else if (action === "publish") {
+        setPublication(await publishImport(tenantId, intake.id, intake.version_no));
+      }
+      await onRefresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "No fue posible avanzar el import.");
       await onRefresh();
     } finally {
       setBusy(false);
@@ -234,10 +309,45 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
             <article><span>Informativos</span><strong>{technicalPreview.informational_records}</strong></article>
             <article><span>Warnings / errors</span><strong>{technicalPreview.warning_count} / {technicalPreview.error_count}</strong></article>
           </div>
-          <p className="security-note"><strong>Comparación histórica pendiente.</strong> Este preview no clasifica registros como NEW, REOBSERVED ni UPDATED_EXISTING.</p>
+          {!comparison ? <p className="security-note"><strong>Comparación histórica pendiente.</strong> El preview técnico todavía no modifica findings operacionales.</p> : null}
           {technicalPreview.snapshot_id ? <p className="security-note">Snapshot técnico <span className="mono">{technicalPreview.snapshot_id}</span> · {technicalPreview.snapshot_state} · normalización {technicalPreview.normalization_key}/{technicalPreview.normalization_version}.</p> : null}
           <p className="security-note">Contabilidad técnica: perfil {technicalPreview.accounting.profile_records} = batch {technicalPreview.accounting.batch_records} = parser {technicalPreview.accounting.parser_records} = staging {technicalPreview.accounting.staging_records}. {technicalPreview.accounting.reconciled ? "Reconciliada." : "No reconciliada."}</p>
           <ImportRecordTable tenantId={tenantId} importId={intake.id} technicalOnly />
+          {intake.state === "TECHNICAL_PREVIEW_READY" ? (
+            <button className="button primary" type="button" disabled={busy} onClick={() => void runBlockBAction("resolve")}>Correlacionar activos</button>
+          ) : null}
+          {intake.state === "ASSET_RESOLUTION_COMPLETED" ? (
+            <button className="button primary" type="button" disabled={busy} onClick={() => void runBlockBAction("compare")}>Preparar comparación histórica</button>
+          ) : null}
+          {comparison ? (
+            <section className="historical-comparison" aria-labelledby="historical-comparison-title">
+              <div className="section-heading"><div><p className="eyebrow">Comparación histórica</p><h3 id="historical-comparison-title">Resultado ligado al snapshot aprobado</h3></div></div>
+              <div className="profile-summary-grid">
+                <article><span>NEW</span><strong>{comparison.counts.new}</strong></article>
+                <article><span>REOBSERVED</span><strong>{comparison.counts.reobserved}</strong></article>
+                <article><span>DUPLICATE</span><strong>{comparison.counts.duplicate}</strong></article>
+                <article><span>Rechazados</span><strong>{comparison.counts.rejected}</strong></article>
+                <article><span>No procesables</span><strong>{comparison.counts.not_processable}</strong></article>
+                <article><span>Informativos</span><strong>{comparison.counts.informational}</strong></article>
+                <article><span>Assets afectados</span><strong>{comparison.counts.matched_assets}</strong></article>
+                <article><span>Contabilizados</span><strong>{comparison.counts.total}</strong></article>
+                <article><span>Warnings</span><strong>{comparison.counts.warnings}</strong></article>
+              </div>
+              <p className="security-note">Snapshot <span className="mono">{comparison.technical_snapshot_id}</span> · comparación <span className="mono">{comparison.id}</span>.</p>
+              {intake.state === "HISTORICAL_COMPARISON_READY" ? (
+                <div className="profile-start">
+                  {comparison.counts.warnings > 0 ? (
+                    <label><input type="checkbox" checked={warningsAccepted} onChange={(event) => setWarningsAccepted(event.target.checked)} /> Acepto explícitamente los warnings incluidos en esta comparación.</label>
+                  ) : null}
+                  <button className="button primary" type="button" disabled={busy || (comparison.counts.warnings > 0 && !warningsAccepted)} onClick={() => void runBlockBAction("approve")}>Aprobar importación</button>
+                </div>
+              ) : null}
+              {intake.state === "READY_TO_PUBLISH" ? (
+                <button className="button primary" type="button" disabled={busy} onClick={() => void runBlockBAction("publish")}>Publicar</button>
+              ) : null}
+              {publication ? <p className="security-note">Reconciliación {publication.reconciliation.reconciled ? "completa" : "fallida"}: {publication.reconciliation.expected_records} unidades fuente, {publication.reconciliation.observations_created} observaciones y {publication.reconciliation.findings_created} findings nuevos.</p> : null}
+            </section>
+          ) : null}
         </section>
       ) : null}
     </section>

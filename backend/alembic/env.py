@@ -28,7 +28,11 @@ from tivm_core.modules.ingestion.models import (
     CommandReceipt as IngestionCommandReceipt,
 )
 from tivm_core.modules.ingestion.models import (
+    HistoricalComparison,
+    HistoricalComparisonRecord,
+    ImportApproval,
     ImportBatch,
+    ImportReconciliation,
     IngestionArtifact,
     IngestionEvent,
     ParserRun,
@@ -36,6 +40,7 @@ from tivm_core.modules.ingestion.models import (
     ProfileRun,
     StagingIssue,
     StagingRecord,
+    TechnicalSnapshot,
 )
 from tivm_core.modules.source_management.models import (
     MappingVersion,
@@ -95,6 +100,11 @@ MODELS = (
     ParserRun,
     ProfileRun,
     ProfileField,
+    TechnicalSnapshot,
+    HistoricalComparison,
+    HistoricalComparisonRecord,
+    ImportApproval,
+    ImportReconciliation,
 )
 target_metadata = Base.metadata
 

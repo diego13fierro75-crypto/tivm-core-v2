@@ -46,6 +46,7 @@ class ImportBatchResponse(StrictModel):
     quarantined_records: int
     ready_records: int
     published_records: int
+    duplicate_records: int
     cancelled_records: int
     last_error_code: str | None
     created_at: datetime
@@ -479,6 +480,63 @@ class ResolveAssetsResponse(StrictModel):
     replay: bool
 
 
+class PrepareHistoricalComparisonRequest(StrictModel):
+    expected_version: int = Field(ge=1)
+
+
+class HistoricalComparisonCountsResponse(StrictModel):
+    total: int
+    new: int
+    reobserved: int
+    duplicate: int
+    rejected: int
+    not_processable: int
+    informational: int
+    matched_assets: int
+    unmatched_assets: int
+    warnings: int
+
+
+class HistoricalComparisonRecordResponse(StrictModel):
+    staging_record_id: UUID
+    record_sequence: int
+    result: str
+    is_informational: bool
+    matched_finding_id: UUID | None
+    reason_code: str | None
+
+
+class HistoricalComparisonResponse(StrictModel):
+    id: UUID
+    import_id: UUID
+    technical_snapshot_id: UUID
+    snapshot_sha256: str
+    comparison_sha256: str
+    state: str
+    version_no: int
+    counts: HistoricalComparisonCountsResponse
+    records: tuple[HistoricalComparisonRecordResponse, ...]
+
+
+class ApproveImportRequest(StrictModel):
+    expected_version: int = Field(ge=1)
+    comparison_id: UUID
+    accept_warnings: bool = False
+
+
+class ImportApprovalResponse(StrictModel):
+    id: UUID
+    import_id: UUID
+    comparison_id: UUID
+    technical_snapshot_id: UUID
+    approved_by_principal_id: UUID
+    approved_at: datetime
+    warnings_accepted: bool
+    state: str
+    version_no: int
+    replay: bool
+
+
 class PublishImportRequest(StrictModel):
     expected_version: int = Field(ge=1)
 
@@ -489,6 +547,12 @@ class PublicationCountsResponse(StrictModel):
     not_publishable: int
     quarantined: int
     failed: int
+    new: int
+    reobserved: int
+    duplicate: int
+    rejected: int
+    not_processable: int
+    reconciled: bool
 
 
 class PublicationRecordResponse(StrictModel):
@@ -498,6 +562,24 @@ class PublicationRecordResponse(StrictModel):
     final_disposition: str
     observation_id: UUID | None
     finding_id: UUID | None
+    comparison_result: str
+
+
+class ImportReconciliationResponse(StrictModel):
+    id: UUID
+    expected_records: int
+    new_count: int
+    reobserved_count: int
+    duplicate_count: int
+    rejected_count: int
+    not_processable_count: int
+    informational_count: int
+    findings_created: int
+    findings_reused: int
+    observations_created: int
+    matched_assets_count: int
+    unmatched_assets_count: int
+    reconciled: bool
 
 
 class PublishImportResponse(StrictModel):
@@ -508,3 +590,4 @@ class PublishImportResponse(StrictModel):
     replay: bool
     counts: PublicationCountsResponse
     records: tuple[PublicationRecordResponse, ...]
+    reconciliation: ImportReconciliationResponse
