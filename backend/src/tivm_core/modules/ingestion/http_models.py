@@ -190,6 +190,79 @@ class ProfileSummaryResponse(StrictModel):
     issue_error_count: int
 
 
+class SaveTenantMappingRequest(StrictModel):
+    expected_batch_version: int = Field(ge=1)
+    mapping_id: UUID | None = None
+    expected_mapping_version: int | None = Field(default=None, ge=1)
+    mapping_key: str = Field(min_length=1, max_length=100)
+    normalized_schema_version: int = Field(ge=1, le=2)
+    descriptor: dict[str, object]
+
+
+class MappingActionRequest(StrictModel):
+    expected_batch_version: int = Field(ge=1)
+    expected_mapping_version: int = Field(ge=1)
+
+
+class RetireMappingRequest(StrictModel):
+    expected_mapping_version: int = Field(ge=1)
+
+
+class TenantMappingResponse(StrictModel):
+    id: UUID
+    source_contract_id: UUID
+    format_kind: str
+    structural_signature_version: int
+    structural_signature_sha256: str
+    mapping_key: str
+    version: int
+    descriptor_schema_version: int
+    descriptor: dict[str, object]
+    descriptor_sha256: str
+    normalized_schema_version: int
+    status: str
+    created_at: datetime
+    updated_at: datetime
+    activated_at: datetime | None
+    retired_at: datetime | None
+    version_no: int
+
+
+class MappingContextResponse(StrictModel):
+    import_id: UUID
+    batch_state: str
+    batch_version: int
+    source_contract_id: UUID | None
+    source_instance_id: UUID | None
+    mapping: TenantMappingResponse | None
+    exact_signature_reused: bool
+    can_process: bool
+
+
+class MappingDryRunIssueResponse(StrictModel):
+    code: str
+    field_path: str | None
+    safe_message: str
+    severity: str
+
+
+class MappingDryRunResponse(StrictModel):
+    sampled: int
+    valid: int
+    invalid: int
+    warning_count: int
+    error_count: int
+    record_count: int
+    issues: tuple[MappingDryRunIssueResponse, ...]
+
+
+class MappingActivationResponse(StrictModel):
+    mapping: TenantMappingResponse
+    dry_run: MappingDryRunResponse
+    import_state: str
+    import_version: int
+
+
 class ProcessImportRequest(StrictModel):
     expected_version: int = Field(ge=1)
 
@@ -228,6 +301,13 @@ class TechnicalPreviewResponse(StrictModel):
     sanitized_evidence_records: int
     severity_counts: dict[str, int]
     accounting: TechnicalAccountingResponse
+    snapshot_id: UUID | None
+    snapshot_state: str | None
+    snapshot_sha256: str | None
+    mapping_version_id: UUID | None
+    tenant_mapping_version_id: UUID | None
+    normalization_key: str | None
+    normalization_version: str | None
     historical_comparison: str = "PENDING"
 
 

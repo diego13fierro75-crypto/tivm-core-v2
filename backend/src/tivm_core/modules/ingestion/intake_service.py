@@ -385,7 +385,14 @@ def select_source(
         raise IngestionNotFound("import not found")
     if batch.version_no != expected_version:
         raise IngestionVersionConflict("import version changed")
-    if batch.state != BatchState.AWAITING_SOURCE_SELECTION or batch.source_contract_id is None:
+    if (
+        batch.state
+        not in {
+            BatchState.AWAITING_SOURCE_SELECTION,
+            BatchState.AWAITING_MAPPING,
+        }
+        or batch.source_contract_id is None
+    ):
         raise InvalidBatchTransition("import is not awaiting source selection")
     instance = session.scalar(
         sa.select(SourceInstance).where(
@@ -423,25 +430,36 @@ def select_source(
         changes={"source_instance_id": str(instance.id), "selection_method": "HUMAN"},
     )
     previous = str(batch.state)
-    transition_batch(
-        session,
-        access,
-        batch_id=batch.id,
-        new_state=BatchState.STORED,
-        now=datetime.now(UTC),
+    target = (
+        BatchState.STORED
+        if batch.state == BatchState.AWAITING_SOURCE_SELECTION
+        else BatchState.PROFILED
+        if batch.tenant_mapping_version_id is not None
+        else None
     )
-    record_event(
-        session,
-        access,
-        batch_id=batch.id,
-        correlation_id=correlation_id,
-        event_sequence=2,
-        event_type=EventType.BATCH_STATE_CHANGED,
-        actor_kind=ActorKind.HUMAN,
-        previous_state=previous,
-        new_state=BatchState.STORED,
-        changes={"state": BatchState.STORED},
-    )
+    if target is not None:
+        transition_batch(
+            session,
+            access,
+            batch_id=batch.id,
+            new_state=target,
+            now=datetime.now(UTC),
+        )
+        record_event(
+            session,
+            access,
+            batch_id=batch.id,
+            correlation_id=correlation_id,
+            event_sequence=2,
+            event_type=EventType.BATCH_STATE_CHANGED,
+            actor_kind=ActorKind.HUMAN,
+            previous_state=previous,
+            new_state=target,
+            changes={"state": target},
+        )
+    else:
+        batch.updated_at = datetime.now(UTC)
+        batch.version_no += 1
     return batch, False
 
 

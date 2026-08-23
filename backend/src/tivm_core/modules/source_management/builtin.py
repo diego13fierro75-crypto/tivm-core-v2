@@ -1,5 +1,7 @@
-"""Identidades estables del formato controlado JSON TIVM v1."""
+"""Identidades estables del catálogo de fuentes builtin."""
 
+import hashlib
+import json
 from uuid import UUID
 
 TIVM_JSON_SOURCE_SYSTEM_ID = UUID("54d1a9b7-5cbe-58a7-9021-1578d842a4b9")
@@ -69,3 +71,44 @@ GREENBONE_GVM_XML_CONTRACT_DESCRIPTOR_SHA256 = bytes.fromhex(
 GREENBONE_GVM_XML_MAPPING_DESCRIPTOR_SHA256 = bytes.fromhex(
     "00f415dcd1fdabaa8b63ef98780044ebc7cc2b1806cfc43beafb2ec881e8aa10"
 )
+
+
+GENERIC_FILE_SOURCE_SYSTEM_ID = UUID("61285389-3c86-5cd1-8acd-84448eacee13")
+GENERIC_FILE_SOURCE_CODE = "GENERIC_FILE"
+GENERIC_DECLARATIVE_PARSER_KEY = "generic-declarative"
+GENERIC_DECLARATIVE_PARSER_VERSION = "1.0.0"
+GENERIC_NORMALIZED_SCHEMA_VERSION = 2
+
+GENERIC_CSV_SOURCE_CONTRACT_ID = UUID("9989f7d2-99c0-55bc-9ede-876ed8818be2")
+GENERIC_JSON_SOURCE_CONTRACT_ID = UUID("ce536dd9-700a-5568-b783-23db6e39c8cf")
+GENERIC_XML_SOURCE_CONTRACT_ID = UUID("9bc557fe-c618-5d85-ba9a-64202f5bf521")
+
+GENERIC_CONTRACTS: dict[str, tuple[UUID, str]] = {
+    "CSV": (GENERIC_CSV_SOURCE_CONTRACT_ID, "GENERIC_CSV"),
+    "JSON": (GENERIC_JSON_SOURCE_CONTRACT_ID, "GENERIC_JSON"),
+    "XML": (GENERIC_XML_SOURCE_CONTRACT_ID, "GENERIC_XML"),
+}
+
+
+def generic_contract_descriptor(format_kind: str, contract_code: str) -> dict[str, object]:
+    return {
+        "contract_code": contract_code,
+        "contract_version": 1,
+        "format": format_kind,
+        "parser_key": GENERIC_DECLARATIVE_PARSER_KEY,
+        "parser_version": GENERIC_DECLARATIVE_PARSER_VERSION,
+        "normalized_schema_versions": [1, 2],
+    }
+
+
+GENERIC_CONTRACT_DESCRIPTOR_SHA256: dict[str, bytes] = {
+    format_kind: hashlib.sha256(
+        json.dumps(
+            generic_contract_descriptor(format_kind, contract_code),
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    ).digest()
+    for format_kind, (_, contract_code) in GENERIC_CONTRACTS.items()
+}

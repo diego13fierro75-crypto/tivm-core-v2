@@ -28,6 +28,7 @@ from tivm_core.modules.ingestion import (
     profile_service,
     publication_service,
     scanner_report_service,
+    tenant_mapping_service,
 )
 from tivm_core.modules.ingestion import json_import_service as service
 from tivm_core.modules.ingestion import service as ingestion_service
@@ -45,6 +46,11 @@ from tivm_core.modules.ingestion.http_models import (
     IntakeArtifactResponse,
     IntakeFormatPolicyResponse,
     IntakePolicyResponse,
+    MappingActionRequest,
+    MappingActivationResponse,
+    MappingContextResponse,
+    MappingDryRunIssueResponse,
+    MappingDryRunResponse,
     ProcessImportRequest,
     ProcessImportResponse,
     ProfileFieldListResponse,
@@ -57,6 +63,8 @@ from tivm_core.modules.ingestion.http_models import (
     PublishImportResponse,
     ResolveAssetsRequest,
     ResolveAssetsResponse,
+    RetireMappingRequest,
+    SaveTenantMappingRequest,
     ScannerReportAssetResponse,
     ScannerReportDetailResponse,
     ScannerReportEvidenceCountsResponse,
@@ -78,6 +86,7 @@ from tivm_core.modules.ingestion.http_models import (
     StartProfileRequest,
     TechnicalAccountingResponse,
     TechnicalPreviewResponse,
+    TenantMappingResponse,
 )
 from tivm_core.modules.ingestion.service import IngestionError
 from tivm_core.modules.ingestion.storage import (
@@ -92,6 +101,9 @@ SettingsDependency = Annotated[Settings, Depends(get_settings)]
 CorrelationId = Annotated[UUID, Header(alias="X-Correlation-ID")]
 ReadAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.read"))]
 UploadAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.upload"))]
+MappingAccess = Annotated[
+    TenantAccessContext, Depends(require_capability("imports.mapping.manage"))
+]
 PublishAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.publish"))]
 OriginalDownloadAccess = Annotated[
     TenantAccessContext, Depends(require_capability("imports.original.download"))
@@ -221,6 +233,48 @@ def _profile_run(item: Any, batch: Any, *, replay: bool = False) -> ProfileRunRe
         finished_at=item.finished_at,
         version_no=item.version_no,
         replay=replay,
+    )
+
+
+def _tenant_mapping(item: Any) -> TenantMappingResponse:
+    return TenantMappingResponse(
+        id=item.id,
+        source_contract_id=item.source_contract_id,
+        format_kind=item.format_kind,
+        structural_signature_version=item.structural_signature_version,
+        structural_signature_sha256=item.structural_signature_sha256.hex(),
+        mapping_key=item.mapping_key,
+        version=item.version,
+        descriptor_schema_version=item.descriptor_schema_version,
+        descriptor=item.descriptor,
+        descriptor_sha256=item.descriptor_sha256.hex(),
+        normalized_schema_version=item.normalized_schema_version,
+        status=item.status,
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+        activated_at=item.activated_at,
+        retired_at=item.retired_at,
+        version_no=item.version_no,
+    )
+
+
+def _dry_run(item: tenant_mapping_service.DryRunResult) -> MappingDryRunResponse:
+    return MappingDryRunResponse(
+        sampled=item.sampled,
+        valid=item.valid,
+        invalid=item.invalid,
+        warning_count=item.warning_count,
+        error_count=item.error_count,
+        record_count=item.record_count,
+        issues=tuple(
+            MappingDryRunIssueResponse(
+                code=code,
+                field_path=field_path,
+                safe_message=safe_message,
+                severity="WARNING" if warning else "ERROR",
+            )
+            for code, field_path, safe_message, warning in item.issues
+        ),
     )
 
 
@@ -636,6 +690,153 @@ def import_profile_summary(
     )
 
 
+@router.get("/imports/{import_id}/mapping", response_model=MappingContextResponse)
+def import_mapping_context(
+    import_id: UUID, response: Response, db: DatabaseSession, access: ReadAccess
+) -> MappingContextResponse:
+    try:
+        context = tenant_mapping_service.get_mapping_context(db, access, import_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return MappingContextResponse(
+        import_id=context.batch.id,
+        batch_state=context.batch.state,
+        batch_version=context.batch.version_no,
+        source_contract_id=context.batch.source_contract_id,
+        source_instance_id=context.batch.source_instance_id,
+        mapping=(_tenant_mapping(context.mapping) if context.mapping is not None else None),
+        exact_signature_reused=(context.mapping is not None and context.mapping.status == "ACTIVE"),
+        can_process=(
+            context.batch.state == "PROFILED"
+            and context.mapping is not None
+            and context.mapping.status == "ACTIVE"
+            and context.batch.source_instance_id is not None
+        ),
+    )
+
+
+@router.put("/imports/{import_id}/mapping", response_model=TenantMappingResponse)
+def save_import_mapping(
+    import_id: UUID,
+    payload: SaveTenantMappingRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: MappingAccess,
+    correlation_id: CorrelationId,
+) -> TenantMappingResponse:
+    del correlation_id
+    try:
+        mapping = tenant_mapping_service.save_draft(
+            db,
+            access,
+            import_id=import_id,
+            expected_batch_version=payload.expected_batch_version,
+            mapping_key=payload.mapping_key,
+            normalized_schema_version=payload.normalized_schema_version,
+            descriptor_payload=payload.descriptor,
+            mapping_id=payload.mapping_id,
+            expected_mapping_version=payload.expected_mapping_version,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _tenant_mapping(mapping)
+
+
+@router.post(
+    "/imports/{import_id}/mapping/{mapping_id}/validate",
+    response_model=MappingDryRunResponse,
+)
+def validate_import_mapping(
+    import_id: UUID,
+    mapping_id: UUID,
+    response: Response,
+    db: DatabaseSession,
+    access: MappingAccess,
+    settings: SettingsDependency,
+    correlation_id: CorrelationId,
+) -> MappingDryRunResponse:
+    del correlation_id
+    storage = LocalArtifactStorage(
+        settings.artifact_storage_dir, maximum_bytes=settings.artifact_upload_max_bytes
+    )
+    try:
+        result = tenant_mapping_service.dry_run_mapping(
+            db,
+            access,
+            import_id=import_id,
+            mapping_id=mapping_id,
+            storage=storage,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _dry_run(result)
+
+
+@router.post(
+    "/imports/{import_id}/mapping/{mapping_id}/activate",
+    response_model=MappingActivationResponse,
+)
+def activate_import_mapping(
+    import_id: UUID,
+    mapping_id: UUID,
+    payload: MappingActionRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: MappingAccess,
+    settings: SettingsDependency,
+    correlation_id: CorrelationId,
+) -> MappingActivationResponse:
+    del correlation_id
+    storage = LocalArtifactStorage(
+        settings.artifact_storage_dir, maximum_bytes=settings.artifact_upload_max_bytes
+    )
+    try:
+        mapping, dry_run, batch = tenant_mapping_service.activate_mapping(
+            db,
+            access,
+            import_id=import_id,
+            mapping_id=mapping_id,
+            expected_batch_version=payload.expected_batch_version,
+            expected_mapping_version=payload.expected_mapping_version,
+            storage=storage,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return MappingActivationResponse(
+        mapping=_tenant_mapping(mapping),
+        dry_run=_dry_run(dry_run),
+        import_state=batch.state,
+        import_version=batch.version_no,
+    )
+
+
+@router.post("/mappings/{mapping_id}/retire", response_model=TenantMappingResponse)
+def retire_import_mapping(
+    mapping_id: UUID,
+    payload: RetireMappingRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: MappingAccess,
+    correlation_id: CorrelationId,
+) -> TenantMappingResponse:
+    del correlation_id
+    try:
+        mapping = tenant_mapping_service.retire_mapping(
+            db,
+            access,
+            mapping_id=mapping_id,
+            expected_mapping_version=payload.expected_mapping_version,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _tenant_mapping(mapping)
+
+
 @router.post("/imports/{import_id}/process", response_model=ProcessImportResponse)
 def process_import(
     import_id: UUID,
@@ -650,7 +851,7 @@ def process_import(
         settings.artifact_storage_dir, maximum_bytes=settings.artifact_upload_max_bytes
     )
     try:
-        result = known_contract_processing.process_known_import(
+        result = known_contract_processing.process_import(
             db,
             access,
             import_id=import_id,
@@ -706,6 +907,23 @@ def import_technical_preview(
         severity_counts=preview.severity_counts,
         accounting=TechnicalAccountingResponse.model_validate(
             preview.accounting, from_attributes=True
+        ),
+        snapshot_id=(preview.snapshot.id if preview.snapshot is not None else None),
+        snapshot_state=(preview.snapshot.state if preview.snapshot is not None else None),
+        snapshot_sha256=(
+            preview.snapshot.snapshot_sha256.hex() if preview.snapshot is not None else None
+        ),
+        mapping_version_id=(
+            preview.snapshot.mapping_version_id if preview.snapshot is not None else None
+        ),
+        tenant_mapping_version_id=(
+            preview.snapshot.tenant_mapping_version_id if preview.snapshot is not None else None
+        ),
+        normalization_key=(
+            preview.snapshot.normalization_key if preview.snapshot is not None else None
+        ),
+        normalization_version=(
+            preview.snapshot.normalization_version if preview.snapshot is not None else None
         ),
     )
 

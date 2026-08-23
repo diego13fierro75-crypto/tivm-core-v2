@@ -38,6 +38,7 @@ from tivm_core.modules.source_management.models import (
     MappingVersion,
     SourceInstance,
     SourceSystem,
+    TenantMappingVersion,
 )
 
 
@@ -98,6 +99,13 @@ def validate_and_stage_record(
     if run.mapping_version_id is not None:
         mapping_version = session.scalar(
             sa.select(MappingVersion.version).where(MappingVersion.id == run.mapping_version_id)
+        )
+    elif run.tenant_mapping_version_id is not None:
+        mapping_version = session.scalar(
+            sa.select(TenantMappingVersion.version).where(
+                TenantMappingVersion.tenant_id == access.tenant_id,
+                TenantMappingVersion.id == run.tenant_mapping_version_id,
+            )
         )
     if record.source_system != source_system or record.source_namespace != instance.namespace:
         raise InvalidIngestionInput("normalized source authority differs from the batch")

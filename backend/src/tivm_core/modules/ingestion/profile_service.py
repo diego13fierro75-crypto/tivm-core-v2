@@ -53,6 +53,7 @@ from tivm_core.modules.ingestion.storage import (
     ArtifactIntegrityError,
     LocalArtifactStorage,
 )
+from tivm_core.modules.ingestion.tenant_mapping_service import bind_profile_scope
 
 COMMAND_TYPE = "PROFILE_IMPORT_V1"
 MAX_PAGE_SIZE = 100
@@ -424,6 +425,14 @@ def profile_import(
         return ProfileResult(batch, run, False)
     _persist_document(session, access, run=run, document=document)
     batch.total_records = document.record_count
+    generic_processable = bind_profile_scope(
+        session,
+        access,
+        batch=batch,
+        artifact=artifact,
+        profile=run,
+        content=content,
+    )
     previous = str(batch.state)
     transition_batch(
         session,
@@ -442,7 +451,7 @@ def profile_import(
         new=BatchState.PROFILED,
         run_id=run.id,
     )
-    if artifact.detection_outcome == "PROFILING_ONLY":
+    if artifact.detection_outcome == "PROFILING_ONLY" and not generic_processable:
         previous = str(batch.state)
         transition_batch(
             session,

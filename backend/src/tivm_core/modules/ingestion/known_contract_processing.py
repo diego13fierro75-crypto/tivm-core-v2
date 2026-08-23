@@ -26,6 +26,7 @@ from tivm_core.modules.ingestion.models import (
     ProfileRun,
     StagingIssue,
     StagingRecord,
+    TechnicalSnapshot,
 )
 from tivm_core.modules.ingestion.parser_runs import finish_parser_run, start_parser_run
 from tivm_core.modules.ingestion.service import (
@@ -58,8 +59,21 @@ from tivm_core.modules.ingestion.states import (
     ValidationState,
 )
 from tivm_core.modules.ingestion.storage import ArtifactIntegrityError, LocalArtifactStorage
+from tivm_core.modules.ingestion.technical_snapshot import (
+    create_technical_snapshot,
+    get_current_snapshot,
+)
+from tivm_core.modules.ingestion.tenant_mapping import (
+    MappingDescriptorV1,
+    MappingDslError,
+    extract_generic_records,
+    map_generic_records,
+)
 from tivm_core.modules.ingestion.validation_service import validate_and_stage_record
 from tivm_core.modules.source_management.builtin import (
+    GENERIC_CONTRACTS,
+    GENERIC_FILE_SOURCE_CODE,
+    GENERIC_FILE_SOURCE_SYSTEM_ID,
     GREENBONE_GVM_XML_CONTRACT_DESCRIPTOR_SHA256,
     GREENBONE_GVM_XML_MAPPING_DESCRIPTOR_SHA256,
     GREENBONE_GVM_XML_MAPPING_VERSION_ID,
@@ -88,9 +102,11 @@ from tivm_core.modules.source_management.models import (
     SourceInstanceStatus,
     SourceSystem,
     SourceSystemStatus,
+    TenantMappingVersion,
 )
 
 COMMAND_TYPE = "PROCESS_KNOWN_IMPORT_V1"
+GENERIC_COMMAND_TYPE = "PROCESS_TENANT_MAPPED_IMPORT_V1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +151,74 @@ _REGISTRY = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class _GenericContract:
+    source_code: str
+    format_kind: str
+    parser_key: str
+    parser_version: str
+    mapping: TenantMappingVersion
+    instance: SourceInstance
+
+
+def _generic_catalog(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    batch: ImportBatch,
+    artifact: IngestionArtifact,
+    profile: ProfileRun,
+) -> _GenericContract:
+    expected = GENERIC_CONTRACTS.get(artifact.detected_format_kind)
+    if expected is None or batch.source_contract_id != expected[0]:
+        raise InvalidBatchTransition("generic source contract is incompatible")
+    row = session.execute(
+        sa.select(SourceInstance, SourceContract, SourceSystem)
+        .join(SourceContract, SourceContract.id == SourceInstance.source_contract_id)
+        .join(SourceSystem, SourceSystem.id == SourceInstance.source_system_id)
+        .where(
+            SourceInstance.tenant_id == access.tenant_id,
+            SourceInstance.id == batch.source_instance_id,
+        )
+    ).one_or_none()
+    if row is None:
+        raise IngestionNotFound("source instance not found")
+    instance, contract, source_system = row
+    mapping = session.scalar(
+        sa.select(TenantMappingVersion).where(
+            TenantMappingVersion.tenant_id == access.tenant_id,
+            TenantMappingVersion.id == batch.tenant_mapping_version_id,
+            TenantMappingVersion.source_contract_id == contract.id,
+            TenantMappingVersion.status == MappingVersionStatus.ACTIVE,
+        )
+    )
+    if (
+        mapping is None
+        or source_system.id != GENERIC_FILE_SOURCE_SYSTEM_ID
+        or source_system.code != GENERIC_FILE_SOURCE_CODE
+        or source_system.status != SourceSystemStatus.ACTIVE
+        or contract.status != SourceContractStatus.ACTIVE
+        or contract.id != expected[0]
+        or contract.contract_code != expected[1]
+        or contract.format_kind != artifact.detected_format_kind
+        or contract.parser_key != "generic-declarative"
+        or contract.parser_version != "1.0.0"
+        or instance.status != SourceInstanceStatus.ACTIVE
+        or profile.format_kind != mapping.format_kind
+        or profile.structural_signature_version != mapping.structural_signature_version
+        or profile.structural_signature_sha256 != mapping.structural_signature_sha256
+    ):
+        raise InvalidBatchTransition("tenant mapping is inactive or incompatible")
+    return _GenericContract(
+        source_system.code,
+        artifact.detected_format_kind,
+        contract.parser_key,
+        contract.parser_version,
+        mapping,
+        instance,
+    )
+
+
 class _ParserIssue(Protocol):
     code: str
     field_path: str
@@ -174,6 +258,7 @@ class TechnicalPreview:
     sanitized_evidence_records: int
     severity_counts: dict[str, int]
     accounting: TechnicalAccounting
+    snapshot: TechnicalSnapshot | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +267,7 @@ class ProcessResult:
     parser_run: ParserRun | None
     replay: bool
     safe_error_code: str | None = None
+    snapshot: TechnicalSnapshot | None = None
 
 
 def _event(
@@ -342,6 +428,7 @@ def _stage_parser_error(
     batch: ImportBatch,
     run: ParserRun,
     parsed: _ParsedRecord,
+    issue_phase: IssuePhase = IssuePhase.PARSE,
 ) -> None:
     code = parsed.issues[0].code if parsed.issues else "PARSER_RECORD_REJECTED"
     record = add_staging_record(
@@ -377,7 +464,7 @@ def _stage_parser_error(
             access,
             batch_id=batch.id,
             staging_record_id=record.id,
-            phase=IssuePhase.PARSE,
+            phase=issue_phase,
             issue_code=issue.code,
             severity=IssueSeverity.WARNING if issue.warning else IssueSeverity.ERROR,
             field_path=issue.field_path,
@@ -393,10 +480,18 @@ def _stage_records(
     batch: ImportBatch,
     run: ParserRun,
     records: tuple[_ParsedRecord, ...],
+    generic: bool = False,
 ) -> None:
     for parsed in records:
         if parsed.normalized is None:
-            _stage_parser_error(session, access, batch=batch, run=run, parsed=parsed)
+            _stage_parser_error(
+                session,
+                access,
+                batch=batch,
+                run=run,
+                parsed=parsed,
+                issue_phase=IssuePhase.MAP if generic else IssuePhase.PARSE,
+            )
             continue
         staged, _ = validate_and_stage_record(
             session,
@@ -413,7 +508,13 @@ def _stage_records(
                 access,
                 batch_id=batch.id,
                 staging_record_id=staged.id,
-                phase=IssuePhase.PARSE,
+                phase=(
+                    IssuePhase.NORMALIZE
+                    if generic and issue.code == "FIELD_NOT_PROMOTED_BY_SCHEMA"
+                    else IssuePhase.MAP
+                    if generic
+                    else IssuePhase.PARSE
+                ),
                 issue_code=issue.code,
                 severity=IssueSeverity.WARNING if issue.warning else IssueSeverity.ERROR,
                 field_path=issue.field_path,
@@ -530,7 +631,7 @@ def _fail_parser(
     return ProcessResult(batch, run, False, safe_error_code)
 
 
-def process_known_import(
+def process_import(
     session: Session,
     access: TenantAccessContext,
     *,
@@ -540,7 +641,7 @@ def process_known_import(
     storage: LocalArtifactStorage,
     maximum_records: int,
 ) -> ProcessResult:
-    """Parsea y valida un contrato builtin sin custodiar ni publicar nuevamente."""
+    """Parsea y valida contratos builtin o tenant-mapped sin custodiar ni publicar."""
     _require_transaction(session)
     lock_command_correlation(session, access, correlation_id)
     row = session.execute(
@@ -559,9 +660,11 @@ def process_known_import(
         raise IngestionNotFound("import not found")
     batch, artifact = row
     profile = _latest_profile_run(session, access, batch.id)
+    is_generic = batch.tenant_mapping_version_id is not None
+    command_type = GENERIC_COMMAND_TYPE if is_generic else COMMAND_TYPE
     request_fingerprint = fingerprint_payload(
         {
-            "command": COMMAND_TYPE,
+            "command": command_type,
             "import_id": str(batch.id),
             "expected_version": expected_version,
             "artifact_sha256": artifact.sha256.hex(),
@@ -573,22 +676,34 @@ def process_known_import(
             ),
             "source_instance_id": str(batch.source_instance_id),
             "source_contract_id": str(batch.source_contract_id),
+            "tenant_mapping_version_id": (
+                str(batch.tenant_mapping_version_id)
+                if batch.tenant_mapping_version_id is not None
+                else None
+            ),
         }
     )
     receipt = session.get(CommandReceipt, (access.tenant_id, correlation_id))
     if receipt is not None:
         if (
-            receipt.command_type != COMMAND_TYPE
+            receipt.command_type != command_type
             or receipt.request_fingerprint != request_fingerprint
             or receipt.fingerprint_version != 1
             or receipt.result_id != batch.id
         ):
             raise CorrelationConflict("correlation id was used by a different command")
+        replay_snapshot = None
+        if batch.state == BatchState.TECHNICAL_PREVIEW_READY:
+            try:
+                replay_snapshot = get_current_snapshot(session, access, batch.id)
+            except IngestionNotFound:
+                replay_snapshot = None
         return ProcessResult(
             batch,
             _latest_parser_run(session, access, batch.id),
             True,
             batch.last_error_code,
+            replay_snapshot,
         )
     if batch.version_no != expected_version:
         raise IngestionVersionConflict("import version changed")
@@ -598,15 +713,23 @@ def process_known_import(
         raise InvalidBatchTransition("import is not ready for known processing")
     if artifact.status != ArtifactStatus.STORED:
         raise InvalidBatchTransition("artifact is not available for processing")
-    if (
-        profile.state != ProfileRunState.SUCCEEDED
-        or profile.artifact_sha256 != artifact.sha256
-        or profile.record_count != batch.total_records
-    ):
+    if profile.state != ProfileRunState.SUCCEEDED or profile.artifact_sha256 != artifact.sha256:
         raise InvalidBatchTransition("successful compatible profile is required")
-    definition, instance, mapping = _catalog(
-        session, access, batch=batch, artifact=artifact, profile=profile
-    )
+    if not is_generic and profile.record_count != batch.total_records:
+        raise InvalidBatchTransition("successful compatible profile is required")
+    generic_definition: _GenericContract | None = None
+    definition: _KnownContract | None = None
+    mapping: MappingVersion | TenantMappingVersion
+    if is_generic:
+        generic_definition = _generic_catalog(
+            session, access, batch=batch, artifact=artifact, profile=profile
+        )
+        mapping = generic_definition.mapping
+        instance = generic_definition.instance
+    else:
+        definition, instance, mapping = _catalog(
+            session, access, batch=batch, artifact=artifact, profile=profile
+        )
     if _latest_parser_run(session, access, batch.id) is not None:
         raise InvalidBatchTransition("import already has a parser run")
     staged_count = session.scalar(
@@ -623,7 +746,7 @@ def process_known_import(
         session,
         access,
         correlation_id=correlation_id,
-        command_type=COMMAND_TYPE,
+        command_type=command_type,
         request_fingerprint=request_fingerprint,
         batch_id=batch.id,
         result_type="IMPORT_BATCH",
@@ -652,7 +775,8 @@ def process_known_import(
         access,
         batch_id=batch.id,
         run_sequence=1,
-        mapping_version_id=mapping.id,
+        mapping_version_id=(mapping.id if not is_generic else None),
+        tenant_mapping_version_id=(mapping.id if is_generic else None),
     )
     sequence = _transition(
         session,
@@ -665,7 +789,45 @@ def process_known_import(
         actor_kind=ActorKind.HUMAN,
     )
     try:
-        if definition.parser_key == GREENBONE_GVM_XML_PARSER_KEY:
+        if generic_definition is not None:
+            try:
+                descriptor = MappingDescriptorV1.model_validate(
+                    generic_definition.mapping.descriptor
+                )
+                generic_records = extract_generic_records(
+                    content,
+                    format_kind=generic_definition.format_kind,
+                    profile_summary=profile.summary,
+                    descriptor=descriptor,
+                )
+                records = map_generic_records(
+                    generic_records,
+                    descriptor=descriptor,
+                    normalized_schema_version=generic_definition.mapping.normalized_schema_version,
+                    source_system=generic_definition.source_code,
+                    source_namespace=generic_definition.instance.namespace,
+                    mapping_version=generic_definition.mapping.version,
+                )
+            except (MappingDslError, ValueError) as exc:
+                code = (
+                    exc.code if isinstance(exc, MappingDslError) else "MAPPING_DESCRIPTOR_INVALID"
+                )
+                message = (
+                    exc.safe_message
+                    if isinstance(exc, MappingDslError)
+                    else "Tenant mapping descriptor is invalid."
+                )
+                return _fail_parser(
+                    session,
+                    access,
+                    batch=batch,
+                    run=run,
+                    correlation_id=correlation_id,
+                    sequence=sequence,
+                    safe_error_code=code,
+                    safe_message=message,
+                )
+        elif definition is not None and definition.parser_key == GREENBONE_GVM_XML_PARSER_KEY:
             envelope = parse_greenbone_gvm_xml_v1_content(
                 content,
                 source_namespace=instance.namespace,
@@ -683,7 +845,7 @@ def process_known_import(
                 safe_message="Greenbone import quality metrics were recorded.",
                 details=asdict(envelope.metrics),
             )
-        elif definition.parser_key == TIVM_JSON_PARSER_KEY:
+        elif definition is not None and definition.parser_key == TIVM_JSON_PARSER_KEY:
             json_envelope = parse_json_tivm_v1(
                 content,
                 source_namespace=instance.namespace,
@@ -704,7 +866,8 @@ def process_known_import(
             safe_error_code=exc.code,
             safe_message=exc.safe_message,
         )
-    if len(records) != profile.record_count:
+    expected_records = batch.total_records if is_generic else profile.record_count
+    if len(records) != expected_records:
         return _fail_parser(
             session,
             access,
@@ -734,7 +897,14 @@ def process_known_import(
         new_state=BatchState.VALIDATING,
         parser_run_id=run.id,
     )
-    _stage_records(session, access, batch=batch, run=run, records=records)
+    _stage_records(
+        session,
+        access,
+        batch=batch,
+        run=run,
+        records=records,
+        generic=is_generic,
+    )
     staging_count = session.scalar(
         sa.select(sa.func.count())
         .select_from(StagingRecord)
@@ -744,7 +914,7 @@ def process_known_import(
         )
     )
     if not (
-        profile.record_count
+        expected_records
         == batch.total_records
         == run.total_records
         == staging_count
@@ -752,6 +922,14 @@ def process_known_import(
     ):
         raise InvalidBatchTransition("technical record accounting did not reconcile")
     finish_parser_run(session, access, parser_run_id=run.id, state=ParserRunState.SUCCEEDED)
+    snapshot = create_technical_snapshot(
+        session,
+        access,
+        batch=batch,
+        artifact=artifact,
+        profile=profile,
+        parser_run=run,
+    )
     sequence = _transition(
         session,
         access,
@@ -770,7 +948,11 @@ def process_known_import(
         new_state=BatchState.TECHNICAL_PREVIEW_READY,
         parser_run_id=run.id,
     )
-    return ProcessResult(batch, run, False)
+    return ProcessResult(batch, run, False, snapshot=snapshot)
+
+
+# Compatibilidad interna con las pruebas y callers cerrados de FASE 2C.
+process_known_import = process_import
 
 
 def get_technical_preview(
@@ -791,6 +973,10 @@ def get_technical_preview(
     run = _latest_parser_run(session, access, import_id)
     if run is None or run.state != ParserRunState.SUCCEEDED:
         raise InvalidBatchTransition("successful parser run is required")
+    try:
+        snapshot = get_current_snapshot(session, access, import_id)
+    except IngestionNotFound:
+        snapshot = None
 
     parser_error = StagingRecord.normalized_payload.op("?")("parser_error")
     informational = (
@@ -849,12 +1035,23 @@ def get_technical_preview(
         for key in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
     }
     accounting = TechnicalAccounting(
-        profile_records=profile.record_count,
+        profile_records=(
+            batch.total_records
+            if run.tenant_mapping_version_id is not None
+            else profile.record_count
+        ),
         batch_records=batch.total_records,
         parser_records=run.total_records,
         staging_records=staging_count,
         reconciled=(
-            profile.record_count == batch.total_records == run.total_records == staging_count
+            (
+                batch.total_records
+                if run.tenant_mapping_version_id is not None
+                else profile.record_count
+            )
+            == batch.total_records
+            == run.total_records
+            == staging_count
         ),
     )
     if not accounting.reconciled:
@@ -873,4 +1070,5 @@ def get_technical_preview(
         sanitized_evidence_records=sanitized_count,
         severity_counts=severity_counts,
         accounting=accounting,
+        snapshot=snapshot,
     )

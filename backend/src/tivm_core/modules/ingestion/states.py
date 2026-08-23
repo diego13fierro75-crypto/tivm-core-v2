@@ -117,6 +117,12 @@ class ProfileRunState(StrEnum):
     SUPERSEDED = "SUPERSEDED"
 
 
+class TechnicalSnapshotState(StrEnum):
+    CURRENT = "CURRENT"
+    SUPERSEDED = "SUPERSEDED"
+    INVALIDATED = "INVALIDATED"
+
+
 class ExecutorKind(StrEnum):
     HUMAN = "HUMAN"
     SYSTEM = "SYSTEM"
@@ -162,7 +168,7 @@ ALLOWED_BATCH_TRANSITIONS: dict[BatchState, frozenset[BatchState]] = {
         }
     ),
     BatchState.AWAITING_MAPPING: frozenset(
-        {BatchState.PARSING, BatchState.CANCELLED_BEFORE_PUBLISH}
+        {BatchState.PROFILED, BatchState.PARSING, BatchState.CANCELLED_BEFORE_PUBLISH}
     ),
     BatchState.PARSING: frozenset({BatchState.PARSED, BatchState.FAILED_BEFORE_PUBLISH}),
     BatchState.PARSED: frozenset({BatchState.VALIDATING, BatchState.FAILED_BEFORE_PUBLISH}),

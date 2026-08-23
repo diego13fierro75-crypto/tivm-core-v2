@@ -5,12 +5,17 @@ import type {
   ImportProfileRun,
   ImportProfileSummary,
   IntakePolicy,
+  MappingActivation,
+  MappingContext,
+  MappingDescriptor,
+  MappingDryRun,
   ProcessImportResult,
   ScannerIssueListResponse,
   ScannerRecordListResponse,
   ScannerReportDetail,
   ScannerReportListResponse,
   SourceCandidateListResponse,
+  TenantMapping,
   TechnicalPreview,
 } from "../api/contracts";
 import { ApiError } from "../api/errors";
@@ -168,6 +173,99 @@ export function listImportProfileFields(
     `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/profile/fields${buildQuery({ limit: 50, cursor })}`,
     signal,
   );
+}
+
+export function getImportMapping(
+  tenantId: string,
+  importId: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<MappingContext>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/mapping`,
+    signal,
+  );
+}
+
+export async function saveImportMapping(
+  tenantId: string,
+  importId: string,
+  input: {
+    expectedBatchVersion: number;
+    mappingId?: string;
+    expectedMappingVersion?: number;
+    mappingKey: string;
+    normalizedSchemaVersion: number;
+    descriptor: MappingDescriptor;
+  },
+): Promise<TenantMapping> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/mapping`,
+    {
+      method: "PUT",
+      headers: jsonHeaders({
+        "X-CSRF-Token": csrf,
+        "X-Correlation-ID": crypto.randomUUID(),
+      }),
+      body: JSON.stringify({
+        expected_batch_version: input.expectedBatchVersion,
+        mapping_id: input.mappingId,
+        expected_mapping_version: input.expectedMappingVersion,
+        mapping_key: input.mappingKey,
+        normalized_schema_version: input.normalizedSchemaVersion,
+        descriptor: input.descriptor,
+      }),
+    },
+  );
+  return (await response.json()) as TenantMapping;
+}
+
+export async function validateImportMapping(
+  tenantId: string,
+  importId: string,
+  mappingId: string,
+): Promise<MappingDryRun> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/mapping/${encodeURIComponent(mappingId)}/validate`,
+    {
+      method: "POST",
+      headers: jsonHeaders({
+        "X-CSRF-Token": csrf,
+        "X-Correlation-ID": crypto.randomUUID(),
+      }),
+      body: JSON.stringify({}),
+    },
+  );
+  return (await response.json()) as MappingDryRun;
+}
+
+export async function activateImportMapping(
+  tenantId: string,
+  importId: string,
+  mappingId: string,
+  expectedBatchVersion: number,
+  expectedMappingVersion: number,
+): Promise<MappingActivation> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/mapping/${encodeURIComponent(mappingId)}/activate`,
+    {
+      method: "POST",
+      headers: jsonHeaders({
+        "X-CSRF-Token": csrf,
+        "X-Correlation-ID": crypto.randomUUID(),
+      }),
+      body: JSON.stringify({
+        expected_batch_version: expectedBatchVersion,
+        expected_mapping_version: expectedMappingVersion,
+      }),
+    },
+  );
+  return (await response.json()) as MappingActivation;
 }
 
 export async function processImport(

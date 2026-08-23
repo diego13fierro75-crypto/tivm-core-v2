@@ -15,7 +15,11 @@ from tivm_core.modules.ingestion.service import (
     _require_transaction,
 )
 from tivm_core.modules.ingestion.states import ExecutorKind, ParserRunState
-from tivm_core.modules.source_management.models import MappingVersion, SourceContract
+from tivm_core.modules.source_management.models import (
+    MappingVersion,
+    SourceContract,
+    TenantMappingVersion,
+)
 
 
 def start_parser_run(
@@ -25,6 +29,7 @@ def start_parser_run(
     batch_id: UUID,
     run_sequence: int,
     mapping_version_id: UUID | None = None,
+    tenant_mapping_version_id: UUID | None = None,
     executor_kind: ExecutorKind = ExecutorKind.HUMAN,
 ) -> ParserRun:
     _require_transaction(session)
@@ -46,7 +51,10 @@ def start_parser_run(
     if row is None:
         raise IngestionNotFound("batch not found")
     batch, artifact_sha256, contract = row
+    if mapping_version_id is not None and tenant_mapping_version_id is not None:
+        raise InvalidIngestionInput("parser run cannot use two mapping authorities")
     mapping: MappingVersion | None = None
+    tenant_mapping: TenantMappingVersion | None = None
     if mapping_version_id is not None:
         mapping = session.scalar(
             sa.select(MappingVersion).where(
@@ -59,15 +67,33 @@ def start_parser_run(
             raise IngestionNotFound("active mapping version not found")
         if mapping.normalized_schema_version != contract.normalized_schema_version:
             raise InvalidIngestionInput("mapping and contract schema versions differ")
+    if tenant_mapping_version_id is not None:
+        tenant_mapping = session.scalar(
+            sa.select(TenantMappingVersion).where(
+                TenantMappingVersion.tenant_id == access.tenant_id,
+                TenantMappingVersion.id == tenant_mapping_version_id,
+                TenantMappingVersion.source_contract_id == contract.id,
+                TenantMappingVersion.status == "ACTIVE",
+            )
+        )
+        if tenant_mapping is None:
+            raise IngestionNotFound("active tenant mapping version not found")
+        if batch.tenant_mapping_version_id != tenant_mapping.id:
+            raise InvalidIngestionInput("batch and parser tenant mappings differ")
     run = ParserRun(
         tenant_id=access.tenant_id,
         batch_id=batch.id,
         run_sequence=run_sequence,
         source_contract_id=contract.id,
         mapping_version_id=mapping.id if mapping else None,
+        tenant_mapping_version_id=tenant_mapping.id if tenant_mapping else None,
         parser_key=contract.parser_key,
         parser_version=contract.parser_version,
-        normalized_schema_version=contract.normalized_schema_version,
+        normalized_schema_version=(
+            tenant_mapping.normalized_schema_version
+            if tenant_mapping
+            else contract.normalized_schema_version
+        ),
         artifact_sha256=artifact_sha256,
         executor_kind=executor_kind,
         executor_principal_id=(

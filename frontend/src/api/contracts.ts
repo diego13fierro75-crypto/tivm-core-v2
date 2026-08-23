@@ -409,6 +409,78 @@ export type ImportProfileSummary = {
   issue_error_count: number;
 };
 
+export type MappingTransform = {
+  op: string;
+  delimiter?: string;
+  format?: string;
+};
+
+export type MappingRule = {
+  source: string;
+  target: string;
+  required: boolean;
+  transforms: MappingTransform[];
+};
+
+export type MappingDescriptor = {
+  dsl_version: 1;
+  record_path?: string;
+  rules: MappingRule[];
+};
+
+export type TenantMapping = {
+  id: string;
+  source_contract_id: string;
+  format_kind: string;
+  structural_signature_version: number;
+  structural_signature_sha256: string;
+  mapping_key: string;
+  version: number;
+  descriptor_schema_version: number;
+  descriptor: MappingDescriptor;
+  descriptor_sha256: string;
+  normalized_schema_version: number;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  activated_at: string | null;
+  retired_at: string | null;
+  version_no: number;
+};
+
+export type MappingContext = {
+  import_id: string;
+  batch_state: string;
+  batch_version: number;
+  source_contract_id: string | null;
+  source_instance_id: string | null;
+  mapping: TenantMapping | null;
+  exact_signature_reused: boolean;
+  can_process: boolean;
+};
+
+export type MappingDryRun = {
+  sampled: number;
+  valid: number;
+  invalid: number;
+  warning_count: number;
+  error_count: number;
+  record_count: number;
+  issues: Array<{
+    code: string;
+    field_path: string | null;
+    safe_message: string;
+    severity: string;
+  }>;
+};
+
+export type MappingActivation = {
+  mapping: TenantMapping;
+  dry_run: MappingDryRun;
+  import_state: string;
+  import_version: number;
+};
+
 export type ProcessImportResult = {
   import_id: string;
   state: string;
@@ -441,6 +513,13 @@ export type TechnicalPreview = {
     staging_records: number;
     reconciled: boolean;
   };
+  snapshot_id: string | null;
+  snapshot_state: string | null;
+  snapshot_sha256: string | null;
+  mapping_version_id: string | null;
+  tenant_mapping_version_id: string | null;
+  normalization_key: string | null;
+  normalization_version: string | null;
   historical_comparison: "PENDING";
 };
 

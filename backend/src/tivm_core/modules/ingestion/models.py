@@ -23,6 +23,7 @@ from tivm_core.modules.ingestion.states import (
     ProfileRunState,
     PublicationState,
     ResolutionState,
+    TechnicalSnapshotState,
     ValidationState,
 )
 
@@ -201,6 +202,16 @@ class ImportBatch(Base):
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
+            ["tenant_id", "tenant_mapping_version_id", "source_contract_id"],
+            [
+                "source.tenant_mapping_versions.tenant_id",
+                "source.tenant_mapping_versions.id",
+                "source.tenant_mapping_versions.source_contract_id",
+            ],
+            name="fk_import_batches_tenant_mapping_contract",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
             ["requested_by_principal_id"],
             ["iam.principals.id"],
             name="fk_import_batches_requested_by_principal_id_principals",
@@ -291,6 +302,7 @@ class ImportBatch(Base):
     artifact_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     source_instance_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     source_contract_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    tenant_mapping_version_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     processing_generation: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     state: Mapped[str] = mapped_column(
         sa.String(40), server_default=sa.text("'RECEIVED'"), nullable=False
@@ -1035,16 +1047,31 @@ class ParserRun(Base):
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
+            ["tenant_id", "tenant_mapping_version_id", "source_contract_id"],
+            [
+                "source.tenant_mapping_versions.tenant_id",
+                "source.tenant_mapping_versions.id",
+                "source.tenant_mapping_versions.source_contract_id",
+            ],
+            name="fk_parser_runs_tenant_mapping_contract",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
             ["executor_principal_id"],
             ["iam.principals.id"],
             name="fk_parser_runs_executor_principal_id_principals",
             ondelete="RESTRICT",
         ),
         sa.UniqueConstraint("tenant_id", "id", name="uq_parser_runs_tenant_id_id"),
+        sa.UniqueConstraint("tenant_id", "id", "batch_id", name="uq_parser_runs_tenant_id_batch"),
         sa.UniqueConstraint(
             "tenant_id", "batch_id", "run_sequence", name="uq_parser_runs_batch_sequence"
         ),
         sa.CheckConstraint("run_sequence >= 1", name="run_sequence_gte_1"),
+        sa.CheckConstraint(
+            "NOT (mapping_version_id IS NOT NULL AND tenant_mapping_version_id IS NOT NULL)",
+            name="single_mapping_authority",
+        ),
         sa.CheckConstraint(
             "((parser_key IS NULL AND parser_version IS NULL) OR "
             "(char_length(btrim(parser_key)) BETWEEN 1 AND 128 AND "
@@ -1097,6 +1124,7 @@ class ParserRun(Base):
     run_sequence: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     source_contract_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     mapping_version_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    tenant_mapping_version_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     parser_key: Mapped[str | None] = mapped_column(sa.String(128))
     parser_version: Mapped[str | None] = mapped_column(sa.String(64))
     normalized_schema_version: Mapped[int] = mapped_column(sa.SmallInteger, nullable=False)
@@ -1129,4 +1157,168 @@ class ParserRun(Base):
         current = getattr(self, key, None)
         if current is not None and current != value:
             raise ValueError("parser run identity is immutable")
+        return value
+
+
+class TechnicalSnapshot(Base):
+    """Manifest técnico reproducible; no constituye aprobación del import."""
+
+    __tablename__ = "technical_snapshots"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_technical_snapshots"),
+        sa.ForeignKeyConstraint(
+            ["tenant_id"],
+            ["iam.tenants.id"],
+            name="fk_technical_snapshots_tenant_id_tenants",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "batch_id"],
+            ["ingestion.import_batches.tenant_id", "ingestion.import_batches.id"],
+            name="fk_technical_snapshots_tenant_batch",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "profile_run_id", "batch_id"],
+            [
+                "ingestion.profile_runs.tenant_id",
+                "ingestion.profile_runs.id",
+                "ingestion.profile_runs.batch_id",
+            ],
+            name="fk_technical_snapshots_tenant_profile_batch",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "parser_run_id", "batch_id"],
+            [
+                "ingestion.parser_runs.tenant_id",
+                "ingestion.parser_runs.id",
+                "ingestion.parser_runs.batch_id",
+            ],
+            name="fk_technical_snapshots_tenant_parser_batch",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["mapping_version_id"],
+            ["source.mapping_versions.id"],
+            name="fk_technical_snapshots_mapping_version_id",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "tenant_mapping_version_id"],
+            ["source.tenant_mapping_versions.tenant_id", "source.tenant_mapping_versions.id"],
+            name="fk_technical_snapshots_tenant_mapping_version_id",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["created_by_principal_id"],
+            ["iam.principals.id"],
+            name="fk_technical_snapshots_created_by_principal_id_principals",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint("tenant_id", "id", name="uq_technical_snapshots_tenant_id_id"),
+        sa.UniqueConstraint(
+            "tenant_id", "batch_id", "parser_run_id", name="uq_technical_snapshots_parser_run"
+        ),
+        sa.CheckConstraint("octet_length(artifact_sha256)=32", name="artifact_sha256"),
+        sa.CheckConstraint(
+            "structural_signature_version>=1 AND octet_length(structural_signature_sha256)=32",
+            name="structural_signature",
+        ),
+        sa.CheckConstraint(
+            "num_nonnulls(mapping_version_id,tenant_mapping_version_id)=1",
+            name="mapping_authority",
+        ),
+        sa.CheckConstraint(
+            "octet_length(mapping_descriptor_sha256)=32", name="mapping_descriptor_sha256"
+        ),
+        sa.CheckConstraint(
+            "char_length(btrim(normalization_key)) BETWEEN 1 AND 128",
+            name="normalization_key",
+        ),
+        sa.CheckConstraint(
+            "char_length(btrim(normalization_version)) BETWEEN 1 AND 64",
+            name="normalization_version",
+        ),
+        sa.CheckConstraint(
+            "octet_length(normalization_descriptor_sha256)=32",
+            name="normalization_descriptor_sha256",
+        ),
+        sa.CheckConstraint("normalized_schema_version IN (1,2)", name="normalized_schema_version"),
+        sa.CheckConstraint(
+            "octet_length(staging_manifest_sha256)=32 AND octet_length(issue_manifest_sha256)=32 "
+            "AND octet_length(snapshot_sha256)=32",
+            name="manifest_hashes",
+        ),
+        sa.CheckConstraint(
+            "total_records>=0 AND valid_records>=0 AND invalid_records>=0 "
+            "AND warning_count>=0 AND error_count>=0 "
+            "AND valid_records+invalid_records=total_records",
+            name="counters",
+        ),
+        sa.CheckConstraint(f"state IN ({_quoted(TechnicalSnapshotState)})", name="state"),
+        sa.CheckConstraint("version_no>=1", name="version_no"),
+        sa.Index(
+            "uq_technical_snapshots_current_batch",
+            "tenant_id",
+            "batch_id",
+            unique=True,
+            postgresql_where=sa.text("state='CURRENT'"),
+        ),
+        {"schema": "ingestion"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    profile_run_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    parser_run_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    artifact_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    structural_signature_version: Mapped[int] = mapped_column(sa.SmallInteger, nullable=False)
+    structural_signature_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    parser_key: Mapped[str] = mapped_column(sa.String(128), nullable=False)
+    parser_version: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    mapping_version_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    tenant_mapping_version_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    mapping_descriptor_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    normalization_key: Mapped[str] = mapped_column(sa.String(128), nullable=False)
+    normalization_version: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    normalization_descriptor_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    normalized_schema_version: Mapped[int] = mapped_column(sa.SmallInteger, nullable=False)
+    staging_manifest_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    issue_manifest_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    total_records: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    valid_records: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    invalid_records: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    warning_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    error_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    snapshot_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    state: Mapped[str] = mapped_column(
+        sa.String(16), server_default=sa.text("'CURRENT'"), nullable=False
+    )
+    created_by_principal_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+    lifecycle_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    version_no: Mapped[int] = mapped_column(
+        sa.BigInteger, server_default=sa.text("1"), nullable=False
+    )
+
+    @validates(
+        "id",
+        "tenant_id",
+        "batch_id",
+        "profile_run_id",
+        "parser_run_id",
+        "snapshot_sha256",
+    )
+    def validate_snapshot_identity(self, key: str, value: UUID | bytes) -> UUID | bytes:
+        current = getattr(self, key, None)
+        if current is not None and current != value:
+            raise ValueError("technical snapshot identity and digest are immutable")
         return value

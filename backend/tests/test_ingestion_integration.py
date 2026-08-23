@@ -38,7 +38,11 @@ from tivm_core.modules.ingestion.known_contract_processing import (
     get_technical_preview,
     process_known_import,
 )
-from tivm_core.modules.ingestion.models import ParserRun, StagingRecord
+from tivm_core.modules.ingestion.models import (
+    ParserRun,
+    StagingRecord,
+    TechnicalSnapshot,
+)
 from tivm_core.modules.ingestion.parser_runs import start_parser_run
 from tivm_core.modules.ingestion.profile_service import (
     get_profile_summary,
@@ -46,10 +50,23 @@ from tivm_core.modules.ingestion.profile_service import (
     list_profile_issues,
     profile_import,
 )
-from tivm_core.modules.ingestion.service import create_import_batch, register_artifact_metadata
+from tivm_core.modules.ingestion.service import (
+    IngestionNotFound,
+    create_import_batch,
+    register_artifact_metadata,
+)
 from tivm_core.modules.ingestion.storage import LocalArtifactStorage
+from tivm_core.modules.ingestion.tenant_mapping_service import (
+    activate_mapping,
+    dry_run_mapping,
+    get_mapping_context,
+    retire_mapping,
+    save_draft,
+)
 from tivm_core.modules.ingestion.validation_service import validate_and_stage_record
 from tivm_core.modules.source_management.builtin import (
+    GENERIC_CSV_SOURCE_CONTRACT_ID,
+    GENERIC_FILE_SOURCE_SYSTEM_ID,
     GREENBONE_GVM_XML_SOURCE_CODE,
     GREENBONE_GVM_XML_SOURCE_CONTRACT_ID,
     GREENBONE_GVM_XML_SOURCE_SYSTEM_ID,
@@ -1035,4 +1052,227 @@ def test_known_processing_blocks_tampered_artifact_before_parser(
             )
             == 0
         )
+        transaction.rollback()
+
+
+def test_generic_csv_mapping_reuse_process_snapshot_and_tenant_isolation(
+    database_engines: tuple[Engine, Engine],
+    ingestion_case: IngestionCase,
+    tmp_path: Path,
+) -> None:
+    app_engine, _ = database_engines
+    access_a = TenantAccessContext(
+        principal_id=ingestion_case.principal_id,
+        tenant_id=ingestion_case.tenant_a,
+        tenant_slug="integration-a",
+        tenant_display_name="Integration A",
+        membership_id=uuid4(),
+        authorization_version=1,
+        capability_codes=frozenset({"imports.upload", "imports.read", "imports.mapping.manage"}),
+    )
+    access_b = TenantAccessContext(
+        principal_id=ingestion_case.principal_id,
+        tenant_id=ingestion_case.tenant_b,
+        tenant_slug="integration-b",
+        tenant_display_name="Integration B",
+        membership_id=uuid4(),
+        authorization_version=1,
+        capability_codes=frozenset({"imports.mapping.manage"}),
+    )
+    storage = LocalArtifactStorage(tmp_path / "generic-csv", maximum_bytes=1024 * 1024)
+    content = (
+        b"plugin,ip,title,severity,port,cve,evidence,scanner_extra\n"
+        b"oid-1,192.0.2.10,Finding one,HIGH,443,CVE-2026-10001,safe detail,retained\n"
+        b"oid-2,192.0.2.11,Finding two,LOW,80,CVE-2026-10002,safe detail,retained\n"
+    )
+    descriptor = {
+        "dsl_version": 1,
+        "rules": [
+            {
+                "source": "$[1]",
+                "target": "plugin_id",
+                "required": True,
+                "transforms": [{"op": "trim"}],
+            },
+            {
+                "source": "$[2]",
+                "target": "asset_ip",
+                "required": True,
+                "transforms": [{"op": "trim"}, {"op": "ip"}],
+            },
+            {
+                "source": "$[3]",
+                "target": "finding_name",
+                "required": True,
+                "transforms": [{"op": "trim"}],
+            },
+            {
+                "source": "$[4]",
+                "target": "scanner_severity",
+                "required": False,
+                "transforms": [{"op": "trim"}, {"op": "uppercase"}],
+            },
+            {
+                "source": "$[5]",
+                "target": "port",
+                "required": False,
+                "transforms": [{"op": "trim"}, {"op": "integer"}],
+            },
+            {
+                "source": "$[6]",
+                "target": "cve",
+                "required": False,
+                "transforms": [{"op": "trim"}, {"op": "uppercase"}, {"op": "cve"}],
+            },
+            {
+                "source": "$[7]",
+                "target": "evidence",
+                "required": False,
+                "transforms": [{"op": "trim"}],
+            },
+        ],
+    }
+
+    def create_profiled(session: Session, payload: bytes, filename: str):
+        staged = storage.stage(
+            BytesIO(payload),
+            declared_media_type="text/csv",
+            original_filename=filename,
+            format_kind=None,
+        )
+        intake = create_intake(
+            session,
+            access_a,
+            staged=staged,
+            detection=DetectionResult(
+                format_kind="CSV",
+                detected_media_type="text/csv",
+                outcome="PROFILING_ONLY",
+            ),
+            storage=storage,
+            original_filename=filename,
+            declared_media_type="text/csv",
+            correlation_id=uuid4(),
+        )
+        profiled = profile_import(
+            session,
+            access_a,
+            import_id=intake.batch.id,
+            expected_version=intake.batch.version_no,
+            correlation_id=uuid4(),
+            storage=storage,
+        )
+        return intake, profiled
+
+    with Session(app_engine, expire_on_commit=False) as session:
+        transaction = session.begin()
+        set_tenant_context(session.connection(), ingestion_case.tenant_a)
+        create_source_instance(
+            session,
+            access_a,
+            source_system_id=GENERIC_FILE_SOURCE_SYSTEM_ID,
+            source_contract_id=GENERIC_CSV_SOURCE_CONTRACT_ID,
+            namespace=f"generic-csv-{uuid4().hex[:12]}",
+            display_name="Generic CSV integration",
+        )
+        intake, profiled = create_profiled(session, content, "generic.csv")
+        assert profiled.batch.state == "AWAITING_MAPPING"
+        assert profiled.batch.source_contract_id == GENERIC_CSV_SOURCE_CONTRACT_ID
+        assert profiled.batch.source_instance_id is not None
+
+        mapping = save_draft(
+            session,
+            access_a,
+            import_id=intake.batch.id,
+            expected_batch_version=profiled.batch.version_no,
+            mapping_key="VULNERABILITY_IMPORT",
+            normalized_schema_version=1,
+            descriptor_payload=descriptor,
+        )
+        dry_run = dry_run_mapping(
+            session,
+            access_a,
+            import_id=intake.batch.id,
+            mapping_id=mapping.id,
+            storage=storage,
+        )
+        assert (dry_run.sampled, dry_run.valid, dry_run.invalid) == (2, 2, 0)
+        assert any(issue[0] == "PROFILE_FIELDS_NOT_PROMOTED" for issue in dry_run.issues)
+        mapping, activation_run, batch = activate_mapping(
+            session,
+            access_a,
+            import_id=intake.batch.id,
+            mapping_id=mapping.id,
+            expected_batch_version=profiled.batch.version_no,
+            expected_mapping_version=mapping.version_no,
+            storage=storage,
+        )
+        assert activation_run.valid == 2
+        assert mapping.status == "ACTIVE"
+        assert batch.state == "PROFILED"
+        canonical_before = _canonical_counts(session, ingestion_case.tenant_a)
+        process_correlation = uuid4()
+        process_expected_version = batch.version_no
+
+        processed = process_known_import(
+            session,
+            access_a,
+            import_id=intake.batch.id,
+            expected_version=process_expected_version,
+            correlation_id=process_correlation,
+            storage=storage,
+            maximum_records=10_000,
+        )
+        assert processed.safe_error_code is None
+        assert processed.batch.state == "TECHNICAL_PREVIEW_READY"
+        assert processed.parser_run is not None
+        assert processed.parser_run.mapping_version_id is None
+        assert processed.parser_run.tenant_mapping_version_id == mapping.id
+        snapshot = session.scalar(
+            sa.select(TechnicalSnapshot).where(
+                TechnicalSnapshot.tenant_id == ingestion_case.tenant_a,
+                TechnicalSnapshot.batch_id == intake.batch.id,
+            )
+        )
+        assert snapshot is not None
+        assert snapshot.profile_run_id == profiled.run.id
+        assert snapshot.parser_run_id == processed.parser_run.id
+        assert snapshot.tenant_mapping_version_id == mapping.id
+        assert snapshot.artifact_sha256 == intake.artifact.sha256
+        assert snapshot.structural_signature_sha256 == profiled.run.structural_signature_sha256
+        assert snapshot.normalization_key == "tivm-import-normalization"
+        assert snapshot.staging_manifest_sha256 and snapshot.issue_manifest_sha256
+        preview = get_technical_preview(session, access_a, intake.batch.id)
+        assert preview.snapshot is not None and preview.snapshot.id == snapshot.id
+        assert preview.accounting.reconciled is True
+        assert _canonical_counts(session, ingestion_case.tenant_a) == canonical_before
+        replay = process_known_import(
+            session,
+            access_a,
+            import_id=intake.batch.id,
+            expected_version=process_expected_version,
+            correlation_id=process_correlation,
+            storage=storage,
+            maximum_records=10_000,
+        )
+        assert replay.replay is True
+        assert replay.parser_run is not None and replay.parser_run.id == processed.parser_run.id
+
+        reused_intake, reused_profile = create_profiled(session, content, "same-signature.csv")
+        reused_context = get_mapping_context(session, access_a, reused_intake.batch.id)
+        assert reused_profile.batch.state == "PROFILED"
+        assert reused_context.mapping is not None
+        assert reused_context.mapping.id == mapping.id
+
+        changed = content.replace(b"plugin,ip,title", b"plugin,ip,title,service", 1)
+        _, changed_profile = create_profiled(session, changed, "changed-signature.csv")
+        assert changed_profile.batch.state == "AWAITING_MAPPING"
+        set_tenant_context(session.connection(), ingestion_case.tenant_b)
+        with pytest.raises(IngestionNotFound):
+            retire_mapping(
+                session,
+                access_b,
+                mapping_id=mapping.id,
+                expected_mapping_version=mapping.version_no,
+            )
         transaction.rollback()

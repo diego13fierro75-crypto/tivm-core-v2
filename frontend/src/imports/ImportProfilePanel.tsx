@@ -17,6 +17,7 @@ import {
   startImportProfile,
 } from "./api";
 import { ImportRecordTable } from "./ImportRecordTable";
+import { ImportMappingPanel } from "./ImportMappingPanel";
 
 type Props = {
   intake: ImportIntake;
@@ -38,7 +39,6 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
   const xlsxDisabled = intake.artifact.detected_format_kind === "XLSX";
   const canStart = intake.state === "STORED" && !xlsxDisabled;
   const canProcess = intake.state === "PROFILED"
-    && intake.artifact.detection_outcome === "KNOWN_CONTRACT"
     && intake.source_contract_id !== null
     && intake.source_instance_id !== null;
 
@@ -169,11 +169,14 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
             <article><span>Errors</span><strong>{summary.issue_error_count}</strong></article>
           </div>
           {summary.profile.batch_state === "AWAITING_MAPPING" ? (
-            <p className="security-note">AWAITING_MAPPING: el formato genérico no puede avanzar por similitud de columnas. Necesita un mapping explícito, compatible, versionado y aprobado en una subfase posterior.</p>
+            <p className="security-note">AWAITING_MAPPING: el formato genérico no puede avanzar por similitud de columnas. Necesita un mapping explícito, compatible y versionado.</p>
+          ) : null}
+          {intake.artifact.detection_outcome === "PROFILING_ONLY" && fields ? (
+            <ImportMappingPanel intake={intake} fields={fields} onRefresh={onRefresh} />
           ) : null}
           {canProcess ? (
             <div className="profile-start">
-              <p>Mapping builtin compatible identificado para <strong>{intake.artifact.detected_profile_key}</strong>. El proceso generará staging y validación técnica; no resolverá histórico ni publicará datos.</p>
+              <p>Mapping compatible identificado. El proceso generará staging, validación y snapshot técnico; no resolverá histórico ni publicará datos.</p>
               <button className="button primary" type="button" disabled={busy} onClick={processKnownContract}>
                 {busy ? "Procesando…" : "Procesar archivo"}
               </button>
@@ -232,6 +235,7 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
             <article><span>Warnings / errors</span><strong>{technicalPreview.warning_count} / {technicalPreview.error_count}</strong></article>
           </div>
           <p className="security-note"><strong>Comparación histórica pendiente.</strong> Este preview no clasifica registros como NEW, REOBSERVED ni UPDATED_EXISTING.</p>
+          {technicalPreview.snapshot_id ? <p className="security-note">Snapshot técnico <span className="mono">{technicalPreview.snapshot_id}</span> · {technicalPreview.snapshot_state} · normalización {technicalPreview.normalization_key}/{technicalPreview.normalization_version}.</p> : null}
           <p className="security-note">Contabilidad técnica: perfil {technicalPreview.accounting.profile_records} = batch {technicalPreview.accounting.batch_records} = parser {technicalPreview.accounting.parser_records} = staging {technicalPreview.accounting.staging_records}. {technicalPreview.accounting.reconciled ? "Reconciliada." : "No reconciliada."}</p>
           <ImportRecordTable tenantId={tenantId} importId={intake.id} technicalOnly />
         </section>

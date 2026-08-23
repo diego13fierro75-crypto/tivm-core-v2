@@ -136,6 +136,10 @@ function IntakeResult({
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const needsSourceSelection = intake.state === "AWAITING_SOURCE_SELECTION"
+    || (intake.state === "AWAITING_MAPPING"
+      && intake.source_contract_id !== null
+      && intake.source_instance_id === null);
 
   async function confirmSource() {
     if (!selected) return;
@@ -167,7 +171,7 @@ function IntakeResult({
 
       {intake.artifact.quarantine_reason ? <div className="alert error"><p>El original fue conservado en cuarentena: {intake.artifact.quarantine_reason}.</p></div> : null}
 
-      {intake.state === "AWAITING_SOURCE_SELECTION" ? (
+      {needsSourceSelection ? (
         <div className="source-selection">
           <h3>Seleccionar instancia de fuente</h3>
           <p>El formato fue identificado, pero TIVM no inventará el scanner o namespace de procedencia.</p>
