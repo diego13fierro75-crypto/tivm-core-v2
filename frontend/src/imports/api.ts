@@ -4,6 +4,7 @@ import type {
   HistoricalComparison,
   ImportApproval,
   ImportAct,
+  ImportBatchResult,
   ImportIntake,
   ImportPublication,
   ImportProfileFieldList,
@@ -27,13 +28,36 @@ import { ApiError } from "../api/errors";
 
 export function listScannerReports(
   tenantId: string,
+  statusGroup: "ALL" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" = "ALL",
   cursor?: string,
   signal?: AbortSignal,
 ) {
   return apiGet<ScannerReportListResponse>(
-    `/tenants/${encodeURIComponent(tenantId)}/scanner-reports${buildQuery({ limit: 50, cursor })}`,
+    `/tenants/${encodeURIComponent(tenantId)}/scanner-reports${buildQuery({ limit: 50, status_group: statusGroup, cursor })}`,
     signal,
   );
+}
+
+export async function cancelImport(
+  tenantId: string,
+  importId: string,
+  reason: string,
+  correlationId: string,
+): Promise<ImportBatchResult> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/cancel`,
+    {
+      method: "POST",
+      headers: jsonHeaders({
+        "X-CSRF-Token": csrf,
+        "X-Correlation-ID": correlationId,
+      }),
+      body: JSON.stringify({ reason }),
+    },
+  );
+  return (await response.json()) as ImportBatchResult;
 }
 
 export function getScannerReport(tenantId: string, importId: string, signal?: AbortSignal) {
@@ -128,6 +152,7 @@ export async function selectImportSource(
   importId: string,
   sourceInstanceId: string,
   expectedVersion: number,
+  automaticUnique = false,
 ): Promise<void> {
   const csrf = readCsrfToken();
   if (!csrf) throw new ApiError(403);
@@ -142,9 +167,31 @@ export async function selectImportSource(
       body: JSON.stringify({
         source_instance_id: sourceInstanceId,
         expected_version: expectedVersion,
+        automatic_unique: automaticUnique,
       }),
     },
   );
+}
+
+export async function createDefaultImportSource(
+  tenantId: string,
+  importId: string,
+  expectedVersion: number,
+): Promise<ImportBatchResult> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/source-instance`,
+    {
+      method: "POST",
+      headers: jsonHeaders({
+        "X-CSRF-Token": csrf,
+        "X-Correlation-ID": crypto.randomUUID(),
+      }),
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    },
+  );
+  return (await response.json()) as ImportBatchResult;
 }
 
 export async function startImportProfile(

@@ -401,6 +401,13 @@ export type ImportIntake = {
   replay: boolean;
 };
 
+export type ImportBatchResult = {
+  id: string;
+  state: string;
+  version_no: number;
+  replay: boolean;
+};
+
 export type SourceCandidate = {
   source_instance_id: string;
   source_code: string;
@@ -408,7 +415,12 @@ export type SourceCandidate = {
   namespace: string;
 };
 
-export type SourceCandidateListResponse = { items: SourceCandidate[] };
+export type SourceCandidateListResponse = {
+  detected_source_code: string | null;
+  detected_source_display_name: string | null;
+  can_create_default: boolean;
+  items: SourceCandidate[];
+};
 
 export type ImportProfileRun = {
   id: string;

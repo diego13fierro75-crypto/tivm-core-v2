@@ -579,6 +579,7 @@ def test_upload_preview_replay_conflict_cancel_and_tenant_isolation(
 
         cancelled = client.post(
             f"/api/v1/tenants/{owner.tenant_id}/imports/{import_id}/cancel",
+            json={"reason": "Synthetic integration cancellation"},
             headers=_headers(client),
         )
         assert cancelled.status_code == 200, cancelled.text
@@ -844,6 +845,7 @@ def test_i3_route_security_and_invalid_states(
         assert (
             client.post(
                 f"/api/v1/tenants/{owner.tenant_id}/imports/{cancelled['id']}/cancel",
+                json={"reason": "Synthetic cancellation before asset resolution"},
                 headers=_headers(client),
             ).status_code
             == 200

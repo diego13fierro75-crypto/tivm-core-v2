@@ -147,8 +147,8 @@ _REPORT_SELECT = """
 SELECT
     b.id AS import_id,
     a.original_filename,
-    ss.code AS source_code,
-    ss.display_name AS source_display_name,
+    COALESCE(ss.code, 'UNCONFIRMED') AS source_code,
+    COALESCE(ss.display_name, 'Fuente pendiente') AS source_display_name,
     b.requested_by_principal_id::text AS requested_by_display_name,
     b.state AS status,
     b.created_at,
@@ -184,9 +184,11 @@ SELECT
 FROM ingestion.import_batches b
 JOIN ingestion.ingestion_artifacts a
   ON a.tenant_id=b.tenant_id AND a.id=b.artifact_id
-JOIN source.source_instances si
+LEFT JOIN source.source_instances si
   ON si.tenant_id = b.tenant_id AND si.id = b.source_instance_id
-JOIN source.source_systems ss ON ss.id = si.source_system_id
+LEFT JOIN source.source_contracts sc ON sc.id = b.source_contract_id
+LEFT JOIN source.source_systems ss
+  ON ss.id = COALESCE(si.source_system_id, sc.source_system_id)
 LEFT JOIN ingestion.historical_comparisons hc
   ON hc.tenant_id=b.tenant_id AND hc.batch_id=b.id
 LEFT JOIN ingestion.import_reconciliations ir
@@ -330,16 +332,31 @@ def list_scanner_reports(
     *,
     cursor: str | None,
     limit: int,
+    status_group: str = "ALL",
 ) -> ScannerReportPage:
     _require_transaction(session)
     if not 1 <= limit <= MAX_PAGE_SIZE:
         raise InvalidIngestionInput("invalid page limit")
+    status_filter = {
+        "ALL": "",
+        "IN_PROGRESS": (
+            " AND b.state NOT IN ('COMPLETED','COMPLETED_WITH_QUARANTINE',"
+            "'FAILED_BEFORE_PUBLISH','CANCELLED_BEFORE_PUBLISH')"
+        ),
+        "COMPLETED": (
+            " AND b.state IN ('COMPLETED','COMPLETED_WITH_QUARANTINE','FAILED_BEFORE_PUBLISH')"
+        ),
+        "CANCELLED": " AND b.state = 'CANCELLED_BEFORE_PUBLISH'",
+    }.get(status_group)
+    if status_filter is None:
+        raise InvalidIngestionInput("invalid report status group")
     cursor_id = _decode_cursor(cursor)
     rows = tuple(
         session.execute(
             sa.text(
                 _REPORT_SELECT
                 + " WHERE b.tenant_id = :tenant_id "
+                + status_filter
                 + " AND (CAST(:cursor_id AS uuid) IS NULL OR b.id < CAST(:cursor_id AS uuid)) "
                 + " ORDER BY b.id DESC LIMIT :fetch_limit"
             ),

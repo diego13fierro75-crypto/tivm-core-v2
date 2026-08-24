@@ -22,6 +22,7 @@ from tivm_core.modules.ingestion.models import (
     IngestionArtifact,
 )
 from tivm_core.modules.ingestion.service import (
+    CancelledImportReupload,
     CorrelationConflict,
     IngestionNotFound,
     IngestionVersionConflict,
@@ -50,6 +51,7 @@ from tivm_core.modules.ingestion.storage import (
     LocalArtifactStorage,
     StagedArtifact,
 )
+from tivm_core.modules.source_management import service as source_management_service
 from tivm_core.modules.source_management.models import (
     SourceContract,
     SourceContractStatus,
@@ -60,6 +62,7 @@ from tivm_core.modules.source_management.models import (
 
 UPLOAD_COMMAND = "UPLOAD_IMPORT_INTAKE_V1"
 SOURCE_SELECTION_COMMAND = "SELECT_IMPORT_SOURCE_V1"
+CREATE_DEFAULT_SOURCE_COMMAND = "CREATE_DEFAULT_IMPORT_SOURCE_V1"
 DOWNLOAD_COMMAND = "DOWNLOAD_IMPORT_ORIGINAL_V1"
 
 
@@ -76,6 +79,22 @@ class SourceCandidate:
     source_code: str
     display_name: str
     namespace: str
+
+
+@dataclass(frozen=True)
+class SourceCandidateSet:
+    source_code: str | None
+    source_display_name: str | None
+    can_create_default: bool
+    items: tuple[SourceCandidate, ...]
+
+
+@dataclass(frozen=True)
+class InlineSourceResult:
+    batch: ImportBatch
+    source_instance_id: UUID
+    source_created: bool
+    replay: bool
 
 
 @dataclass(frozen=True)
@@ -179,6 +198,11 @@ def create_intake(
         ),
         {"artifact_key": f"import-artifact:{access.tenant_id}:{staged.sha256.hex()}"},
     )
+    instance_match = (
+        ImportBatch.source_instance_id == instance.id
+        if instance is not None
+        else ImportBatch.source_instance_id.is_(None)
+    )
     existing = session.execute(
         sa.select(ImportBatch, IngestionArtifact)
         .join(
@@ -193,18 +217,37 @@ def create_intake(
             IngestionArtifact.sha256 == staged.sha256,
             IngestionArtifact.byte_size == staged.byte_size,
             ImportBatch.source_contract_id == contract_id,
-            (
-                ImportBatch.source_instance_id == instance.id
-                if instance is not None
-                else ImportBatch.source_instance_id.is_(None)
+            sa.or_(
+                instance_match,
+                sa.and_(
+                    ImportBatch.state.in_(
+                        {
+                            BatchState.AWAITING_SOURCE_SELECTION,
+                            BatchState.CANCELLED_BEFORE_PUBLISH,
+                        }
+                    ),
+                    ImportBatch.source_instance_id.is_(None),
+                ),
             ),
         )
-        .order_by(ImportBatch.created_at, ImportBatch.id)
+        .order_by(
+            sa.case(
+                (ImportBatch.state == BatchState.AWAITING_SOURCE_SELECTION, 0),
+                (ImportBatch.state == BatchState.CANCELLED_BEFORE_PUBLISH, 1),
+                else_=2,
+            ),
+            ImportBatch.created_at,
+            ImportBatch.id,
+        )
         .limit(1)
     ).one_or_none()
     if existing is not None:
         batch, artifact = existing
         storage.discard(staged)
+        if batch.state == BatchState.CANCELLED_BEFORE_PUBLISH:
+            raise CancelledImportReupload(
+                "cancelled imports require an explicit future reprocessing operation"
+            )
         register_command_receipt(
             session,
             access,
@@ -364,7 +407,7 @@ def create_intake(
 
 def list_source_candidates(
     session: Session, access: TenantAccessContext, import_id: UUID
-) -> tuple[SourceCandidate, ...]:
+) -> SourceCandidateSet:
     _require_transaction(session)
     batch = session.scalar(
         sa.select(ImportBatch).where(
@@ -375,7 +418,19 @@ def list_source_candidates(
     if batch is None:
         raise IngestionNotFound("import not found")
     if batch.source_contract_id is None:
-        return ()
+        return SourceCandidateSet(None, None, False, ())
+    catalog = session.execute(
+        sa.select(SourceContract, SourceSystem)
+        .join(SourceSystem, SourceSystem.id == SourceContract.source_system_id)
+        .where(
+            SourceContract.id == batch.source_contract_id,
+            SourceContract.status == SourceContractStatus.ACTIVE,
+            SourceSystem.status == "ACTIVE",
+        )
+    ).one_or_none()
+    if catalog is None:
+        raise IngestionNotFound("source catalog is unavailable")
+    contract, system = catalog
     rows = session.execute(
         sa.select(SourceInstance, SourceSystem.code)
         .join(SourceSystem, SourceSystem.id == SourceInstance.source_system_id)
@@ -386,10 +441,161 @@ def list_source_candidates(
         )
         .order_by(SourceInstance.namespace, SourceInstance.id)
     ).all()
-    return tuple(
+    items = tuple(
         SourceCandidate(instance.id, code, instance.display_name, instance.namespace)
         for instance, code in rows
     )
+    can_create_default = source_management_service.supports_default_source_instance(
+        system.code, contract.contract_code, contract.contract_version
+    )
+    return SourceCandidateSet(system.code, system.display_name, can_create_default, items)
+
+
+def _assign_source(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    batch: ImportBatch,
+    instance: SourceInstance,
+    correlation_id: UUID,
+    selection_method: str,
+    actor_kind: ActorKind,
+) -> None:
+    batch.source_instance_id = instance.id
+    batch.source_selection_method = selection_method
+    batch.source_selected_at = datetime.now(UTC)
+    batch.source_selected_by_principal_id = (
+        None if selection_method == "AUTO_UNIQUE" else access.principal_id
+    )
+    record_event(
+        session,
+        access,
+        batch_id=batch.id,
+        correlation_id=correlation_id,
+        event_sequence=1,
+        event_type=EventType.SOURCE_SELECTED,
+        actor_kind=actor_kind,
+        changes={
+            "source_instance_id": str(instance.id),
+            "selection_method": selection_method,
+        },
+    )
+    previous = str(batch.state)
+    target = (
+        BatchState.STORED
+        if batch.state == BatchState.AWAITING_SOURCE_SELECTION
+        else BatchState.PROFILED
+        if batch.tenant_mapping_version_id is not None
+        else None
+    )
+    if target is not None:
+        transition_batch(
+            session,
+            access,
+            batch_id=batch.id,
+            new_state=target,
+            now=datetime.now(UTC),
+        )
+        record_event(
+            session,
+            access,
+            batch_id=batch.id,
+            correlation_id=correlation_id,
+            event_sequence=2,
+            event_type=EventType.BATCH_STATE_CHANGED,
+            actor_kind=actor_kind,
+            previous_state=previous,
+            new_state=target,
+            changes={"state": target},
+        )
+    else:
+        batch.updated_at = datetime.now(UTC)
+        batch.version_no += 1
+
+
+def create_default_source_and_select(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    import_id: UUID,
+    expected_version: int,
+    correlation_id: UUID,
+) -> InlineSourceResult:
+    """Crea la instancia builtin detectada y la liga atómicamente al mismo import."""
+    _require_transaction(session)
+    lock_command_correlation(session, access, correlation_id)
+    request_fingerprint = fingerprint_payload(
+        {
+            "command": CREATE_DEFAULT_SOURCE_COMMAND,
+            "import_id": str(import_id),
+            "expected_version": expected_version,
+        }
+    )
+    replay = replay_command_batch(
+        session,
+        access,
+        correlation_id=correlation_id,
+        command_type=CREATE_DEFAULT_SOURCE_COMMAND,
+        request_fingerprint=request_fingerprint,
+    )
+    if replay is not None:
+        if replay.source_instance_id is None:
+            raise IngestionNotFound("receipt source instance not found")
+        return InlineSourceResult(replay, replay.source_instance_id, False, True)
+    batch = session.scalar(
+        sa.select(ImportBatch)
+        .where(ImportBatch.tenant_id == access.tenant_id, ImportBatch.id == import_id)
+        .with_for_update()
+    )
+    if batch is None:
+        raise IngestionNotFound("import not found")
+    if batch.version_no != expected_version:
+        raise IngestionVersionConflict("import version changed")
+    if (
+        batch.state != BatchState.AWAITING_SOURCE_SELECTION
+        or batch.source_contract_id is None
+        or batch.source_instance_id is not None
+    ):
+        raise InvalidBatchTransition("import is not awaiting source creation")
+    active = _active_instances(session, access, batch.source_contract_id)
+    if len(active) > 1:
+        raise InvalidBatchTransition("multiple compatible sources require explicit selection")
+    source_created = False
+    if active:
+        instance = active[0]
+    else:
+        try:
+            instance = source_management_service.ensure_default_source_instance(
+                session,
+                access,
+                source_contract_id=batch.source_contract_id,
+            )
+        except source_management_service.SourceManagementError as exc:
+            raise InvalidBatchTransition("default source could not be created") from exc
+        if instance.status != SourceInstanceStatus.ACTIVE:
+            raise InvalidBatchTransition("default source instance is not active")
+        source_created = True
+    register_command_receipt(
+        session,
+        access,
+        correlation_id=correlation_id,
+        command_type=CREATE_DEFAULT_SOURCE_COMMAND,
+        request_fingerprint=request_fingerprint,
+        batch_id=batch.id,
+        result_type="IMPORT_BATCH",
+        result_status="SOURCE_SELECTED",
+        result_id=batch.id,
+    )
+    _assign_source(
+        session,
+        access,
+        batch=batch,
+        instance=instance,
+        correlation_id=correlation_id,
+        selection_method="HUMAN",
+        actor_kind=ActorKind.HUMAN,
+    )
+    return InlineSourceResult(batch, instance.id, source_created, False)
 
 
 def select_source(
@@ -400,6 +606,7 @@ def select_source(
     source_instance_id: UUID,
     expected_version: int,
     correlation_id: UUID,
+    automatic_unique: bool = False,
 ) -> tuple[ImportBatch, bool]:
     _require_transaction(session)
     lock_command_correlation(session, access, correlation_id)
@@ -409,6 +616,7 @@ def select_source(
             "import_id": str(import_id),
             "source_instance_id": str(source_instance_id),
             "expected_version": expected_version,
+            "automatic_unique": automatic_unique,
         }
     )
     replay = replay_command_batch(
@@ -448,10 +656,10 @@ def select_source(
     )
     if instance is None:
         raise IngestionNotFound("source instance not found")
-    batch.source_instance_id = instance.id
-    batch.source_selection_method = "HUMAN"
-    batch.source_selected_at = datetime.now(UTC)
-    batch.source_selected_by_principal_id = access.principal_id
+    if automatic_unique:
+        active = _active_instances(session, access, batch.source_contract_id)
+        if len(active) != 1 or active[0].id != instance.id:
+            raise InvalidBatchTransition("source is not the unique compatible instance")
     register_command_receipt(
         session,
         access,
@@ -463,47 +671,15 @@ def select_source(
         result_status="SOURCE_SELECTED",
         result_id=batch.id,
     )
-    record_event(
+    _assign_source(
         session,
         access,
-        batch_id=batch.id,
+        batch=batch,
+        instance=instance,
         correlation_id=correlation_id,
-        event_sequence=1,
-        event_type=EventType.SOURCE_SELECTED,
-        actor_kind=ActorKind.HUMAN,
-        changes={"source_instance_id": str(instance.id), "selection_method": "HUMAN"},
+        selection_method="AUTO_UNIQUE" if automatic_unique else "HUMAN",
+        actor_kind=ActorKind.SYSTEM if automatic_unique else ActorKind.HUMAN,
     )
-    previous = str(batch.state)
-    target = (
-        BatchState.STORED
-        if batch.state == BatchState.AWAITING_SOURCE_SELECTION
-        else BatchState.PROFILED
-        if batch.tenant_mapping_version_id is not None
-        else None
-    )
-    if target is not None:
-        transition_batch(
-            session,
-            access,
-            batch_id=batch.id,
-            new_state=target,
-            now=datetime.now(UTC),
-        )
-        record_event(
-            session,
-            access,
-            batch_id=batch.id,
-            correlation_id=correlation_id,
-            event_sequence=2,
-            event_type=EventType.BATCH_STATE_CHANGED,
-            actor_kind=ActorKind.HUMAN,
-            previous_state=previous,
-            new_state=target,
-            changes={"state": target},
-        )
-    else:
-        batch.updated_at = datetime.now(UTC)
-        batch.version_no += 1
     return batch, False
 
 

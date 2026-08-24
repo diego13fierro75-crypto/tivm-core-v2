@@ -1,5 +1,6 @@
 """Servicios internos mínimos del registro de fuentes, sin commit ni engine propios."""
 
+import hashlib
 import re
 from dataclasses import dataclass
 from uuid import UUID
@@ -261,4 +262,83 @@ def ensure_default_greenbone_source_instance(
     )
     if instance is None:
         raise SourceCatalogUnavailable("default Greenbone namespace conflicts with another source")
+    return instance
+
+
+def supports_default_source_instance(
+    source_code: str, contract_code: str, contract_version: int
+) -> bool:
+    """Indica si un contrato activo permite derivar un default solo desde catálogo."""
+    return bool(source_code and contract_code and contract_version >= 1)
+
+
+def _catalog_default_namespace(source_code: str, contract_code: str, contract_version: int) -> str:
+    raw = (
+        f"{source_code.lower().replace('_', '-')}-"
+        f"{contract_code.lower().replace('_', '-')}-v{contract_version}"
+    )
+    if len(raw) <= 64:
+        return raw
+    digest = hashlib.sha256(raw.encode("ascii")).hexdigest()[:12]
+    return f"{raw[:51].rstrip('-')}-{digest}"
+
+
+def ensure_default_source_instance(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    source_contract_id: UUID,
+) -> SourceInstance:
+    """Crea únicamente defaults derivados del catálogo, nunca del artifact."""
+    _require_transaction(session)
+    catalog = session.execute(
+        sa.select(SourceSystem, SourceContract)
+        .join(SourceContract, SourceContract.source_system_id == SourceSystem.id)
+        .where(
+            SourceContract.id == source_contract_id,
+            SourceContract.status == SourceContractStatus.ACTIVE,
+            SourceSystem.status == SourceSystemStatus.ACTIVE,
+        )
+    ).one_or_none()
+    if catalog is None:
+        raise SourceCatalogUnavailable("source catalog entry is not active")
+    system, contract = catalog
+    if (
+        system.code == GREENBONE_GVM_XML_SOURCE_CODE
+        and contract.contract_code == GREENBONE_GVM_XML_CONTRACT_CODE
+        and contract.contract_version == 1
+    ):
+        return ensure_default_greenbone_source_instance(session, access)
+    if (
+        system.code == TIVM_JSON_SOURCE_CODE
+        and contract.contract_code == TIVM_JSON_CONTRACT_CODE
+        and contract.contract_version == 1
+    ):
+        return ensure_default_json_source_instance(session, access)
+    namespace = _catalog_default_namespace(
+        system.code, contract.contract_code, contract.contract_version
+    )
+    display_name = system.display_name
+    session.execute(
+        pg_insert(SourceInstance)
+        .values(
+            tenant_id=access.tenant_id,
+            source_system_id=system.id,
+            source_contract_id=contract.id,
+            namespace=namespace,
+            display_name=display_name,
+            created_by_principal_id=access.principal_id,
+        )
+        .on_conflict_do_nothing(index_elements=[SourceInstance.tenant_id, SourceInstance.namespace])
+    )
+    instance = session.scalar(
+        sa.select(SourceInstance).where(
+            SourceInstance.tenant_id == access.tenant_id,
+            SourceInstance.namespace == namespace,
+            SourceInstance.source_system_id == system.id,
+            SourceInstance.source_contract_id == contract.id,
+        )
+    )
+    if instance is None:
+        raise SourceCatalogUnavailable("default source namespace conflicts with another source")
     return instance

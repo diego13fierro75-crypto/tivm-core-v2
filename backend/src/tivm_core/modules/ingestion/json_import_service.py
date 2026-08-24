@@ -1,6 +1,7 @@
 """Caso de uso I2 para upload/preview JSON TIVM v1, sin publicación canónica."""
 
 import base64
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -40,6 +41,7 @@ from tivm_core.modules.ingestion.service import (
     transition_batch,
 )
 from tivm_core.modules.ingestion.states import (
+    CANCELLABLE_BATCH_STATES,
     ActorKind,
     ArtifactStatus,
     BatchState,
@@ -171,6 +173,7 @@ def _transition(
     state: BatchState,
     *,
     error: str | None = None,
+    reason: str | None = None,
 ) -> int:
     previous = str(batch.state)
     transition_batch(
@@ -189,7 +192,7 @@ def _transition(
         sequence=sequence,
         previous=previous,
         new=state,
-        reason=(error if state == BatchState.CANCELLED_BEFORE_PUBLISH else None),
+        reason=(reason or error if state == BatchState.CANCELLED_BEFORE_PUBLISH else None),
     )
     return sequence + 1
 
@@ -527,11 +530,19 @@ def cancel_import(
     *,
     import_id: UUID,
     correlation_id: UUID,
-) -> ImportBatch:
+    reason: str,
+) -> tuple[ImportBatch, bool]:
     _require_transaction(session)
+    normalized_reason = reason.strip()
+    if not 3 <= len(normalized_reason) <= 1000:
+        raise InvalidIngestionInput("cancellation reason must contain 3 to 1000 characters")
     lock_command_correlation(session, access, correlation_id)
     request_fingerprint = fingerprint_payload(
-        {"command": "CANCEL_IMPORT", "import_id": str(import_id)}
+        {
+            "command": "CANCEL_IMPORT",
+            "import_id": str(import_id),
+            "reason": normalized_reason,
+        }
     )
     replay = replay_command_batch(
         session,
@@ -541,9 +552,17 @@ def cancel_import(
         request_fingerprint=request_fingerprint,
     )
     if replay is not None:
-        return replay
-    batch = get_import(session, access, import_id)
-    if batch.state != BatchState.VALIDATED:
+        return replay, True
+    batch = session.scalar(
+        sa.select(ImportBatch)
+        .where(ImportBatch.tenant_id == access.tenant_id, ImportBatch.id == import_id)
+        .with_for_update()
+    )
+    if batch is None:
+        raise IngestionNotFound("import not found")
+    if batch.state == BatchState.CANCELLED_BEFORE_PUBLISH:
+        return batch, True
+    if BatchState(batch.state) not in CANCELLABLE_BATCH_STATES:
         raise InvalidBatchTransition("import cannot be cancelled in its current state")
     register_command_receipt(
         session,
@@ -556,25 +575,43 @@ def cancel_import(
         result_status="CANCELLED_BEFORE_PUBLISH",
         result_id=batch.id,
     )
-    records = session.scalars(
-        sa.select(StagingRecord)
-        .where(
-            StagingRecord.tenant_id == access.tenant_id,
-            StagingRecord.batch_id == batch.id,
-            StagingRecord.final_disposition.is_(None),
+    records = tuple(
+        session.scalars(
+            sa.select(StagingRecord)
+            .where(
+                StagingRecord.tenant_id == access.tenant_id,
+                StagingRecord.batch_id == batch.id,
+            )
+            .with_for_update()
         )
-        .with_for_update()
     )
+    now = datetime.now(UTC)
     for record in records:
+        if record.final_disposition is not None:
+            continue
         set_record_disposition(
             record,
             validation_state=ValidationState(record.validation_state),
             resolution_state=ResolutionState(record.resolution_state),
             publication_state=PublicationState.NOT_PUBLISHABLE,
             final_disposition=FinalDisposition.CANCELLED,
-            now=datetime.now(UTC),
+            now=now,
         )
-        batch.cancelled_records += 1
+    dispositions = Counter(record.final_disposition for record in records)
+    represented_records = len(records)
+    if represented_records > batch.total_records:
+        raise InvalidBatchTransition("staging records exceed import source units")
+    batch.invalid_records = dispositions[FinalDisposition.REJECTED]
+    batch.unresolved_records = dispositions[FinalDisposition.UNRESOLVED_ASSET]
+    batch.ambiguous_records = dispositions[FinalDisposition.AMBIGUOUS_ASSET]
+    batch.conflict_records = dispositions[FinalDisposition.CONFLICT]
+    batch.quarantined_records = dispositions[FinalDisposition.QUARANTINED]
+    batch.published_records = dispositions[FinalDisposition.PUBLISHED]
+    batch.duplicate_records = dispositions[FinalDisposition.DUPLICATE]
+    batch.cancelled_records = (
+        dispositions[FinalDisposition.CANCELLED] + batch.total_records - represented_records
+    )
+    batch.ready_records = 0
     session.flush()
     _transition(
         session,
@@ -584,5 +621,6 @@ def cancel_import(
         1,
         BatchState.CANCELLED_BEFORE_PUBLISH,
         error="USER_CANCELLED",
+        reason=normalized_reason,
     )
-    return batch
+    return batch, False

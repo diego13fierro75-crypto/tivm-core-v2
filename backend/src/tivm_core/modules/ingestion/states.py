@@ -140,6 +140,21 @@ TERMINAL_BATCH_STATES = frozenset(
 )
 
 
+CANCELLABLE_BATCH_STATES = frozenset(
+    {
+        BatchState.AWAITING_SOURCE_SELECTION,
+        BatchState.STORED,
+        BatchState.PROFILED,
+        BatchState.AWAITING_MAPPING,
+        BatchState.VALIDATED,
+        BatchState.TECHNICAL_PREVIEW_READY,
+        BatchState.ASSET_RESOLUTION_COMPLETED,
+        BatchState.HISTORICAL_COMPARISON_READY,
+        BatchState.READY_TO_PUBLISH,
+    }
+)
+
+
 ALLOWED_BATCH_TRANSITIONS: dict[BatchState, frozenset[BatchState]] = {
     BatchState.RECEIVED: frozenset(
         {

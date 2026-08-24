@@ -29,6 +29,9 @@ export function safeMessage(status: number, code?: string): string {
   }
   if (status === 403) return "No tienes acceso suficiente para ver este contenido.";
   if (status === 404) return "No encontrado o no disponible.";
+  if (status === 409 && code === "CANCELLED_IMPORT_REUPLOAD_BLOCKED") {
+    return "Esta importación fue cancelada y no puede reactivarse. El reupload requiere una operación explícita de reprocesamiento todavía no disponible.";
+  }
   if (status === 409) return "La operación entró en conflicto. Revisa el estado e inténtalo de nuevo.";
   if (status === 413) return "El archivo supera el tamaño máximo permitido.";
   if (status === 415 && code === "XLS_SUPPORT_NOT_ENABLED") {

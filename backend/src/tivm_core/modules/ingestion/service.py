@@ -57,6 +57,10 @@ class InvalidBatchTransition(IngestionError):
     pass
 
 
+class CancelledImportReupload(IngestionError):
+    pass
+
+
 class IngestionVersionConflict(IngestionError):
     pass
 

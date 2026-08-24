@@ -112,16 +112,28 @@ class SourceCandidateResponse(StrictModel):
 
 
 class SourceCandidateListResponse(StrictModel):
+    detected_source_code: str | None
+    detected_source_display_name: str | None
+    can_create_default: bool
     items: tuple[SourceCandidateResponse, ...]
 
 
 class SelectImportSourceRequest(StrictModel):
     source_instance_id: UUID
     expected_version: int = Field(ge=1)
+    automatic_unique: bool = False
+
+
+class CreateDefaultImportSourceRequest(StrictModel):
+    expected_version: int = Field(ge=1)
 
 
 class StartProfileRequest(StrictModel):
     expected_version: int = Field(ge=1)
+
+
+class CancelImportRequest(StrictModel):
+    reason: str = Field(min_length=3, max_length=1000)
 
 
 class ProfileRunResponse(StrictModel):

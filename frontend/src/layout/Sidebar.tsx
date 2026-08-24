@@ -22,12 +22,6 @@ export function Sidebar() {
       icon: "⇩",
     },
     {
-      to: `${base}/sources`,
-      label: "Fuentes",
-      show: hasCapability("imports.read"),
-      icon: "◎",
-    },
-    {
       to: `${base}/findings`,
       label: "Accionables",
       show: hasCapability("vulnerabilities.read"),

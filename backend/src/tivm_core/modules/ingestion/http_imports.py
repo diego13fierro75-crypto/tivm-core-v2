@@ -1,12 +1,13 @@
 """API tenant-scoped I2/I3/I4 de import, preview, resolución y publicación."""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 from uuid import UUID
 
 import sqlalchemy as sa
 from fastapi import (
     APIRouter,
+    Cookie,
     Depends,
     File,
     Header,
@@ -19,9 +20,9 @@ from sqlalchemy.orm import Session
 
 from tivm_core.core.config import Settings, get_settings
 from tivm_core.db.session import get_db_session
-from tivm_core.modules.iam.http_auth import NO_STORE_HEADERS
+from tivm_core.modules.iam.http_auth import NO_STORE_HEADERS, SESSION_COOKIE_NAME
 from tivm_core.modules.iam.http_tenants import require_capability
-from tivm_core.modules.iam.tenant_access import TenantAccessContext
+from tivm_core.modules.iam.tenant_access import TenantAccessContext, record_platform_action
 from tivm_core.modules.ingestion import (
     asset_resolution_service,
     historical_comparison_service,
@@ -44,6 +45,8 @@ from tivm_core.modules.ingestion.http_models import (
     ApproveImportRequest,
     AssetResolutionCountsResponse,
     AssetResolutionRecordResponse,
+    CancelImportRequest,
+    CreateDefaultImportSourceRequest,
     HistoricalComparisonCountsResponse,
     HistoricalComparisonRecordResponse,
     HistoricalComparisonResponse,
@@ -120,6 +123,7 @@ ReconcileAccess = Annotated[TenantAccessContext, Depends(require_capability("imp
 OriginalDownloadAccess = Annotated[
     TenantAccessContext, Depends(require_capability("imports.original.download"))
 ]
+SessionCookie = Annotated[str | None, Cookie(alias=SESSION_COOKIE_NAME)]
 
 
 def _import_act(item: Any) -> ImportActResponse:
@@ -129,6 +133,12 @@ def _import_act(item: Any) -> ImportActResponse:
 def _error(exc: Exception) -> HTTPException:
     if isinstance(exc, ingestion_service.IngestionNotFound):
         return HTTPException(status_code=404, detail="Not found", headers=NO_STORE_HEADERS)
+    if isinstance(exc, ingestion_service.CancelledImportReupload):
+        return HTTPException(
+            status_code=409,
+            detail={"code": "CANCELLED_IMPORT_REUPLOAD_BLOCKED"},
+            headers=NO_STORE_HEADERS,
+        )
     if isinstance(
         exc,
         (
@@ -192,7 +202,37 @@ def _intake(result: intake_service.IntakeResult) -> ImportIntakeResponse:
         next_action = "PROCESS"
     elif batch.state == "TECHNICAL_PREVIEW_READY":
         processing_path = "TECHNICAL_PREVIEW_READY"
-        next_action = "REVIEW_TECHNICAL_PREVIEW"
+        next_action = "RESOLVE_ASSETS"
+    elif batch.state == "ASSET_RESOLUTION_COMPLETED":
+        processing_path = "ASSET_RESOLUTION_COMPLETED"
+        next_action = "PREPARE_COMPARISON"
+    elif batch.state == "HISTORICAL_COMPARISON_READY":
+        processing_path = "HISTORICAL_COMPARISON_READY"
+        next_action = "APPROVE"
+    elif batch.state == "READY_TO_PUBLISH":
+        processing_path = "READY_TO_PUBLISH"
+        next_action = "PUBLISH"
+    elif batch.state in {
+        "RECEIVED",
+        "PROFILING",
+        "PARSING",
+        "PARSED",
+        "VALIDATING",
+        "VALIDATED",
+        "RESOLVING_ASSETS",
+        "PUBLISHING",
+        "PUBLICATION_INTERRUPTED",
+    }:
+        processing_path = str(batch.state)
+        next_action = "WAIT"
+    elif batch.state in {
+        "COMPLETED",
+        "COMPLETED_WITH_QUARANTINE",
+        "FAILED_BEFORE_PUBLISH",
+        "CANCELLED_BEFORE_PUBLISH",
+    }:
+        processing_path = str(batch.state)
+        next_action = "NONE"
     elif batch.source_contract_id is None:
         processing_path = "PROFILING_ONLY"
         next_action = "PROFILE"
@@ -502,10 +542,17 @@ def scanner_reports(
     db: DatabaseSession,
     access: ReadAccess,
     cursor: str | None = None,
+    status_group: Literal["ALL", "IN_PROGRESS", "COMPLETED", "CANCELLED"] = "ALL",
     limit: Annotated[int, Query(ge=1, le=scanner_report_service.MAX_PAGE_SIZE)] = 50,
 ) -> ScannerReportListResponse:
     try:
-        page = scanner_report_service.list_scanner_reports(db, access, cursor=cursor, limit=limit)
+        page = scanner_report_service.list_scanner_reports(
+            db,
+            access,
+            cursor=cursor,
+            limit=limit,
+            status_group=status_group,
+        )
     except Exception as exc:
         raise _error(exc) from exc
     response.headers.update(NO_STORE_HEADERS)
@@ -1134,11 +1181,49 @@ def import_source_candidates(
         raise _error(exc) from exc
     response.headers.update(NO_STORE_HEADERS)
     return SourceCandidateListResponse(
+        detected_source_code=candidates.source_code,
+        detected_source_display_name=candidates.source_display_name,
+        can_create_default=candidates.can_create_default,
         items=tuple(
             SourceCandidateResponse.model_validate(candidate, from_attributes=True)
-            for candidate in candidates
-        )
+            for candidate in candidates.items
+        ),
     )
+
+
+@router.post("/imports/{import_id}/source-instance", response_model=ImportBatchResponse)
+def create_default_import_source(
+    import_id: UUID,
+    payload: CreateDefaultImportSourceRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: UploadAccess,
+    correlation_id: CorrelationId,
+    session_token: SessionCookie = None,
+) -> ImportBatchResponse:
+    try:
+        result = intake_service.create_default_source_and_select(
+            db,
+            access,
+            import_id=import_id,
+            expected_version=payload.expected_version,
+            correlation_id=correlation_id,
+        )
+        if result.source_created and not result.replay and session_token is not None:
+            record_platform_action(
+                db.connection(),
+                session_token,
+                tenant_id=access.tenant_id,
+                subject_id=result.source_instance_id,
+                event_type="SOURCE_INSTANCE_CREATED",
+                previous_status=None,
+                new_status="ACTIVE",
+                correlation_id=correlation_id,
+            )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _batch(result.batch, replay=result.replay)
 
 
 @router.post("/imports/{import_id}/source-selection", response_model=ImportBatchResponse)
@@ -1158,6 +1243,7 @@ def select_import_source(
             source_instance_id=payload.source_instance_id,
             expected_version=payload.expected_version,
             correlation_id=correlation_id,
+            automatic_unique=payload.automatic_unique,
         )
     except Exception as exc:
         raise _error(exc) from exc
@@ -1402,17 +1488,24 @@ def import_issues(
 @router.post("/imports/{import_id}/cancel", response_model=ImportBatchResponse)
 def cancel_import(
     import_id: UUID,
+    payload: CancelImportRequest,
     response: Response,
     db: DatabaseSession,
     access: UploadAccess,
     correlation_id: CorrelationId,
 ) -> ImportBatchResponse:
     try:
-        item = service.cancel_import(db, access, import_id=import_id, correlation_id=correlation_id)
+        item, replay = service.cancel_import(
+            db,
+            access,
+            import_id=import_id,
+            correlation_id=correlation_id,
+            reason=payload.reason,
+        )
     except Exception as exc:
         raise _error(exc) from exc
     response.headers.update(NO_STORE_HEADERS)
-    return _batch(item)
+    return _batch(item, replay=replay)
 
 
 @router.post("/imports/{import_id}/resolve-assets", response_model=ResolveAssetsResponse)
