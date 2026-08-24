@@ -26,6 +26,7 @@ from tivm_core.modules.ingestion.validation import (
     _canonical_presence,
     _canonical_value,
     _issue,
+    _normalize_reference,
     _safe_json,
     _validate_time,
     validate_normalized_record,
@@ -229,6 +230,7 @@ def validate_normalized_record_v2(record: NormalizedRecordV2) -> ValidationResul
                     "source_creation_time",
                     "source_modification_time",
                     "affected_resource_context",
+                    "source_identity_context",
                 }
             ),
             "references": promoted,
@@ -237,11 +239,12 @@ def validate_normalized_record_v2(record: NormalizedRecordV2) -> ValidationResul
     base_result = validate_normalized_record(base)
     issues = list(base_result.issues)
 
-    _validate_uuid_presence(record.source_record_id, "source_record_id", issues, required=True)
-    _validate_uuid_presence(
-        record.source_occurrence_id, "source_occurrence_id", issues, required=True
-    )
-    _validate_uuid_presence(record.source_asset_id, "source_asset_id", issues, required=False)
+    if record.source_system == "GREENBONE_GVM_XML":
+        _validate_uuid_presence(record.source_record_id, "source_record_id", issues, required=True)
+        _validate_uuid_presence(
+            record.source_occurrence_id, "source_occurrence_id", issues, required=True
+        )
+        _validate_uuid_presence(record.source_asset_id, "source_asset_id", issues, required=False)
 
     for index, identifier in enumerate(record.observed_asset_identifiers):
         value = _present_text(identifier.value)
@@ -307,6 +310,7 @@ def validate_normalized_record_v2(record: NormalizedRecordV2) -> ValidationResul
             "HIGH",
             "CRITICAL",
             "LOG",
+            "NONE",
             "FALSE POSITIVE",
         }:
             issues.append(
@@ -535,6 +539,48 @@ def validate_normalized_record_v2(record: NormalizedRecordV2) -> ValidationResul
         payload["affected_resource_context"] = record.affected_resource_context.model_dump(
             mode="json"
         )
+    if record.source_identity_context is not None:
+        identity_references = record.source_identity_context.references
+        normalized_identity_references = [
+            _normalize_reference(reference)[0] for reference in identity_references
+        ]
+        promoted_reference_keys = {
+            (
+                item["identifier_type"],
+                item.get("namespace"),
+                item.get("normalized_value"),
+            )
+            for item in payload.get("references", [])
+            if isinstance(item, dict)
+        }
+        if any(
+            not valid
+            or normalized["identifier_type"] != "CVE"
+            or (
+                normalized["identifier_type"],
+                normalized.get("namespace"),
+                normalized.get("normalized_value"),
+            )
+            not in promoted_reference_keys
+            for normalized, valid in (
+                _normalize_reference(reference) for reference in identity_references
+            )
+        ):
+            issues.append(
+                _issue(
+                    "INVALID_SOURCE_IDENTITY_CONTEXT",
+                    "source_identity_context",
+                    "Source identity references must be promoted valid CVE references.",
+                    ValidationIssueSeverity.ERROR,
+                )
+            )
+        payload["source_identity_context"] = {
+            "kind": record.source_identity_context.kind,
+            "policy_key": record.source_identity_context.policy_key,
+            "normalization_version": record.source_identity_context.normalization_version,
+            "references": normalized_identity_references,
+            "evidence_aggregation": record.source_identity_context.evidence_aggregation,
+        }
     return ValidationResult(
         valid=not any(issue.severity == ValidationIssueSeverity.ERROR for issue in issues),
         issues=tuple(issues),

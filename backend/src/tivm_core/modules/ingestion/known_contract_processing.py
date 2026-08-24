@@ -63,6 +63,10 @@ from tivm_core.modules.ingestion.technical_snapshot import (
     create_technical_snapshot,
     get_current_snapshot,
 )
+from tivm_core.modules.ingestion.tenable_nessus_csv import (
+    TenableCsvError,
+    parse_tenable_nessus_csv_v1_content,
+)
 from tivm_core.modules.ingestion.tenant_mapping import (
     MappingDescriptorV1,
     MappingDslError,
@@ -83,6 +87,15 @@ from tivm_core.modules.source_management.builtin import (
     GREENBONE_GVM_XML_SOURCE_CODE,
     GREENBONE_GVM_XML_SOURCE_CONTRACT_ID,
     GREENBONE_GVM_XML_SOURCE_SYSTEM_ID,
+    TENABLE_NESSUS_CSV_CONTRACT_DESCRIPTOR_SHA256,
+    TENABLE_NESSUS_CSV_MAPPING_DESCRIPTOR_SHA256,
+    TENABLE_NESSUS_CSV_MAPPING_VERSION_ID,
+    TENABLE_NESSUS_CSV_PARSER_KEY,
+    TENABLE_NESSUS_CSV_PARSER_VERSION,
+    TENABLE_NESSUS_CSV_SCHEMA_VERSION,
+    TENABLE_NESSUS_CSV_SOURCE_CODE,
+    TENABLE_NESSUS_CSV_SOURCE_CONTRACT_ID,
+    TENABLE_NESSUS_CSV_SOURCE_SYSTEM_ID,
     TIVM_JSON_CONTRACT_DESCRIPTOR_SHA256,
     TIVM_JSON_MAPPING_DESCRIPTOR_SHA256,
     TIVM_JSON_MAPPING_VERSION_ID,
@@ -147,6 +160,18 @@ _REGISTRY = {
         TIVM_JSON_MAPPING_VERSION_ID,
         TIVM_JSON_CONTRACT_DESCRIPTOR_SHA256,
         TIVM_JSON_MAPPING_DESCRIPTOR_SHA256,
+    ),
+    TENABLE_NESSUS_CSV_SOURCE_CONTRACT_ID: _KnownContract(
+        TENABLE_NESSUS_CSV_SOURCE_CODE,
+        TENABLE_NESSUS_CSV_SOURCE_SYSTEM_ID,
+        TENABLE_NESSUS_CSV_SOURCE_CONTRACT_ID,
+        "CSV",
+        TENABLE_NESSUS_CSV_PARSER_KEY,
+        TENABLE_NESSUS_CSV_PARSER_VERSION,
+        TENABLE_NESSUS_CSV_SCHEMA_VERSION,
+        TENABLE_NESSUS_CSV_MAPPING_VERSION_ID,
+        TENABLE_NESSUS_CSV_CONTRACT_DESCRIPTOR_SHA256,
+        TENABLE_NESSUS_CSV_MAPPING_DESCRIPTOR_SHA256,
     ),
 }
 
@@ -853,9 +878,29 @@ def process_import(
             )
             records = json_envelope.records
             _record_envelope_issues(session, access, batch_id=batch.id, issues=json_envelope.issues)
+        elif definition is not None and definition.parser_key == TENABLE_NESSUS_CSV_PARSER_KEY:
+            tenable_envelope = parse_tenable_nessus_csv_v1_content(
+                content,
+                source_namespace=instance.namespace,
+                maximum_records=maximum_records,
+            )
+            records = tenable_envelope.records
+            _record_envelope_issues(
+                session, access, batch_id=batch.id, issues=tenable_envelope.issues
+            )
+            add_staging_issue(
+                session,
+                access,
+                batch_id=batch.id,
+                phase=IssuePhase.PARSE,
+                issue_code="TENABLE_IMPORT_QUALITY",
+                severity=IssueSeverity.INFO,
+                safe_message="Tenable import quality metrics were recorded.",
+                details=asdict(tenable_envelope.metrics),
+            )
         else:  # pragma: no cover - registry is closed above
             raise InvalidIngestionInput("unsupported parser registry entry")
-    except (GreenboneXmlError, JsonTivmError) as exc:
+    except (GreenboneXmlError, JsonTivmError, TenableCsvError) as exc:
         return _fail_parser(
             session,
             access,

@@ -123,6 +123,12 @@ export type FindingSummary = {
   critical: number;
 };
 
+export type InformationalFindingSummary = {
+  total: number;
+  assets: number;
+  sources: number;
+};
+
 export type Observation = {
   id: string;
   asset_id: string | null;
@@ -201,6 +207,7 @@ export type ScannerReportSummary = {
   informational_records: number;
   new_records: number;
   reobserved_records: number;
+  evidence_variant_records: number;
   duplicate_records: number;
   not_processable_records: number;
   findings_published_count: number;
@@ -631,6 +638,7 @@ export type HistoricalComparison = {
     total: number;
     new: number;
     reobserved: number;
+    evidence_variant: number;
     duplicate: number;
     rejected: number;
     not_processable: number;
@@ -676,6 +684,7 @@ export type ImportPublication = {
     failed: number;
     new: number;
     reobserved: number;
+    evidence_variant: number;
     duplicate: number;
     rejected: number;
     not_processable: number;
@@ -686,6 +695,7 @@ export type ImportPublication = {
     expected_records: number;
     new_count: number;
     reobserved_count: number;
+    evidence_variant_count: number;
     duplicate_count: number;
     rejected_count: number;
     not_processable_count: number;

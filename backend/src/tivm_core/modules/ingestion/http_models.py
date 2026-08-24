@@ -403,6 +403,7 @@ class ScannerReportSummaryResponse(StrictModel):
     informational_records: int
     new_records: int
     reobserved_records: int
+    evidence_variant_records: int
     duplicate_records: int
     not_processable_records: int
     findings_published_count: int
@@ -528,6 +529,7 @@ class HistoricalComparisonCountsResponse(StrictModel):
     total: int
     new: int
     reobserved: int
+    evidence_variant: int
     duplicate: int
     rejected: int
     not_processable: int
@@ -589,6 +591,7 @@ class PublicationCountsResponse(StrictModel):
     failed: int
     new: int
     reobserved: int
+    evidence_variant: int
     duplicate: int
     rejected: int
     not_processable: int
@@ -610,6 +613,7 @@ class ImportReconciliationResponse(StrictModel):
     expected_records: int
     new_count: int
     reobserved_count: int
+    evidence_variant_count: int
     duplicate_count: int
     rejected_count: int
     not_processable_count: int

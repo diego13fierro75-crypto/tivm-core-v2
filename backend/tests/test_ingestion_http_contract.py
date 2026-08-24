@@ -2,15 +2,63 @@
 
 import ast
 from collections.abc import Iterable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from uuid import UUID
 
 from fastapi.routing import APIRoute
 
 from tivm_core.main import app
+from tivm_core.modules.ingestion.http_imports import _scanner_summary
 
 PREFIX = "/api/v1/tenants/{tenant_id}"
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_scanner_report_summary_serializes_evidence_variants() -> None:
+    summary = SimpleNamespace(
+        import_id=UUID("00000000-0000-7000-8000-000000000001"),
+        original_filename="tenable.csv",
+        source_code="TENABLE_NESSUS_CSV",
+        source_display_name="Tenable Nessus CSV",
+        requested_by_display_name="Importer",
+        status="COMPLETED",
+        created_at=datetime(2026, 8, 24, tzinfo=UTC),
+        completed_at=datetime(2026, 8, 24, tzinfo=UTC),
+        total_records=1019,
+        valid_records=1019,
+        rejected_records=0,
+        published_records=1019,
+        quarantined_records=0,
+        unresolved_records=0,
+        ambiguous_records=0,
+        conflict_records=0,
+        cancelled_records=0,
+        resolved_assets_count=3,
+        severity_counts=SimpleNamespace(critical=0, high=0, medium=0, low=0, unknown=0),
+        records_with_cve=710,
+        records_without_cve=309,
+        distinct_cve_count=552,
+        sensitive_evidence_records=0,
+        unsafe_url_not_promoted_count=0,
+        informational_records=291,
+        new_records=887,
+        reobserved_records=0,
+        evidence_variant_records=132,
+        duplicate_records=0,
+        not_processable_records=0,
+        findings_published_count=887,
+        act_available=True,
+    )
+
+    response = _scanner_summary(summary)
+
+    assert response.total_records == 1019
+    assert response.new_records == 887
+    assert response.evidence_variant_records == 132
+    assert response.findings_published_count == 887
 
 
 def _routes(routes: Iterable[Any]) -> Iterator[APIRoute]:

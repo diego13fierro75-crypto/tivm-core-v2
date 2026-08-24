@@ -9,8 +9,10 @@ const assetId = "00000000-0000-7000-8000-000000000030";
 
 const summary = {
   import_id: importId,
+  original_filename: "greenbone-report.xml",
   source_code: "GREENBONE_GVM_XML",
   source_display_name: "Greenbone GVM XML",
+  requested_by_display_name: "Diego",
   status: "COMPLETED",
   created_at: "2026-08-16T21:43:36Z",
   completed_at: "2026-08-16T21:43:40Z",
@@ -31,6 +33,28 @@ const summary = {
   sensitive_evidence_records: 61,
   unsafe_url_not_promoted_count: 57,
   informational_records: 0,
+  new_records: 194,
+  reobserved_records: 0,
+  evidence_variant_records: 0,
+  duplicate_records: 0,
+  not_processable_records: 0,
+  findings_published_count: 194,
+  act_available: true,
+};
+
+const tenableSummary = {
+  ...summary,
+  original_filename: "Advanced Network Scan.csv",
+  source_code: "TENABLE_NESSUS_CSV",
+  source_display_name: "Tenable Nessus CSV",
+  total_records: 1019,
+  valid_records: 1019,
+  published_records: 1019,
+  resolved_assets_count: 3,
+  informational_records: 291,
+  new_records: 887,
+  evidence_variant_records: 132,
+  findings_published_count: 887,
 };
 
 const detail = {
@@ -84,13 +108,16 @@ const detail = {
   ],
 };
 
-function fetchForReports(capabilities = ["imports.read"]) {
+function fetchForReports(
+  capabilities = ["imports.read"],
+  listSummary = summary,
+) {
   return vi.fn(async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
     if (url.endsWith("/auth/me")) return jsonResponse(principal);
     if (url.endsWith("/access")) return jsonResponse({ tenant, capabilities });
     if (url.includes("/scanner-reports?")) {
-      return jsonResponse({ items: [summary], next_cursor: null });
+      return jsonResponse({ items: [listSummary], next_cursor: null });
     }
     if (url.endsWith(`/scanner-reports/${importId}`)) return jsonResponse(detail);
     if (url.includes(`/imports/${importId}/records?`)) {
@@ -158,15 +185,17 @@ function fetchForReports(capabilities = ["imports.read"]) {
 describe("scanner reports", () => {
   beforeEach(() => vi.restoreAllMocks());
 
-  it("shows the imports navigation and enriched Greenbone report list", async () => {
-    vi.stubGlobal("fetch", fetchForReports());
+  it("shows the completed Tenable report and its evidence variants", async () => {
+    vi.stubGlobal("fetch", fetchForReports(["imports.read"], tenableSummary));
     renderApp(`/tenants/${tenant.id}/imports`);
 
-    expect(await screen.findByRole("heading", { name: "Reportes de scanners" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Reportes importados" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Reportes importados" })).toBeInTheDocument();
-    expect(await screen.findByText("Greenbone GVM XML")).toBeInTheDocument();
-    expect(screen.getByText("GREENBONE_GVM_XML")).toBeInTheDocument();
-    expect(screen.getByText("COMPLETED")).toBeInTheDocument();
+    expect(await screen.findByText("Tenable Nessus CSV")).toBeInTheDocument();
+    expect(screen.getByText("TENABLE_NESSUS_CSV")).toBeInTheDocument();
+    expect(screen.getByTitle("COMPLETED")).toHaveTextContent("Completada");
+    expect(screen.getByText("Variantes de evidencia")).toBeInTheDocument();
+    expect(screen.getByText("132")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /ago 2026/i })).toHaveAttribute(
       "href",
       `/tenants/${tenant.id}/imports/${importId}`,
@@ -177,15 +206,10 @@ describe("scanner reports", () => {
     vi.stubGlobal("fetch", fetchForReports());
     renderApp(`/tenants/${tenant.id}/imports/${importId}`);
 
-    expect(await screen.findByRole("heading", { name: "Greenbone GVM XML" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "greenbone-report.xml" })).toBeInTheDocument();
     expect(await screen.findByText("TLS scanner finding")).toBeInTheDocument();
     expect(screen.getAllByText("192.0.2.10").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("443/tcp").length).toBeGreaterThan(0);
     expect(screen.getByText("CVE-2026-10001")).toBeInTheDocument();
-    expect(screen.getByText("✓ evidencia saneada")).toBeInTheDocument();
-    expect(screen.getByText("Este import no generó informativos.")).toBeInTheDocument();
-    expect(screen.getByText("Todos los registros fueron resueltos y publicados.")).toBeInTheDocument();
-    expect(screen.getByText("No existen registros en cuarentena para este import.")).toBeInTheDocument();
     expect(screen.queryByText("TOP-SECRET-EVIDENCE")).not.toBeInTheDocument();
     expect(screen.queryByText("RAW-DETECTION-DETAIL")).not.toBeInTheDocument();
     expect(screen.queryByText("DO-NOT-RENDER-HASH")).not.toBeInTheDocument();

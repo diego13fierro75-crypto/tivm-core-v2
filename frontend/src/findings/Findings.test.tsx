@@ -77,6 +77,33 @@ describe("finding separation and evidence", () => {
     expect(fetchMock.mock.calls.map(([input]) => requestUrl(input)).some((url) => url.includes("informational-findings"))).toBe(false);
   });
 
+  it("renders the tenant-wide informational summary without severity metrics", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = requestUrl(input);
+      if (url.endsWith("/auth/me")) return jsonResponse(principal);
+      if (url.endsWith("/access")) return jsonResponse(access);
+      if (url.includes("/informational-findings/summary")) {
+        return jsonResponse({ total: 291, assets: 3, sources: 1 });
+      }
+      if (url.includes("/informational-findings?")) {
+        return jsonResponse({ items: [], next_cursor: null });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderApp(`/tenants/${tenant.id}/informational-findings`);
+
+    expect(await screen.findByLabelText("Resumen informativos")).toHaveTextContent(
+      "Total informativos291Activos3Fuentes1",
+    );
+    expect(screen.queryByText("Crítica")).not.toBeInTheDocument();
+    expect(screen.queryByText("Alta")).not.toBeInTheDocument();
+    expect(screen.queryByText("Media")).not.toBeInTheDocument();
+    expect(screen.queryByText("Baja")).not.toBeInTheDocument();
+    expect(screen.queryByText(/CVSS/i)).not.toBeInTheDocument();
+  });
+
   it("does not request or expose evidence without the evidence capability", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = requestUrl(input);

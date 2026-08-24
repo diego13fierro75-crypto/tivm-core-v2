@@ -276,11 +276,17 @@ def _seed_batch(
     invalid_sequences: frozenset[int] = frozenset(),
     informational_sequences: frozenset[int] = frozenset(),
     affected_resource_fingerprints: tuple[str | None, ...] | None = None,
+    source_identity_cves: tuple[str | None, ...] | None = None,
+    evidence_keys: tuple[str, ...] | None = None,
 ) -> tuple[ImportBatch, TechnicalSnapshot]:
     if affected_resource_fingerprints is not None and len(affected_resource_fingerprints) != len(
         plugins
     ):
         raise ValueError("affected resource fixture count must match plugins")
+    if source_identity_cves is not None and len(source_identity_cves) != len(plugins):
+        raise ValueError("source identity fixture count must match plugins")
+    if evidence_keys is not None and len(evidence_keys) != len(plugins):
+        raise ValueError("evidence fixture count must match plugins")
     now = datetime.now(UTC)
     artifact_hash = _digest(f"artifact-{scan}-{uuid4()}")
     instance_id = case.instance_b if access.tenant_id == case.tenant_b else case.instance_a
@@ -392,6 +398,33 @@ def _seed_batch(
                 "fingerprint_sha256": resource_fingerprint,
                 "resource_count": 1,
             }
+        if source_identity_cves is not None:
+            cve = source_identity_cves[sequence - 1]
+            identity_references = (
+                [
+                    {
+                        "identifier_type": "CVE",
+                        "namespace": "CVE",
+                        "raw_value": cve,
+                        "normalized_value": cve,
+                    }
+                ]
+                if cve is not None
+                else []
+            )
+            payload["schema_version"] = 2
+            payload["normalized_contract_version"] = 2
+            payload["references"] = identity_references
+            payload["source_identity_context"] = {
+                "kind": "SOURCE_REFERENCE_SET",
+                "policy_key": "TENABLE_PLUGIN_CVE_PORT_V1",
+                "normalization_version": 1,
+                "references": identity_references,
+                "evidence_aggregation": "WITHIN_FINDING",
+            }
+            payload["evidence_sha256"] = _digest(
+                evidence_keys[sequence - 1] if evidence_keys is not None else f"evidence-{sequence}"
+            ).hex()
         if sequence in informational_sequences:
             payload["finding_type_candidate"] = "INFORMATIONAL"
             payload["normalized_technical_severity_candidate"] = None
@@ -404,7 +437,7 @@ def _seed_batch(
             source_record_id=f"{scan}-{plugin}-{sequence}",
             source_occurrence_id=f"result-{uuid4()}",
             source_record_fingerprint=_digest(f"source-{scan}-{sequence}"),
-            normalized_contract_version=1,
+            normalized_contract_version=(2 if source_identity_cves is not None else 1),
             normalized_payload=payload,
             validation_state="INVALID" if invalid else "VALID",
             resolution_state="NOT_ATTEMPTED" if invalid else "MATCHED",
@@ -924,6 +957,94 @@ def test_greenbone_web_resource_identity_duplicate_reobserved_and_new(
                     .where(Finding.tenant_id == access.tenant_id)
                 )
                 == 3
+            )
+            assert (
+                session.scalar(
+                    sa.select(sa.func.count())
+                    .select_from(Observation)
+                    .where(Observation.tenant_id == access.tenant_id)
+                )
+                == 4
+            )
+        finally:
+            transaction.rollback()
+
+
+def test_source_contract_aggregates_distinct_evidence_without_inflating_findings(
+    database_engines: tuple[Engine, Engine], historical_case: HistoricalCase
+) -> None:
+    app_engine, _ = database_engines
+    access = _access(historical_case)
+    plugin = "209652"
+    cve = "CVE-2024-38819"
+
+    with Session(app_engine, expire_on_commit=False) as session:
+        transaction = session.begin()
+        try:
+            set_tenant_context(session.connection(), access.tenant_id)
+            asset = Asset(
+                tenant_id=access.tenant_id,
+                display_name="Tenable evidence aggregation asset",
+                created_by_principal_id=access.principal_id,
+                updated_by_principal_id=access.principal_id,
+            )
+            session.add(asset)
+            session.flush()
+
+            first, _ = _seed_batch(
+                session,
+                historical_case,
+                access,
+                asset.id,
+                scan="tenable-first",
+                plugins=(plugin, plugin, plugin),
+                observed_at=datetime(2026, 8, 20, tzinfo=UTC),
+                source_identity_cves=(cve, cve, cve),
+                evidence_keys=("path-a", "path-a", "path-b"),
+            )
+            first_comparison, _, first_publication = _compare_approve_publish(
+                session, access, first
+            )
+            assert (
+                first_comparison.counts.new,
+                first_comparison.counts.reobserved,
+                first_comparison.counts.evidence_variant,
+                first_comparison.counts.duplicate,
+            ) == (1, 0, 1, 1)
+            assert first_publication.reconciliation.findings_created == 1
+            assert first_publication.reconciliation.evidence_variant_count == 1
+            assert first_publication.reconciliation.observations_created == 2
+
+            second, _ = _seed_batch(
+                session,
+                historical_case,
+                access,
+                asset.id,
+                scan="tenable-second",
+                plugins=(plugin, plugin),
+                observed_at=datetime(2026, 8, 21, tzinfo=UTC),
+                source_identity_cves=(cve, cve),
+                evidence_keys=("path-a", "path-c"),
+            )
+            second_comparison, _, second_publication = _compare_approve_publish(
+                session, access, second
+            )
+            assert (
+                second_comparison.counts.new,
+                second_comparison.counts.reobserved,
+                second_comparison.counts.evidence_variant,
+                second_comparison.counts.duplicate,
+            ) == (0, 1, 1, 0)
+            assert second_publication.reconciliation.findings_created == 0
+            assert second_publication.reconciliation.findings_reused == 1
+            assert second_publication.reconciliation.observations_created == 2
+            assert (
+                session.scalar(
+                    sa.select(sa.func.count())
+                    .select_from(Finding)
+                    .where(Finding.tenant_id == access.tenant_id)
+                )
+                == 1
             )
             assert (
                 session.scalar(

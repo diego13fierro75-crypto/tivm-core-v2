@@ -206,13 +206,13 @@ def validate_normalized_record(record: NormalizedRecordV1) -> ValidationResult:
     if record.service_context.port.state == PresenceState.PRESENT and (
         not isinstance(record.service_context.port.value, int)
         or isinstance(record.service_context.port.value, bool)
-        or not 1 <= record.service_context.port.value <= 65535
+        or not 0 <= record.service_context.port.value <= 65535
     ):
         issues.append(
             _issue(
                 "INVALID_PORT_CONTEXT",
                 "service_context.port",
-                "Port context must be an integer between 1 and 65535.",
+                "Port context must be an integer between 0 and 65535.",
                 ValidationIssueSeverity.ERROR,
             )
         )

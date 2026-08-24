@@ -77,7 +77,7 @@ export function ImportsPage() {
       >
         <div className="data-card scanner-report-list">
           <table>
-            <thead><tr><th>Fecha / archivo</th><th>Fuente</th><th>Estado</th><th>Próximo paso</th><th>Registros</th><th>NEW</th><th>REOBSERVED</th><th>Rechazados / no procesables</th><th>Usuario</th><th>Acta</th><th>Acciones</th></tr></thead>
+            <thead><tr><th>Fecha / archivo</th><th>Fuente</th><th>Estado</th><th>Próximo paso</th><th>Registros</th><th>NEW</th><th>REOBSERVED</th><th>Variantes de evidencia</th><th>Rechazados / no procesables</th><th>Usuario</th><th>Acta</th><th>Acciones</th></tr></thead>
             <tbody>{state.data?.items.map((report) => (
               <tr key={report.import_id}>
                 <td><Link to={`/tenants/${tenantId}/imports/${report.import_id}`}><strong>{formatDate(report.created_at)}</strong></Link><small>{report.original_filename}</small></td>
@@ -87,6 +87,7 @@ export function ImportsPage() {
                 <td>{report.total_records}</td>
                 <td>{report.new_records}</td>
                 <td>{report.reobserved_records}</td>
+                <td>{report.evidence_variant_records}</td>
                 <td>{report.rejected_records + report.not_processable_records}</td>
                 <td>{report.requested_by_display_name}</td>
                 <td>{report.act_available ? <span className="badge">Disponible</span> : "—"}</td>

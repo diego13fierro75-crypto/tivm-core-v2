@@ -3,6 +3,7 @@ import type {
   Finding,
   FindingListResponse,
   FindingSummary,
+  InformationalFindingSummary,
   ObservationListResponse,
 } from "../api/contracts";
 
@@ -42,6 +43,17 @@ export function getFinding(tenantId: string, kind: FindingKind, findingId: strin
 export function getFindingSummary(tenantId: string, signal?: AbortSignal) {
   return apiGet<FindingSummary>(
     `/tenants/${encodeURIComponent(tenantId)}/findings/summary`,
+    signal,
+  );
+}
+
+export function getInformationalFindingSummary(
+  tenantId: string,
+  filters: FindingFilters,
+  signal?: AbortSignal,
+) {
+  return apiGet<InformationalFindingSummary>(
+    `/tenants/${encodeURIComponent(tenantId)}/informational-findings/summary${buildQuery(filters)}`,
     signal,
   );
 }

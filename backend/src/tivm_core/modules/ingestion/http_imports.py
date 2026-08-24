@@ -490,6 +490,7 @@ def _scanner_summary(item: Any) -> ScannerReportSummaryResponse:
         informational_records=item.informational_records,
         new_records=item.new_records,
         reobserved_records=item.reobserved_records,
+        evidence_variant_records=item.evidence_variant_records,
         duplicate_records=item.duplicate_records,
         not_processable_records=item.not_processable_records,
         findings_published_count=item.findings_published_count,

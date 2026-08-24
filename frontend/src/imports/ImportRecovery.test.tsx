@@ -35,6 +35,7 @@ const pendingSummary = {
   informational_records: 0,
   new_records: 0,
   reobserved_records: 0,
+  evidence_variant_records: 0,
   duplicate_records: 0,
   not_processable_records: 0,
   findings_published_count: 0,

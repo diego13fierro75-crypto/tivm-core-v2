@@ -61,6 +61,7 @@ APPROVE_COMMAND = "APPROVE_IMPORT"
 class ComparisonResult(StrEnum):
     NEW = "NEW"
     REOBSERVED = "REOBSERVED"
+    EVIDENCE_VARIANT = "EVIDENCE_VARIANT"
     DUPLICATE = "DUPLICATE"
     REJECTED = "REJECTED"
     NOT_PROCESSABLE = "NOT_PROCESSABLE"
@@ -71,6 +72,7 @@ class ComparisonCounts:
     total: int
     new: int
     reobserved: int
+    evidence_variant: int
     duplicate: int
     rejected: int
     not_processable: int
@@ -110,6 +112,7 @@ def _counts(comparison: HistoricalComparison) -> ComparisonCounts:
         total=comparison.total_records,
         new=comparison.new_count,
         reobserved=comparison.reobserved_count,
+        evidence_variant=comparison.evidence_variant_count,
         duplicate=comparison.duplicate_count,
         rejected=comparison.rejected_count,
         not_processable=comparison.not_processable_count,
@@ -298,7 +301,7 @@ def prepare_historical_comparison(
         raise InvalidBatchTransition("snapshot record accounting changed")
 
     prepared: list[dict[str, object]] = []
-    seen_identity: dict[bytes, UUID] = {}
+    seen_identity: dict[bytes, tuple[UUID, set[bytes], Finding | None]] = {}
     matched_assets: set[UUID] = set()
     for record in records:
         payload = record.normalized_payload
@@ -310,6 +313,7 @@ def prepare_historical_comparison(
         finding: Finding | None = None
         existing_observation: Observation | None = None
         duplicate_of: UUID | None = None
+        consolidated_into: UUID | None = None
 
         if record.validation_state == ValidationState.INVALID:
             result = (
@@ -369,22 +373,41 @@ def prepare_historical_comparison(
                         existing_observation = None
                         reason = "SOURCE_RECORD_CONFLICT"
                 elif identity_key in seen_identity:
-                    result = ComparisonResult.DUPLICATE
-                    duplicate_of = seen_identity[identity_key]
-                    reason = "DUPLICATE_WITHIN_IMPORT"
-                else:
-                    seen_identity[identity_key] = record.id
-                    finding = session.scalar(
-                        sa.select(Finding).where(
-                            Finding.tenant_id == access.tenant_id,
-                            Finding.asset_id == record.resolved_asset_id,
-                            Finding.finding_type == mapped.item.normalized_finding_type.value,
-                            Finding.deduplication_version == identity_version,
-                            Finding.deduplication_key == identity_key,
-                        )
+                    original_id, evidence_hashes, original_finding = seen_identity[identity_key]
+                    identity_context = payload.get("source_identity_context")
+                    aggregate_variants = (
+                        isinstance(identity_context, dict)
+                        and identity_context.get("evidence_aggregation") == "WITHIN_FINDING"
                     )
+                    if aggregate_variants and mapped.item.evidence_sha256 not in evidence_hashes:
+                        result = ComparisonResult.EVIDENCE_VARIANT
+                        consolidated_into = original_id
+                        finding = original_finding
+                        evidence_hashes.add(mapped.item.evidence_sha256)
+                        reason = "EVIDENCE_VARIANT_WITHIN_IMPORT"
+                    else:
+                        result = ComparisonResult.DUPLICATE
+                        duplicate_of = original_id
+                        reason = "DUPLICATE_WITHIN_IMPORT"
+                else:
+                    finding_query = sa.select(Finding).where(
+                        Finding.tenant_id == access.tenant_id,
+                        Finding.asset_id == record.resolved_asset_id,
+                        Finding.deduplication_version == identity_version,
+                        Finding.deduplication_key == identity_key,
+                    )
+                    if mapped.item.source_identity_context is None:
+                        finding_query = finding_query.where(
+                            Finding.finding_type == mapped.item.normalized_finding_type.value
+                        )
+                    finding = session.scalar(finding_query)
                     result = (
                         ComparisonResult.REOBSERVED if finding is not None else ComparisonResult.NEW
+                    )
+                    seen_identity[identity_key] = (
+                        record.id,
+                        {mapped.item.evidence_sha256},
+                        finding,
                     )
 
         prepared.append(
@@ -397,6 +420,7 @@ def prepare_historical_comparison(
                 "finding": finding,
                 "observation": existing_observation,
                 "duplicate_of": duplicate_of,
+                "consolidated_into": consolidated_into,
                 "reason": reason,
             }
         )
@@ -437,6 +461,11 @@ def prepare_historical_comparison(
                         if isinstance(item["duplicate_of"], UUID)
                         else None
                     ),
+                    "consolidated_into_staging_record_id": (
+                        str(item["consolidated_into"])
+                        if isinstance(item["consolidated_into"], UUID)
+                        else None
+                    ),
                     "reason": item["reason"],
                     "record_id": str(item["record"].id),
                     "result": item["result"].value,
@@ -449,6 +478,7 @@ def prepare_historical_comparison(
         "total": len(prepared),
         "new": result_count(ComparisonResult.NEW),
         "reobserved": result_count(ComparisonResult.REOBSERVED),
+        "evidence_variant": result_count(ComparisonResult.EVIDENCE_VARIANT),
         "duplicate": result_count(ComparisonResult.DUPLICATE),
         "rejected": result_count(ComparisonResult.REJECTED),
         "not_processable": result_count(ComparisonResult.NOT_PROCESSABLE),
@@ -479,6 +509,7 @@ def prepare_historical_comparison(
         total_records=counts_payload["total"],
         new_count=counts_payload["new"],
         reobserved_count=counts_payload["reobserved"],
+        evidence_variant_count=counts_payload["evidence_variant"],
         duplicate_count=counts_payload["duplicate"],
         rejected_count=counts_payload["rejected"],
         not_processable_count=counts_payload["not_processable"],
@@ -514,6 +545,7 @@ def prepare_historical_comparison(
                     observation.id if isinstance(observation, Observation) else None
                 ),
                 duplicate_of_staging_record_id=item["duplicate_of"],
+                consolidated_into_staging_record_id=item["consolidated_into"],
                 reason_code=item["reason"],
             )
         )

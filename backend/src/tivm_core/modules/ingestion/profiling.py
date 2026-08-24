@@ -16,6 +16,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from tivm_core.modules.ingestion.fingerprints import fingerprint_payload
+from tivm_core.modules.ingestion.tenable_nessus_csv import detect_tenable_csv_encoding
 
 PROFILER_KEY = "tivm-import-profiler"
 PROFILER_VERSION = "1.0.0"
@@ -408,7 +409,10 @@ def _csv_rows(content: str, delimiter: str, *, limit: int | None = None) -> list
 def _detect_delimiter(content: str) -> str:
     scores: dict[str, tuple[int, int, int]] = {}
     for delimiter in DELIMITERS:
-        rows = _csv_rows(content, delimiter, limit=101)
+        try:
+            rows = _csv_rows(content, delimiter, limit=101)
+        except ProfilingError:
+            continue
         nonempty = [row for row in rows if row]
         if len(nonempty) < 2:
             continue
@@ -430,7 +434,12 @@ def profile_csv(content: bytes) -> ProfileDocument:
     try:
         decoded = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise ProfilingError("CSV_ENCODING_NOT_SUPPORTED", "CSV must use UTF-8 encoding.") from exc
+        if detect_tenable_csv_encoding(content) != "WINDOWS-1252":
+            raise ProfilingError(
+                "CSV_ENCODING_NOT_SUPPORTED",
+                "CSV must use UTF-8, except for a signed Tenable Windows-1252 export.",
+            ) from exc
+        decoded = content.decode("cp1252")
     if not decoded or "\x00" in decoded:
         raise ProfilingError("MALFORMED_CSV", "CSV content is empty or invalid.")
     delimiter = _detect_delimiter(decoded)
@@ -526,7 +535,13 @@ def profile_csv(content: bytes) -> ProfileDocument:
         accumulators=accumulators,
         issues=issues,
         summary={
-            "encoding": "UTF-8-SIG" if content.startswith(b"\xef\xbb\xbf") else "UTF-8",
+            "encoding": (
+                "UTF-8-SIG"
+                if content.startswith(b"\xef\xbb\xbf")
+                else "UTF-8"
+                if detect_tenable_csv_encoding(content) != "WINDOWS-1252"
+                else "WINDOWS-1252"
+            ),
             "delimiter": {"\t": "TAB"}.get(delimiter, delimiter),
             "column_count": len(header),
             "record_count": record_count,

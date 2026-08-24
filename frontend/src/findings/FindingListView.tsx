@@ -6,11 +6,18 @@ import { useApiResource } from "../api/useApiResource";
 import { AsyncState } from "../components/AsyncState";
 import { CursorControls } from "../components/CursorControls";
 import { useTenantAccess } from "../tenants/useTenantAccess";
-import { getFindingSummary, listFindings, type FindingFilters, type FindingKind } from "./api";
+import {
+  getFindingSummary,
+  getInformationalFindingSummary,
+  listFindings,
+  type FindingFilters,
+  type FindingKind,
+} from "./api";
 import { formatDate } from "./format";
 
 export function FindingListView({ kind }: { kind: FindingKind }) {
   const { tenantId } = useTenantAccess();
+  const informational = kind === "informational";
   const [draft, setDraft] = useState<FindingFilters>({});
   const [filters, setFilters] = useState<FindingFilters>({});
   const [cursor, setCursor] = useState<string | undefined>();
@@ -20,10 +27,15 @@ export function FindingListView({ kind }: { kind: FindingKind }) {
     (signal) => listFindings(tenantId, kind, { ...filters, cursor }, signal),
     [tenantId, kind, queryKey, cursor],
   );
-  const summary = useApiResource(
+  const actionableSummary = useApiResource(
     (signal) => getFindingSummary(tenantId, signal),
-    [tenantId, kind],
-    kind === "actionable",
+    [tenantId],
+    !informational,
+  );
+  const informationalSummary = useApiResource(
+    (signal) => getInformationalFindingSummary(tenantId, filters, signal),
+    [tenantId, queryKey],
+    informational,
   );
 
   function apply(event: FormEvent) {
@@ -40,12 +52,11 @@ export function FindingListView({ kind }: { kind: FindingKind }) {
     setHistory([]);
   }
 
-  const informational = kind === "informational";
   const base = informational ? "informational-findings" : "findings";
   return (
     <>
       <header className="page-header"><div><p className="eyebrow">{informational ? "Evidencia conservada" : "Exposición técnica"}</p><h1>{informational ? "Hallazgos informativos" : "Vulnerabilidades accionables"}</h1></div><p className="page-intro">{informational ? "Separados de severidad, riesgo y métricas accionables." : "Ocurrencias técnicas activas vinculadas a activos canónicos."}</p></header>
-      {!informational ? <AsyncState loading={summary.loading} error={summary.error}>{summary.data ? <div className="summary-strip" aria-label="Resumen actionable">{Object.entries(summary.data).map(([key, value]) => <div key={key}><span>{summaryLabel(key)}</span><strong>{value}</strong></div>)}</div> : null}</AsyncState> : null}
+      {informational ? <AsyncState loading={informationalSummary.loading} error={informationalSummary.error}>{informationalSummary.data ? <div className="summary-strip" aria-label="Resumen informativos"><div><span>Total informativos</span><strong>{informationalSummary.data.total}</strong></div><div><span>Activos</span><strong>{informationalSummary.data.assets}</strong></div><div><span>Fuentes</span><strong>{informationalSummary.data.sources}</strong></div></div> : null}</AsyncState> : <AsyncState loading={actionableSummary.loading} error={actionableSummary.error}>{actionableSummary.data ? <div className="summary-strip" aria-label="Resumen actionable">{Object.entries(actionableSummary.data).map(([key, value]) => <div key={key}><span>{summaryLabel(key)}</span><strong>{value}</strong></div>)}</div> : null}</AsyncState>}
       <form className="filter-bar" onSubmit={apply}>
         <label>Buscar<input value={draft.search ?? ""} maxLength={512} placeholder="Título o referencia" onChange={(e) => setDraft({ ...draft, search: e.target.value })} /></label>
         <label>Fuente<input value={draft.source_system ?? ""} maxLength={64} onChange={(e) => setDraft({ ...draft, source_system: e.target.value })} /></label>

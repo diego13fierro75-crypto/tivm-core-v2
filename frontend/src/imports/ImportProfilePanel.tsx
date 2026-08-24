@@ -347,6 +347,7 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
               <div className="profile-summary-grid">
                 <article><span>NEW</span><strong>{comparison.counts.new}</strong></article>
                 <article><span>REOBSERVED</span><strong>{comparison.counts.reobserved}</strong></article>
+                <article><span>Variantes de evidencia</span><strong>{comparison.counts.evidence_variant}</strong></article>
                 <article><span>DUPLICATE</span><strong>{comparison.counts.duplicate}</strong></article>
                 <article><span>Rechazados</span><strong>{comparison.counts.rejected}</strong></article>
                 <article><span>No procesables</span><strong>{comparison.counts.not_processable}</strong></article>

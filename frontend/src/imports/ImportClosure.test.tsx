@@ -37,6 +37,7 @@ it("shows a completed import and downloads its protected original and Acta", asy
     informational_records: 0,
     new_records: 1,
     reobserved_records: 1,
+    evidence_variant_records: 0,
     duplicate_records: 0,
     not_processable_records: 0,
     findings_published_count: 1,

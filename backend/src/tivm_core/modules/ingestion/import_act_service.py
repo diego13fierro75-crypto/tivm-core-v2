@@ -61,7 +61,7 @@ SELECT b.id AS batch_id,b.state,b.created_at,b.completed_at,b.artifact_id,
  sc.contract_code,sc.contract_version,sc.format_kind,
  b.requested_by_principal_id::text AS requested_by,
  hc.id AS comparison_id,encode(hc.comparison_sha256,'hex') AS comparison_sha256,
- hc.new_count,hc.reobserved_count,hc.duplicate_count,hc.rejected_count,
+ hc.new_count,hc.reobserved_count,hc.evidence_variant_count,hc.duplicate_count,hc.rejected_count,
  hc.not_processable_count,hc.informational_count,hc.warning_count,
  ts.id AS snapshot_id,encode(ts.snapshot_sha256,'hex') AS snapshot_sha256,
  ts.parser_key,ts.parser_version,ts.normalization_key,ts.normalization_version,
@@ -115,6 +115,7 @@ WHERE b.tenant_id=:tenant_id AND b.id=:import_id
     if row.expected_records != (
         row.new_count
         + row.reobserved_count
+        + row.evidence_variant_count
         + row.duplicate_count
         + row.rejected_count
         + row.not_processable_count
@@ -156,7 +157,8 @@ def _lines(row: object) -> tuple[str, ...]:
         "",
         "C. RESULTADO RECONCILIADO",
         f"Unidades fuente: {m['expected_records']} | Validas: {m['valid_records']} | Invalidas: {m['invalid_records']}",
-        f"NEW: {m['new_count']} | REOBSERVED: {m['reobserved_count']} | DUPLICATE: {m['duplicate_count']}",
+        f"NEW: {m['new_count']} | REOBSERVED: {m['reobserved_count']} | VARIANTES DE EVIDENCIA: {m['evidence_variant_count']}",
+        f"DUPLICATE: {m['duplicate_count']}",
         f"REJECTED: {m['rejected_count']} | NOT_PROCESSABLE: {m['not_processable_count']} | INFORMATIONAL: {m['informational_count']}",
         f"Findings creados: {m['findings_created']} | Findings reutilizados: {m['findings_reused']}",
         f"Observaciones creadas: {m['observations_created']}",

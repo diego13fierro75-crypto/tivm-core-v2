@@ -57,6 +57,7 @@ from tivm_core.modules.vulnerability_management.service import (
     InvalidFindingInput,
     ObservationInput,
     ReferenceInput,
+    SourceIdentityContextInput,
     historical_identity_key,
     historical_identity_version,
     publish_observation,
@@ -85,6 +86,7 @@ class PublicationCounts:
     failed: int
     new: int
     reobserved: int
+    evidence_variant: int
     duplicate: int
     rejected: int
     not_processable: int
@@ -229,6 +231,43 @@ def _references(payload: dict[str, object]) -> tuple[tuple[ReferenceInput, ...],
     return tuple(references), quarantine_issue
 
 
+def _source_identity_context(payload: dict[str, object]) -> SourceIdentityContextInput | None:
+    raw = payload.get("source_identity_context")
+    if raw is None:
+        return None
+    if (
+        not isinstance(raw, dict)
+        or raw.get("kind") != "SOURCE_REFERENCE_SET"
+        or not isinstance(raw.get("policy_key"), str)
+        or raw.get("normalization_version") != 1
+        or raw.get("evidence_aggregation") != "WITHIN_FINDING"
+        or not isinstance(raw.get("references"), list)
+    ):
+        raise InvalidIngestionInput("validated source identity context is invalid")
+    references: list[ReferenceInput] = []
+    for item in raw["references"]:
+        if (
+            not isinstance(item, dict)
+            or item.get("identifier_type") != "CVE"
+            or item.get("namespace") != "CVE"
+            or not isinstance(item.get("normalized_value"), str)
+        ):
+            raise InvalidIngestionInput("validated source identity context is invalid")
+        references.append(
+            ReferenceInput(
+                VulnerabilityIdentifierType.CVE,
+                "CVE",
+                item["normalized_value"],
+            )
+        )
+    return SourceIdentityContextInput(
+        policy_key=raw["policy_key"],
+        normalization_version=1,
+        references=tuple(references),
+        evidence_aggregation="WITHIN_FINDING",
+    )
+
+
 def staging_record_to_observation_input(
     record: StagingRecord,
     *,
@@ -306,6 +345,7 @@ def staging_record_to_observation_input(
         affected_service=affected_service,
         affected_resource_fingerprint=affected_resource_fingerprint,
         affected_resource_normalization_version=affected_resource_version,
+        source_identity_context=_source_identity_context(payload),
         import_batch_id=(record.batch_id if snapshot is not None else None),
         artifact_id=(authority.artifact.id if snapshot is not None else None),
         source_instance_id=(authority.instance.id if snapshot is not None else None),
@@ -512,7 +552,8 @@ def _verify_history_unchanged(
         {
             entry.historical_identity_key
             for entry in entries
-            if entry.result in {"NEW", "REOBSERVED"} and entry.historical_identity_key is not None
+            if entry.result in {"NEW", "REOBSERVED", "EVIDENCE_VARIANT"}
+            and entry.historical_identity_key is not None
         }
     )
     for key in keys:
@@ -524,7 +565,7 @@ def _verify_history_unchanged(
         )
     mapped_by_record: dict[UUID, _MappedObservation] = {}
     for entry in entries:
-        if entry.result not in {"NEW", "REOBSERVED"}:
+        if entry.result not in {"NEW", "REOBSERVED", "EVIDENCE_VARIANT"}:
             continue
         record = records_by_id.get(entry.staging_record_id)
         if record is None:
@@ -546,12 +587,26 @@ def _verify_history_unchanged(
             or finding.version_no != entry.matched_finding_version
         ):
             raise InvalidBatchTransition("historical state changed after comparison")
+        if entry.result == "EVIDENCE_VARIANT" and (
+            (entry.matched_finding_id is None and finding is not None)
+            or (
+                entry.matched_finding_id is not None
+                and (
+                    finding is None
+                    or finding.id != entry.matched_finding_id
+                    or finding.version_no != entry.matched_finding_version
+                )
+            )
+        ):
+            raise InvalidBatchTransition("historical state changed after comparison")
         mapped_by_record[record.id] = mapped
     return mapped_by_record
 
 
 def _counts_from_comparison(comparison: HistoricalComparison) -> PublicationCounts:
-    published = comparison.new_count + comparison.reobserved_count
+    published = (
+        comparison.new_count + comparison.reobserved_count + comparison.evidence_variant_count
+    )
     return PublicationCounts(
         ready=published,
         published=published,
@@ -564,6 +619,7 @@ def _counts_from_comparison(comparison: HistoricalComparison) -> PublicationCoun
         failed=0,
         new=comparison.new_count,
         reobserved=comparison.reobserved_count,
+        evidence_variant=comparison.evidence_variant_count,
         duplicate=comparison.duplicate_count,
         rejected=comparison.rejected_count,
         not_processable=comparison.not_processable_count,
@@ -659,12 +715,13 @@ def publish_import(
     findings_created = 0
     findings_reused = 0
     observations_created = 0
+    published_finding_by_record: dict[UUID, UUID] = {}
     for entry in entries:
         record = records_by_id[entry.staging_record_id]
         previous_state = PublicationState(record.publication_state)
         observation_id: UUID | None = None
         finding_id: UUID | None = entry.matched_finding_id
-        if entry.result in {"NEW", "REOBSERVED"}:
+        if entry.result in {"NEW", "REOBSERVED", "EVIDENCE_VARIANT"}:
             mapped = mapped_by_record[record.id]
             record.publication_state = PublicationState.PUBLISHING
             record.updated_at = now
@@ -685,6 +742,12 @@ def publish_import(
                 raise InvalidBatchTransition("approved canonical result changed")
             if entry.result == "REOBSERVED" and canonical.finding.id != entry.matched_finding_id:
                 raise InvalidBatchTransition("approved finding identity changed")
+            if entry.result == "EVIDENCE_VARIANT":
+                original_finding_id = published_finding_by_record.get(
+                    entry.consolidated_into_staging_record_id
+                )
+                if original_finding_id is None or canonical.finding.id != original_finding_id:
+                    raise InvalidBatchTransition("approved evidence aggregation changed")
             record.publication_fingerprint = mapped.fingerprint
             record.publication_state = PublicationState.PUBLISHED
             disposition = FinalDisposition.PUBLISHED
@@ -693,8 +756,9 @@ def publish_import(
             observations_created += 1
             if entry.result == "NEW":
                 findings_created += 1
-            else:
+            elif entry.result == "REOBSERVED":
                 findings_reused += 1
+            published_finding_by_record[record.id] = canonical.finding.id
         elif entry.result == "DUPLICATE":
             disposition = FinalDisposition.DUPLICATE
             record.publication_state = PublicationState.NOT_PUBLISHABLE
@@ -707,7 +771,7 @@ def publish_import(
         record.final_disposition = disposition
         record.disposed_at = now
         record.updated_at = now
-        if entry.result not in {"NEW", "REOBSERVED"}:
+        if entry.result not in {"NEW", "REOBSERVED", "EVIDENCE_VARIANT"}:
             record.version_no += 1
         summaries.append(
             PublicationRecordSummary(
@@ -749,12 +813,14 @@ def publish_import(
         comparison.total_records
         == comparison.new_count
         + comparison.reobserved_count
+        + comparison.evidence_variant_count
         + comparison.duplicate_count
         + comparison.rejected_count
         + comparison.not_processable_count
         and findings_created == comparison.new_count
         and findings_reused == comparison.reobserved_count
-        and observations_created == comparison.new_count + comparison.reobserved_count
+        and observations_created
+        == comparison.new_count + comparison.reobserved_count + comparison.evidence_variant_count
     )
     if not reconciled:
         raise InvalidBatchTransition("publication reconciliation failed")
@@ -764,6 +830,7 @@ def publish_import(
             "comparison_id": str(comparison.id),
             "counts": {
                 "duplicate": comparison.duplicate_count,
+                "evidence_variant": comparison.evidence_variant_count,
                 "findings_created": findings_created,
                 "findings_reused": findings_reused,
                 "new": comparison.new_count,
@@ -785,6 +852,7 @@ def publish_import(
         expected_records=comparison.total_records,
         new_count=comparison.new_count,
         reobserved_count=comparison.reobserved_count,
+        evidence_variant_count=comparison.evidence_variant_count,
         duplicate_count=comparison.duplicate_count,
         rejected_count=comparison.rejected_count,
         not_processable_count=comparison.not_processable_count,
@@ -840,6 +908,7 @@ def publish_import(
         new_state=final_state,
         changes={
             "duplicate": comparison.duplicate_count,
+            "evidence_variant": comparison.evidence_variant_count,
             "new": comparison.new_count,
             "reconciliation_id": str(reconciliation.id),
             "reobserved": comparison.reobserved_count,

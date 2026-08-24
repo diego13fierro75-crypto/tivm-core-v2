@@ -1387,13 +1387,15 @@ class HistoricalComparison(Base):
         ),
         sa.CheckConstraint(
             "total_records>=0 AND new_count>=0 AND reobserved_count>=0 "
-            "AND duplicate_count>=0 AND rejected_count>=0 AND not_processable_count>=0 "
+            "AND evidence_variant_count>=0 AND duplicate_count>=0 "
+            "AND rejected_count>=0 AND not_processable_count>=0 "
             "AND informational_count>=0 AND warning_count>=0 "
             "AND matched_assets_count>=0 AND unmatched_assets_count>=0",
             name="counts_nonnegative",
         ),
         sa.CheckConstraint(
-            "total_records=new_count+reobserved_count+duplicate_count+rejected_count+"
+            "total_records=new_count+reobserved_count+evidence_variant_count+"
+            "duplicate_count+rejected_count+"
             "not_processable_count",
             name="accounting",
         ),
@@ -1423,6 +1425,7 @@ class HistoricalComparison(Base):
     total_records: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     new_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     reobserved_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    evidence_variant_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     duplicate_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     rejected_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     not_processable_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
@@ -1475,6 +1478,16 @@ class HistoricalComparisonRecord(Base):
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
+            ["tenant_id", "consolidated_into_staging_record_id", "batch_id"],
+            [
+                "ingestion.staging_records.tenant_id",
+                "ingestion.staging_records.id",
+                "ingestion.staging_records.batch_id",
+            ],
+            name="fk_historical_comparison_records_consolidated",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
             ["tenant_id", "matched_finding_id"],
             ["finding.findings.tenant_id", "finding.findings.id"],
             name="fk_historical_comparison_records_finding",
@@ -1493,7 +1506,8 @@ class HistoricalComparisonRecord(Base):
             name="uq_historical_comparison_records_staging",
         ),
         sa.CheckConstraint(
-            "result IN ('NEW','REOBSERVED','DUPLICATE','REJECTED','NOT_PROCESSABLE')",
+            "result IN ('NEW','REOBSERVED','EVIDENCE_VARIANT','DUPLICATE',"
+            "'REJECTED','NOT_PROCESSABLE')",
             name="result",
         ),
         sa.CheckConstraint("record_sequence>=1", name="record_sequence"),
@@ -1509,18 +1523,28 @@ class HistoricalComparisonRecord(Base):
             "(result='NEW' AND historical_identity_key IS NOT NULL "
             "AND historical_identity_version IS NOT NULL AND matched_finding_id IS NULL "
             "AND matched_finding_version IS NULL AND matched_observation_id IS NULL "
-            "AND duplicate_of_staging_record_id IS NULL) OR "
+            "AND duplicate_of_staging_record_id IS NULL "
+            "AND consolidated_into_staging_record_id IS NULL) OR "
             "(result='REOBSERVED' AND historical_identity_key IS NOT NULL "
             "AND historical_identity_version IS NOT NULL AND matched_finding_id IS NOT NULL "
             "AND matched_finding_version>=1 AND matched_observation_id IS NULL "
-            "AND duplicate_of_staging_record_id IS NULL) OR "
+            "AND duplicate_of_staging_record_id IS NULL "
+            "AND consolidated_into_staging_record_id IS NULL) OR "
             "(result='DUPLICATE' AND historical_identity_key IS NOT NULL "
             "AND historical_identity_version IS NOT NULL "
-            "AND num_nonnulls(matched_observation_id,duplicate_of_staging_record_id)=1) OR "
+            "AND num_nonnulls(matched_observation_id,duplicate_of_staging_record_id)=1 "
+            "AND consolidated_into_staging_record_id IS NULL) OR "
+            "(result='EVIDENCE_VARIANT' AND historical_identity_key IS NOT NULL "
+            "AND historical_identity_version IS NOT NULL "
+            "AND matched_observation_id IS NULL AND duplicate_of_staging_record_id IS NULL "
+            "AND consolidated_into_staging_record_id IS NOT NULL "
+            "AND ((matched_finding_id IS NULL AND matched_finding_version IS NULL) OR "
+            "(matched_finding_id IS NOT NULL AND matched_finding_version>=1))) OR "
             "(result IN ('REJECTED','NOT_PROCESSABLE') "
             "AND historical_identity_key IS NULL AND historical_identity_version IS NULL "
             "AND matched_finding_id IS NULL AND matched_finding_version IS NULL "
-            "AND matched_observation_id IS NULL AND duplicate_of_staging_record_id IS NULL)",
+            "AND matched_observation_id IS NULL AND duplicate_of_staging_record_id IS NULL "
+            "AND consolidated_into_staging_record_id IS NULL)",
             name="result_shape",
         ),
         sa.Index(
@@ -1551,6 +1575,9 @@ class HistoricalComparisonRecord(Base):
     matched_finding_version: Mapped[int | None] = mapped_column(sa.BigInteger)
     matched_observation_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     duplicate_of_staging_record_id: Mapped[UUID | None] = mapped_column(
+        PostgreSQLUUID(as_uuid=True)
+    )
+    consolidated_into_staging_record_id: Mapped[UUID | None] = mapped_column(
         PostgreSQLUUID(as_uuid=True)
     )
     reason_code: Mapped[str | None] = mapped_column(sa.String(100))
@@ -1648,20 +1675,22 @@ class ImportReconciliation(Base):
         sa.UniqueConstraint("tenant_id", "batch_id", name="uq_import_reconciliations_batch"),
         sa.CheckConstraint(
             "expected_records>=0 AND new_count>=0 AND reobserved_count>=0 "
-            "AND duplicate_count>=0 AND rejected_count>=0 AND not_processable_count>=0 "
+            "AND evidence_variant_count>=0 AND duplicate_count>=0 "
+            "AND rejected_count>=0 AND not_processable_count>=0 "
             "AND informational_count>=0 AND findings_created>=0 AND findings_reused>=0 "
             "AND observations_created>=0 AND matched_assets_count>=0 "
             "AND unmatched_assets_count>=0",
             name="counts_nonnegative",
         ),
         sa.CheckConstraint(
-            "expected_records=new_count+reobserved_count+duplicate_count+rejected_count+"
+            "expected_records=new_count+reobserved_count+evidence_variant_count+"
+            "duplicate_count+rejected_count+"
             "not_processable_count",
             name="source_accounting",
         ),
         sa.CheckConstraint(
             "findings_created=new_count AND findings_reused=reobserved_count "
-            "AND observations_created=new_count+reobserved_count",
+            "AND observations_created=new_count+reobserved_count+evidence_variant_count",
             name="publication_accounting",
         ),
         sa.CheckConstraint("reconciled", name="reconciled"),
@@ -1682,6 +1711,7 @@ class ImportReconciliation(Base):
     expected_records: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     new_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     reobserved_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    evidence_variant_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     duplicate_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     rejected_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     not_processable_count: Mapped[int] = mapped_column(sa.Integer, nullable=False)

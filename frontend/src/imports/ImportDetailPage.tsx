@@ -71,6 +71,7 @@ function ReportDetail({
           <Count label="Registros leídos" value={summary.total_records} />
           <Count label="NEW" value={summary.new_records} />
           <Count label="REOBSERVED" value={summary.reobserved_records} />
+          <Count label="Variantes de evidencia" value={summary.evidence_variant_records} />
           <Count label="DUPLICATE" value={summary.duplicate_records} />
           <Count label="REJECTED" value={summary.rejected_records} />
           <Count label="NOT_PROCESSABLE" value={summary.not_processable_records} />

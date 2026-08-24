@@ -220,6 +220,18 @@ class AffectedResourceContextV2(BaseModel):
     resource_count: int = Field(ge=1)
 
 
+class SourceIdentityContextV2(BaseModel):
+    """Extensión cerrada de identidad definida por un contrato de fuente."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["SOURCE_REFERENCE_SET"] = "SOURCE_REFERENCE_SET"
+    policy_key: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,99}$")
+    normalization_version: Literal[1] = 1
+    references: tuple[ExternalReference, ...] = Field(default=(), max_length=8)
+    evidence_aggregation: Literal["WITHIN_FINDING"] = "WITHIN_FINDING"
+
+
 class NormalizedRecordV2(NormalizedRecordV1):
     """Contrato aditivo para scanners reales; V1 conserva su semántica y fingerprint."""
 
@@ -243,6 +255,7 @@ class NormalizedRecordV2(NormalizedRecordV1):
         default_factory=EvidenceSensitivityFlagsV2
     )
     affected_resource_context: AffectedResourceContextV2 | None = None
+    source_identity_context: SourceIdentityContextV2 | None = None
     description_policy: DescriptionPolicy
     source_observed_at: FieldPresence = Field(default_factory=absent)
     source_creation_time: FieldPresence = Field(default_factory=absent)

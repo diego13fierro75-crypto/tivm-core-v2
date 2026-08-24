@@ -61,6 +61,7 @@ class ScannerReportSummary:
     informational_records: int
     new_records: int
     reobserved_records: int
+    evidence_variant_records: int
     duplicate_records: int
     not_processable_records: int
     findings_published_count: int
@@ -177,6 +178,7 @@ SELECT
     COALESCE(records.informational_records, 0) AS informational_records,
     COALESCE(hc.new_count, 0) AS new_records,
     COALESCE(hc.reobserved_count, 0) AS reobserved_records,
+    COALESCE(hc.evidence_variant_count, 0) AS evidence_variant_records,
     COALESCE(hc.duplicate_count, b.duplicate_records, 0) AS duplicate_records,
     COALESCE(hc.not_processable_count, 0) AS not_processable_records,
     COALESCE(ir.findings_created, 0) AS findings_published_count,
@@ -303,6 +305,7 @@ def _summary(row: object) -> ScannerReportSummary:
         informational_records=int(mapping["informational_records"]),
         new_records=int(mapping["new_records"]),
         reobserved_records=int(mapping["reobserved_records"]),
+        evidence_variant_records=int(mapping["evidence_variant_records"]),
         duplicate_records=int(mapping["duplicate_records"]),
         not_processable_records=int(mapping["not_processable_records"]),
         findings_published_count=int(mapping["findings_published_count"]),

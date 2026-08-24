@@ -73,6 +73,52 @@ GREENBONE_GVM_XML_MAPPING_DESCRIPTOR_SHA256 = bytes.fromhex(
 )
 
 
+TENABLE_NESSUS_CSV_SOURCE_SYSTEM_ID = UUID("1c7bcfd4-2f87-5996-b31a-1cc2cb366681")
+TENABLE_NESSUS_CSV_SOURCE_CONTRACT_ID = UUID("eb3a10a3-f2e8-55b7-8f2f-07c2be48a181")
+TENABLE_NESSUS_CSV_MAPPING_VERSION_ID = UUID("61715eb8-2c8e-5c3c-960c-166489005ff4")
+TENABLE_NESSUS_CSV_SOURCE_CODE = "TENABLE_NESSUS_CSV"
+TENABLE_NESSUS_CSV_CONTRACT_CODE = "TENABLE_NESSUS_CSV"
+TENABLE_NESSUS_CSV_PARSER_KEY = "tenable-nessus-csv"
+TENABLE_NESSUS_CSV_PARSER_VERSION = "1.0.0"
+TENABLE_NESSUS_CSV_SCHEMA_VERSION = 2
+TENABLE_NESSUS_CSV_MAPPING_VERSION = 1
+TENABLE_NESSUS_CSV_CONTRACT_DESCRIPTOR: dict[str, object] = {
+    "contract_code": TENABLE_NESSUS_CSV_CONTRACT_CODE,
+    "contract_version": 1,
+    "format_kind": "CSV",
+    "normalized_schema_version": TENABLE_NESSUS_CSV_SCHEMA_VERSION,
+    "parser_key": TENABLE_NESSUS_CSV_PARSER_KEY,
+    "parser_version": TENABLE_NESSUS_CSV_PARSER_VERSION,
+    "supports_strong_source_asset_id": True,
+    "signature": "TENABLE_NESSUS_CSV_COLUMNS_V1",
+    "supported_encodings": ["UTF-8", "UTF-8-SIG", "WINDOWS-1252"],
+}
+TENABLE_NESSUS_CSV_MAPPING_DESCRIPTOR: dict[str, object] = {
+    "format": TENABLE_NESSUS_CSV_SOURCE_CODE,
+    "parser_key": TENABLE_NESSUS_CSV_PARSER_KEY,
+    "contract_version": 1,
+    "mapping_version": TENABLE_NESSUS_CSV_MAPPING_VERSION,
+    "normalized_schema_version": TENABLE_NESSUS_CSV_SCHEMA_VERSION,
+    "plugin_namespace": "TENABLE_NESSUS_PLUGIN",
+    "historical_identity_policy": "TENABLE_PLUGIN_CVE_PORT_V1",
+    "evidence_aggregation": "WITHIN_FINDING",
+}
+
+
+def _descriptor_sha256(value: dict[str, object]) -> bytes:
+    return hashlib.sha256(
+        json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
+    ).digest()
+
+
+TENABLE_NESSUS_CSV_CONTRACT_DESCRIPTOR_SHA256 = _descriptor_sha256(
+    TENABLE_NESSUS_CSV_CONTRACT_DESCRIPTOR
+)
+TENABLE_NESSUS_CSV_MAPPING_DESCRIPTOR_SHA256 = _descriptor_sha256(
+    TENABLE_NESSUS_CSV_MAPPING_DESCRIPTOR
+)
+
+
 GENERIC_FILE_SOURCE_SYSTEM_ID = UUID("61285389-3c86-5cd1-8acd-84448eacee13")
 GENERIC_FILE_SOURCE_CODE = "GENERIC_FILE"
 GENERIC_DECLARATIVE_PARSER_KEY = "generic-declarative"
