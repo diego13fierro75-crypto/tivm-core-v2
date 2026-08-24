@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -39,6 +40,8 @@ class SanitizedText:
     flags: EvidenceSensitivityFlagsV2
     policy: DescriptionPolicy
     original_character_count: int
+    affected_resource_fingerprint: bytes | None = None
+    affected_resource_count: int = 0
 
 
 def _url_is_sensitive(value: str) -> bool:
@@ -64,7 +67,41 @@ def _url_is_sensitive(value: str) -> bool:
         return True
 
 
-def _redact_lines(value: str) -> tuple[str, dict[str, bool]]:
+def _canonical_sensitive_url(value: str) -> str | None:
+    """Canoniza un recurso afectado sin conservar query, fragmento ni credenciales."""
+    candidate = value.rstrip(".,;)]}")
+    try:
+        parsed = urlsplit(candidate)
+        hostname = parsed.hostname
+        if not hostname:
+            return None
+        scheme = parsed.scheme.lower()
+        normalized_host = hostname.rstrip(".").lower()
+        if ":" in normalized_host:
+            normalized_host = f"[{normalized_host}]"
+        port = parsed.port
+    except ValueError:
+        return None
+    if port == {"http": 80, "https": 443, "ftp": 21}.get(scheme):
+        port = None
+    authority = normalized_host if port is None else f"{normalized_host}:{port}"
+    path = parsed.path or "/"
+    path = re.sub(r"%[0-9a-fA-F]{2}", lambda match: match.group().upper(), path)
+    return f"{scheme}://{authority}{path}"
+
+
+def _resource_set_fingerprint(resources: set[str]) -> bytes | None:
+    if not resources:
+        return None
+    individual = sorted(
+        hashlib.sha256(f"tivm:affected-web-resource:v1\0{resource}".encode()).hexdigest()
+        for resource in resources
+    )
+    material = "tivm:affected-web-resource-set:v1\0" + "\0".join(individual)
+    return hashlib.sha256(material.encode()).digest()
+
+
+def _redact_lines(value: str) -> tuple[str, dict[str, bool], bytes | None, int]:
     detected = {
         "credentials": False,
         "command_output": False,
@@ -73,8 +110,16 @@ def _redact_lines(value: str) -> tuple[str, dict[str, bool]]:
         "internal_path": False,
     }
     output: list[str] = []
+    affected_resources: set[str] = set()
     sensitive_block: str | None = None
     for line in value.splitlines():
+        sensitive_urls = [
+            match for match in _URL.finditer(line) if _url_is_sensitive(match.group())
+        ]
+        for match in sensitive_urls:
+            canonical = _canonical_sensitive_url(match.group())
+            if canonical is not None:
+                affected_resources.add(canonical)
         if sensitive_block is not None:
             if not line.strip():
                 sensitive_block = None
@@ -101,9 +146,6 @@ def _redact_lines(value: str) -> tuple[str, dict[str, bool]]:
             output.append("[REDACTED_BANNER_OR_RAW_RESPONSE]")
             sensitive_block = "banner_or_raw_response"
             continue
-        sensitive_urls = [
-            match for match in _URL.finditer(line) if _url_is_sensitive(match.group())
-        ]
         if sensitive_urls:
             detected["internal_url"] = True
             for match in reversed(sensitive_urls):
@@ -113,7 +155,12 @@ def _redact_lines(value: str) -> tuple[str, dict[str, bool]]:
             line = _WINDOWS_PATH.sub("[REDACTED_PATH]", line)
             line = _UNIX_PATH.sub("[REDACTED_PATH]", line)
         output.append(line)
-    return "\n".join(output).strip(), detected
+    return (
+        "\n".join(output).strip(),
+        detected,
+        _resource_set_fingerprint(affected_resources),
+        len(affected_resources),
+    )
 
 
 def sanitize_description(value: str | None) -> SanitizedText:
@@ -126,7 +173,7 @@ def sanitize_description(value: str | None) -> SanitizedText:
             DescriptionPolicy.EMPTY,
             count,
         )
-    sanitized, detected = _redact_lines(raw)
+    sanitized, detected, resource_fingerprint, resource_count = _redact_lines(raw)
     long_description = count > INLINE_LIMIT
     redacted = any(detected.values()) or sanitized != raw.strip()
     flags = EvidenceSensitivityFlagsV2(
@@ -135,7 +182,14 @@ def sanitize_description(value: str | None) -> SanitizedText:
         redaction_applied=redacted or long_description,
     )
     if count > ARTIFACT_ONLY_LIMIT:
-        return SanitizedText("", flags, DescriptionPolicy.ARTIFACT_ONLY, count)
+        return SanitizedText(
+            "",
+            flags,
+            DescriptionPolicy.ARTIFACT_ONLY,
+            count,
+            resource_fingerprint,
+            resource_count,
+        )
     if count > INLINE_LIMIT:
         if len(sanitized) > INLINE_LIMIT:
             sanitized = sanitized[: INLINE_LIMIT - 1].rstrip() + "…"
@@ -144,15 +198,24 @@ def sanitize_description(value: str | None) -> SanitizedText:
             flags,
             DescriptionPolicy.SANITIZED_TRUNCATED,
             count,
+            resource_fingerprint,
+            resource_count,
         )
-    return SanitizedText(sanitized, flags, DescriptionPolicy.SANITIZED_INLINE, count)
+    return SanitizedText(
+        sanitized,
+        flags,
+        DescriptionPolicy.SANITIZED_INLINE,
+        count,
+        resource_fingerprint,
+        resource_count,
+    )
 
 
 def sanitize_bounded_text(value: str | None, *, limit: int = DETAIL_LIMIT) -> str:
     """Sanea solución o detalle y devuelve solo texto acotado apto para JSONB interno."""
     if not value:
         return ""
-    sanitized, _ = _redact_lines(value)
+    sanitized, _, _, _ = _redact_lines(value)
     if len(sanitized) > limit:
         return sanitized[: limit - 1].rstrip() + "…"
     return sanitized

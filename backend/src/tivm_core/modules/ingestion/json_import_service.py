@@ -16,6 +16,7 @@ from tivm_core.modules.ingestion.json_tivm_v1 import (
     parse_json_tivm_v1,
 )
 from tivm_core.modules.ingestion.models import (
+    HistoricalComparisonRecord,
     ImportBatch,
     ParserRun,
     StagingIssue,
@@ -458,6 +459,42 @@ def list_records(
         items,
         _encode_cursor(str(items[-1].record_sequence)) if len(rows) > limit else None,
     )
+
+
+def list_non_published_records(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    cursor: str | None,
+    limit: int,
+) -> Page:
+    """Proyecta una vez cada unidad persistida como NOT_PROCESSABLE."""
+    _require_transaction(session)
+    decoded = _decode_cursor(cursor)
+    try:
+        cursor_id = UUID(decoded) if decoded is not None else None
+    except ValueError as exc:
+        raise InvalidIngestionInput("invalid cursor") from exc
+    query = (
+        sa.select(StagingRecord)
+        .join(
+            HistoricalComparisonRecord,
+            sa.and_(
+                HistoricalComparisonRecord.tenant_id == StagingRecord.tenant_id,
+                HistoricalComparisonRecord.batch_id == StagingRecord.batch_id,
+                HistoricalComparisonRecord.staging_record_id == StagingRecord.id,
+            ),
+        )
+        .where(
+            StagingRecord.tenant_id == access.tenant_id,
+            HistoricalComparisonRecord.result == "NOT_PROCESSABLE",
+        )
+    )
+    if cursor_id is not None:
+        query = query.where(StagingRecord.id > cursor_id)
+    rows = tuple(session.scalars(query.order_by(StagingRecord.id).limit(limit + 1)))
+    items = rows[:limit]
+    return Page(items, _encode_cursor(str(items[-1].id)) if len(rows) > limit else None)
 
 
 def list_issues(

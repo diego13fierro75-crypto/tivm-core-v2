@@ -1,6 +1,7 @@
 """Servicios internos mínimos del registro de fuentes, sin commit ni engine propios."""
 
 import re
+from dataclasses import dataclass
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -20,6 +21,7 @@ from tivm_core.modules.source_management.models import (
     SourceContract,
     SourceContractStatus,
     SourceInstance,
+    SourceInstanceStatus,
     SourceSystem,
     SourceSystemStatus,
 )
@@ -37,6 +39,86 @@ class InvalidSourceInput(SourceManagementError):
 
 class SourceCatalogUnavailable(SourceManagementError):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class SourceCatalogItem:
+    source_system_id: UUID
+    source_code: str
+    source_display_name: str
+    source_contract_id: UUID
+    contract_code: str
+    contract_version: int
+    format_kind: str
+
+
+def list_source_catalog(session: Session) -> tuple[SourceCatalogItem, ...]:
+    _require_transaction(session)
+    rows = session.execute(
+        sa.select(SourceSystem, SourceContract)
+        .join(SourceContract, SourceContract.source_system_id == SourceSystem.id)
+        .where(
+            SourceSystem.status == SourceSystemStatus.ACTIVE,
+            SourceContract.status == SourceContractStatus.ACTIVE,
+        )
+        .order_by(SourceSystem.code, SourceContract.contract_code, SourceContract.contract_version)
+    )
+    return tuple(
+        SourceCatalogItem(
+            system.id,
+            system.code,
+            system.display_name,
+            contract.id,
+            contract.contract_code,
+            contract.contract_version,
+            contract.format_kind,
+        )
+        for system, contract in rows
+    )
+
+
+def list_source_instances(
+    session: Session, access: TenantAccessContext
+) -> tuple[tuple[SourceInstance, SourceSystem, SourceContract], ...]:
+    _require_transaction(session)
+    return tuple(
+        session.execute(
+            sa.select(SourceInstance, SourceSystem, SourceContract)
+            .join(SourceSystem, SourceSystem.id == SourceInstance.source_system_id)
+            .join(SourceContract, SourceContract.id == SourceInstance.source_contract_id)
+            .where(SourceInstance.tenant_id == access.tenant_id)
+            .order_by(SourceInstance.namespace, SourceInstance.id)
+        )
+    )
+
+
+def set_source_instance_status(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    source_instance_id: UUID,
+    status: SourceInstanceStatus,
+    expected_version: int,
+) -> tuple[SourceInstance, str]:
+    _require_transaction(session)
+    instance = session.scalar(
+        sa.select(SourceInstance)
+        .where(
+            SourceInstance.tenant_id == access.tenant_id,
+            SourceInstance.id == source_instance_id,
+        )
+        .with_for_update()
+    )
+    if instance is None:
+        raise SourceCatalogUnavailable("source instance not found")
+    if instance.version_no != expected_version:
+        raise InvalidSourceInput("source instance version is stale")
+    previous = str(instance.status)
+    instance.status = status
+    instance.version_no += 1
+    instance.updated_at = sa.func.current_timestamp()
+    session.flush()
+    return instance, previous
 
 
 def _require_transaction(session: Session) -> None:

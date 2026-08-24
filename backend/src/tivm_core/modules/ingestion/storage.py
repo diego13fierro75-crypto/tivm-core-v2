@@ -185,3 +185,16 @@ class LocalArtifactStorage:
             raise ArtifactStorageError("invalid storage reference") from exc
         target = self.root / str(tenant_id) / f"{artifact_id}.artifact"
         target.unlink(missing_ok=True)
+
+    def delete_for_tenant(self, storage_reference: str, *, tenant_id: UUID) -> None:
+        if not storage_reference.startswith(f"{tenant_id}/"):
+            raise ArtifactStorageError("artifact storage unavailable")
+        self.delete(storage_reference)
+
+    def remove_empty_tenant_directory(self, tenant_id: UUID) -> None:
+        try:
+            (self.root / str(tenant_id)).rmdir()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise ArtifactStorageError("artifact storage unavailable") from exc

@@ -4,6 +4,7 @@ from typing import Annotated, Any
 from urllib.parse import quote
 from uuid import UUID
 
+import sqlalchemy as sa
 from fastapi import (
     APIRouter,
     Depends,
@@ -24,6 +25,7 @@ from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.ingestion import (
     asset_resolution_service,
     historical_comparison_service,
+    import_act_service,
     intake_service,
     known_contract_processing,
     profile_service,
@@ -45,6 +47,7 @@ from tivm_core.modules.ingestion.http_models import (
     HistoricalComparisonCountsResponse,
     HistoricalComparisonRecordResponse,
     HistoricalComparisonResponse,
+    ImportActResponse,
     ImportApprovalResponse,
     ImportBatchResponse,
     ImportIntakeResponse,
@@ -117,6 +120,10 @@ ReconcileAccess = Annotated[TenantAccessContext, Depends(require_capability("imp
 OriginalDownloadAccess = Annotated[
     TenantAccessContext, Depends(require_capability("imports.original.download"))
 ]
+
+
+def _import_act(item: Any) -> ImportActResponse:
+    return ImportActResponse.model_validate(item, from_attributes=True)
 
 
 def _error(exc: Exception) -> HTTPException:
@@ -417,8 +424,10 @@ def _scanner_severities(item: Any) -> ScannerReportSeverityCountsResponse:
 def _scanner_summary(item: Any) -> ScannerReportSummaryResponse:
     return ScannerReportSummaryResponse(
         import_id=item.import_id,
+        original_filename=item.original_filename,
         source_code=item.source_code,
         source_display_name=item.source_display_name,
+        requested_by_display_name=item.requested_by_display_name,
         status=item.status,
         created_at=item.created_at,
         completed_at=item.completed_at,
@@ -439,6 +448,12 @@ def _scanner_summary(item: Any) -> ScannerReportSummaryResponse:
         sensitive_evidence_records=item.sensitive_evidence_records,
         unsafe_url_not_promoted_count=item.unsafe_url_not_promoted_count,
         informational_records=item.informational_records,
+        new_records=item.new_records,
+        reobserved_records=item.reobserved_records,
+        duplicate_records=item.duplicate_records,
+        not_processable_records=item.not_processable_records,
+        findings_published_count=item.findings_published_count,
+        act_available=item.act_available,
     )
 
 
@@ -467,6 +482,9 @@ def _scanner_detail(item: Any) -> ScannerReportDetailResponse:
                 ),
                 severity_counts=_scanner_severities(asset.severity_counts),
                 published_findings_count=asset.published_findings_count,
+                new_count=asset.new_count,
+                reobserved_count=asset.reobserved_count,
+                informational_count=asset.informational_count,
             )
             for asset in item.assets
         ),
@@ -510,6 +528,66 @@ def scanner_report_detail(
         raise _error(exc) from exc
     response.headers.update(NO_STORE_HEADERS)
     return _scanner_detail(item)
+
+
+@router.post("/imports/{import_id}/act", response_model=ImportActResponse)
+def generate_import_act(
+    import_id: UUID,
+    response: Response,
+    db: DatabaseSession,
+    settings: SettingsDependency,
+    access: PublishAccess,
+    _correlation_id: CorrelationId,
+) -> ImportActResponse:
+    try:
+        item = import_act_service.ensure_import_act(
+            db, access, import_id, artifact_storage_root=settings.artifact_storage_dir
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _import_act(item)
+
+
+@router.get("/imports/{import_id}/act", response_model=ImportActResponse)
+def import_act_metadata(
+    import_id: UUID,
+    response: Response,
+    db: DatabaseSession,
+    access: ReadAccess,
+) -> ImportActResponse:
+    try:
+        item = import_act_service.get_import_act(db, access, import_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _import_act(item)
+
+
+@router.get("/imports/{import_id}/act/download")
+def import_act_download(
+    import_id: UUID,
+    db: DatabaseSession,
+    settings: SettingsDependency,
+    access: OriginalDownloadAccess,
+) -> Response:
+    try:
+        metadata, payload = import_act_service.download_import_act(
+            db, access, import_id, artifact_storage_root=settings.artifact_storage_dir
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    return Response(
+        content=payload,
+        media_type="application/pdf",
+        headers={
+            **NO_STORE_HEADERS,
+            "Content-Disposition": f'attachment; filename="acta-importacion-{import_id}-v2.pdf"',
+            "X-Content-Type-Options": "nosniff",
+            "Content-Length": str(metadata.byte_size),
+            "X-Content-SHA256": metadata.sha256,
+        },
+    )
 
 
 @router.get("/sources", response_model=SourceListResponse)
@@ -1164,11 +1242,33 @@ def import_records(
         page = service.list_records(db, access, import_id, cursor=cursor, limit=limit)
     except Exception as exc:
         raise _error(exc) from exc
+    record_ids = tuple(item.id for item in page.items)
+    audit = {}
+    if record_ids:
+        rows = db.execute(
+            sa.text(
+                """
+SELECT DISTINCT ON (sr.id) sr.id,hcr.result,hcr.is_informational,
+ issue.severity AS issue_severity,issue.issue_code,issue.safe_message
+FROM ingestion.staging_records sr
+LEFT JOIN ingestion.historical_comparison_records hcr
+ ON hcr.tenant_id=sr.tenant_id AND hcr.batch_id=sr.batch_id AND hcr.staging_record_id=sr.id
+LEFT JOIN ingestion.staging_issues issue
+ ON issue.tenant_id=sr.tenant_id AND issue.batch_id=sr.batch_id AND issue.staging_record_id=sr.id
+WHERE sr.tenant_id=:tenant_id AND sr.batch_id=:import_id AND sr.id=ANY(:record_ids)
+ORDER BY sr.id,CASE issue.severity WHEN 'ERROR' THEN 1 WHEN 'WARNING' THEN 2 ELSE 3 END,
+ issue.occurred_at,issue.id
+"""
+            ),
+            {"tenant_id": access.tenant_id, "import_id": import_id, "record_ids": list(record_ids)},
+        )
+        audit = {row.id: row for row in rows}
     response.headers.update(NO_STORE_HEADERS)
     return StagingRecordListResponse(
         items=tuple(
             StagingRecordPreviewResponse(
                 id=item.id,
+                import_id=item.batch_id,
                 record_sequence=item.record_sequence,
                 validation_state=item.validation_state,
                 resolution_state=item.resolution_state,
@@ -1177,12 +1277,92 @@ def import_records(
                 resolved_asset_id=item.resolved_asset_id,
                 source_record_id=item.source_record_id,
                 source_occurrence_id=item.source_occurrence_id,
+                comparison_result=(audit[item.id].result if item.id in audit else None),
+                is_informational=(
+                    bool(audit[item.id].is_informational) if item.id in audit else False
+                ),
+                safe_issue_severity=(audit[item.id].issue_severity if item.id in audit else None),
+                safe_issue_code=(audit[item.id].issue_code if item.id in audit else None),
+                safe_issue_message=(audit[item.id].safe_message if item.id in audit else None),
                 preview=_preview(item.normalized_payload),
                 created_at=item.created_at,
             )
             for item in page.items
         ),
         next_cursor=page.next_cursor,
+    )
+
+
+@router.get("/non-published-records", response_model=StagingRecordListResponse)
+def non_published_import_records(
+    response: Response,
+    db: DatabaseSession,
+    access: ReadAccess,
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=service.MAX_PAGE_SIZE)] = 50,
+) -> StagingRecordListResponse:
+    """Expone evidencia segura ya contabilizada como NOT_PROCESSABLE."""
+    try:
+        page = service.list_non_published_records(db, access, cursor=cursor, limit=limit)
+    except Exception as exc:
+        raise _error(exc) from exc
+    record_ids = tuple(item.id for item in page.items)
+    audit = {}
+    if record_ids:
+        rows = db.execute(
+            sa.text(
+                """
+SELECT DISTINCT ON (sr.id) sr.id,hcr.result,hcr.is_informational,
+ issue.severity AS issue_severity,issue.issue_code,issue.safe_message
+FROM ingestion.staging_records sr
+JOIN ingestion.historical_comparison_records hcr
+ ON hcr.tenant_id=sr.tenant_id AND hcr.batch_id=sr.batch_id AND hcr.staging_record_id=sr.id
+LEFT JOIN ingestion.staging_issues issue
+ ON issue.tenant_id=sr.tenant_id AND issue.batch_id=sr.batch_id AND issue.staging_record_id=sr.id
+WHERE sr.tenant_id=:tenant_id AND sr.id=ANY(:record_ids) AND hcr.result='NOT_PROCESSABLE'
+ORDER BY sr.id,CASE issue.severity WHEN 'ERROR' THEN 1 WHEN 'WARNING' THEN 2 ELSE 3 END,
+ issue.occurred_at,issue.id
+"""
+            ),
+            {"tenant_id": access.tenant_id, "record_ids": list(record_ids)},
+        )
+        audit = {row.id: row for row in rows}
+    response.headers.update(NO_STORE_HEADERS)
+    total = db.scalar(
+        sa.text(
+            """
+SELECT count(*)
+FROM ingestion.historical_comparison_records
+WHERE tenant_id=:tenant_id AND result='NOT_PROCESSABLE'
+"""
+        ),
+        {"tenant_id": access.tenant_id},
+    )
+    return StagingRecordListResponse(
+        items=tuple(
+            StagingRecordPreviewResponse(
+                id=item.id,
+                import_id=item.batch_id,
+                record_sequence=item.record_sequence,
+                validation_state=item.validation_state,
+                resolution_state=item.resolution_state,
+                publication_state=item.publication_state,
+                final_disposition=item.final_disposition,
+                resolved_asset_id=item.resolved_asset_id,
+                source_record_id=item.source_record_id,
+                source_occurrence_id=item.source_occurrence_id,
+                comparison_result=audit[item.id].result,
+                is_informational=bool(audit[item.id].is_informational),
+                safe_issue_severity=audit[item.id].issue_severity,
+                safe_issue_code=audit[item.id].issue_code,
+                safe_issue_message=audit[item.id].safe_message,
+                preview=_preview(item.normalized_payload),
+                created_at=item.created_at,
+            )
+            for item in page.items
+        ),
+        next_cursor=page.next_cursor,
+        total=int(total or 0),
     )
 
 

@@ -209,6 +209,17 @@ class NormalizedRecordV1(BaseModel):
     normalized_contract_version: int = Field(ge=1)
 
 
+class AffectedResourceContextV2(BaseModel):
+    """Contexto web no reversible; nunca conserva URL, path, query o credenciales."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["WEB_RESOURCE_SET_SHA256"] = "WEB_RESOURCE_SET_SHA256"
+    normalization_version: Literal[1] = 1
+    fingerprint_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    resource_count: int = Field(ge=1)
+
+
 class NormalizedRecordV2(NormalizedRecordV1):
     """Contrato aditivo para scanners reales; V1 conserva su semántica y fingerprint."""
 
@@ -231,6 +242,7 @@ class NormalizedRecordV2(NormalizedRecordV1):
     evidence_sensitivity_flags: EvidenceSensitivityFlagsV2 = Field(
         default_factory=EvidenceSensitivityFlagsV2
     )
+    affected_resource_context: AffectedResourceContextV2 | None = None
     description_policy: DescriptionPolicy
     source_observed_at: FieldPresence = Field(default_factory=absent)
     source_creation_time: FieldPresence = Field(default_factory=absent)

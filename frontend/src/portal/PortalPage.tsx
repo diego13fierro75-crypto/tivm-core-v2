@@ -42,8 +42,8 @@ export function PortalPage() {
           <Link className="portal-card" to="/tenants">
             <span className="portal-card-icon" aria-hidden="true">◇</span>
             <div>
-              <h2>Clientes asignados</h2>
-              <p>Consulta los clientes a los que tu sesión tiene acceso.</p>
+              <h2>{auth.principal?.platform_admin ? "Clientes" : "Clientes asignados"}</h2>
+              <p>{auth.principal?.platform_admin ? "Administra clientes y entra con contexto tenant explícito." : "Consulta los clientes a los que tu sesión tiene acceso."}</p>
             </div>
             <span aria-hidden="true">→</span>
           </Link>

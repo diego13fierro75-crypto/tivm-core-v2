@@ -3,6 +3,7 @@ export type Principal = {
   email: string;
   display_name: string;
   status: string;
+  platform_admin?: boolean;
 };
 
 export type Tenant = {
@@ -13,6 +14,45 @@ export type Tenant = {
 
 export type TenantListResponse = { items: Tenant[] };
 export type TenantAccessResponse = { tenant: Tenant; capabilities: string[] };
+export type PlatformTenant = Tenant & { status: string; version_no: number };
+export type PlatformTenantListResponse = { items: PlatformTenant[] };
+export type TenantDeletionPreview = {
+  tenant_id: string;
+  tenant_slug: string;
+  tenant_display_name: string;
+  tenant_status: string;
+  confirmation_text: string;
+  counts: Record<string, number>;
+  active_imports: number;
+};
+export type TenantDeletionResponse = {
+  tenant_id: string;
+  tenant_slug: string;
+  result: "APPLIED" | "NO_CHANGE";
+  counts: Record<string, number>;
+};
+
+export type SourceCatalogItem = {
+  source_system_id: string;
+  source_code: string;
+  source_display_name: string;
+  source_contract_id: string;
+  contract_code: string;
+  contract_version: number;
+  format_kind: string;
+};
+
+export type SourceInstance = {
+  id: string;
+  source_system_id: string;
+  source_contract_id: string;
+  source_code: string;
+  contract_code: string;
+  namespace: string;
+  display_name: string;
+  status: "ACTIVE" | "DISABLED";
+  version_no: number;
+};
 
 export type AssetIdentifier = {
   id: string;
@@ -135,8 +175,10 @@ export type ScannerSeverityCounts = {
 
 export type ScannerReportSummary = {
   import_id: string;
+  original_filename: string;
   source_code: string;
   source_display_name: string;
+  requested_by_display_name: string;
   status: string;
   created_at: string;
   completed_at: string | null;
@@ -157,6 +199,12 @@ export type ScannerReportSummary = {
   sensitive_evidence_records: number;
   unsafe_url_not_promoted_count: number;
   informational_records: number;
+  new_records: number;
+  reobserved_records: number;
+  duplicate_records: number;
+  not_processable_records: number;
+  findings_published_count: number;
+  act_available: boolean;
 };
 
 export type ScannerReportListResponse = {
@@ -208,6 +256,9 @@ export type ScannerReportAsset = {
   service_contexts: ScannerServiceContext[];
   severity_counts: ScannerSeverityCounts;
   published_findings_count: number;
+  new_count: number;
+  reobserved_count: number;
+  informational_count: number;
 };
 
 export type ScannerReportIssueSummary = {
@@ -255,6 +306,7 @@ export type ScannerRecordPreview = {
 };
 
 export type ScannerStagingRecord = {
+  import_id: string;
   id: string;
   record_sequence: number;
   validation_state: string;
@@ -264,13 +316,29 @@ export type ScannerStagingRecord = {
   resolved_asset_id: string | null;
   source_record_id: string | null;
   source_occurrence_id: string | null;
+  comparison_result: string | null;
+  is_informational: boolean;
+  safe_issue_severity: string | null;
+  safe_issue_code: string | null;
+  safe_issue_message: string | null;
   preview: ScannerRecordPreview;
   created_at: string;
+};
+
+export type ImportAct = {
+  id: string;
+  import_id: string;
+  sha256: string;
+  byte_size: number;
+  document_version: number;
+  generated_at: string;
+  generated_by_principal_id: string;
 };
 
 export type ScannerRecordListResponse = {
   items: ScannerStagingRecord[];
   next_cursor: string | null;
+  total?: number | null;
 };
 
 export type ScannerIssue = {

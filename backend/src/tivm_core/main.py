@@ -14,9 +14,11 @@ from tivm_core.modules.iam.http_auth import (
     authentication_required_response,
 )
 from tivm_core.modules.iam.http_auth import router as iam_auth_router
+from tivm_core.modules.iam.http_tenants import platform_router as iam_platform_tenant_router
 from tivm_core.modules.iam.http_tenants import router as iam_tenant_router
 from tivm_core.modules.iam.session_touch import SlidingSessionTouchMiddleware, _touch
 from tivm_core.modules.ingestion.http_imports import router as import_router
+from tivm_core.modules.source_management.http_sources import router as source_router
 from tivm_core.modules.vulnerability_management.http_findings import router as finding_router
 
 app = FastAPI(
@@ -31,9 +33,11 @@ app.add_middleware(SlidingSessionTouchMiddleware)
 app.state.session_touch = _touch
 app.include_router(iam_auth_router)
 app.include_router(iam_tenant_router)
+app.include_router(iam_platform_tenant_router)
 app.include_router(asset_router)
 app.include_router(finding_router)
 app.include_router(import_router)
+app.include_router(source_router)
 
 
 @app.exception_handler(AuthenticationRequired)

@@ -173,6 +173,50 @@ def create_intake(
             raise IngestionNotFound("detected source contract is unavailable")
     instances = _active_instances(session, access, contract_id) if contract_id is not None else ()
     instance = instances[0] if len(instances) == 1 else None
+    session.execute(
+        sa.text(
+            "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(:artifact_key,0))"
+        ),
+        {"artifact_key": f"import-artifact:{access.tenant_id}:{staged.sha256.hex()}"},
+    )
+    existing = session.execute(
+        sa.select(ImportBatch, IngestionArtifact)
+        .join(
+            IngestionArtifact,
+            sa.and_(
+                IngestionArtifact.tenant_id == ImportBatch.tenant_id,
+                IngestionArtifact.id == ImportBatch.artifact_id,
+            ),
+        )
+        .where(
+            ImportBatch.tenant_id == access.tenant_id,
+            IngestionArtifact.sha256 == staged.sha256,
+            IngestionArtifact.byte_size == staged.byte_size,
+            ImportBatch.source_contract_id == contract_id,
+            (
+                ImportBatch.source_instance_id == instance.id
+                if instance is not None
+                else ImportBatch.source_instance_id.is_(None)
+            ),
+        )
+        .order_by(ImportBatch.created_at, ImportBatch.id)
+        .limit(1)
+    ).one_or_none()
+    if existing is not None:
+        batch, artifact = existing
+        storage.discard(staged)
+        register_command_receipt(
+            session,
+            access,
+            correlation_id=correlation_id,
+            command_type=UPLOAD_COMMAND,
+            request_fingerprint=request_fingerprint,
+            batch_id=batch.id,
+            result_type="IMPORT_BATCH",
+            result_status=str(batch.state),
+            result_id=batch.id,
+        )
+        return IntakeResult(batch, artifact, True)
     stored = storage.finalize(staged, tenant_id=access.tenant_id)
     try:
         artifact = register_artifact_metadata(

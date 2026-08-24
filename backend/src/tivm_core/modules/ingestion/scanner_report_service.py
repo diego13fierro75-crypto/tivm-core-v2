@@ -35,8 +35,10 @@ class SeverityCounts:
 @dataclass(frozen=True, slots=True)
 class ScannerReportSummary:
     import_id: UUID
+    original_filename: str
     source_code: str
     source_display_name: str
+    requested_by_display_name: str
     status: str
     created_at: datetime
     completed_at: datetime | None
@@ -57,6 +59,12 @@ class ScannerReportSummary:
     sensitive_evidence_records: int
     unsafe_url_not_promoted_count: int
     informational_records: int
+    new_records: int
+    reobserved_records: int
+    duplicate_records: int
+    not_processable_records: int
+    findings_published_count: int
+    act_available: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +121,9 @@ class DetectedAsset:
     service_contexts: tuple[ObservedServiceContext, ...]
     severity_counts: SeverityCounts
     published_findings_count: int
+    new_count: int
+    reobserved_count: int
+    informational_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,14 +146,16 @@ class ScannerReportDetail:
 _REPORT_SELECT = """
 SELECT
     b.id AS import_id,
+    a.original_filename,
     ss.code AS source_code,
     ss.display_name AS source_display_name,
+    b.requested_by_principal_id::text AS requested_by_display_name,
     b.state AS status,
     b.created_at,
     b.completed_at,
     b.total_records,
     b.valid_records,
-    b.invalid_records AS rejected_records,
+    COALESCE(hc.rejected_count, b.invalid_records) AS rejected_records,
     b.published_records,
     b.quarantined_records,
     b.unresolved_records,
@@ -161,11 +174,25 @@ SELECT
     COALESCE(cves.distinct_cve_count, 0) AS distinct_cve_count,
     COALESCE(records.sensitive_evidence_records, 0) AS sensitive_evidence_records,
     COALESCE(issues.unsafe_url_not_promoted_count, 0) AS unsafe_url_not_promoted_count,
-    COALESCE(records.informational_records, 0) AS informational_records
+    COALESCE(records.informational_records, 0) AS informational_records,
+    COALESCE(hc.new_count, 0) AS new_records,
+    COALESCE(hc.reobserved_count, 0) AS reobserved_records,
+    COALESCE(hc.duplicate_count, b.duplicate_records, 0) AS duplicate_records,
+    COALESCE(hc.not_processable_count, 0) AS not_processable_records,
+    COALESCE(ir.findings_created, 0) AS findings_published_count,
+    (act.id IS NOT NULL) AS act_available
 FROM ingestion.import_batches b
+JOIN ingestion.ingestion_artifacts a
+  ON a.tenant_id=b.tenant_id AND a.id=b.artifact_id
 JOIN source.source_instances si
   ON si.tenant_id = b.tenant_id AND si.id = b.source_instance_id
 JOIN source.source_systems ss ON ss.id = si.source_system_id
+LEFT JOIN ingestion.historical_comparisons hc
+  ON hc.tenant_id=b.tenant_id AND hc.batch_id=b.id
+LEFT JOIN ingestion.import_reconciliations ir
+  ON ir.tenant_id=b.tenant_id AND ir.batch_id=b.id
+LEFT JOIN ingestion.import_acts act
+  ON act.tenant_id=b.tenant_id AND act.batch_id=b.id
 LEFT JOIN LATERAL (
     SELECT
         count(*) AS staging_records,
@@ -248,8 +275,10 @@ def _summary(row: object) -> ScannerReportSummary:
     mapping = row._mapping  # type: ignore[attr-defined]
     return ScannerReportSummary(
         import_id=mapping["import_id"],
+        original_filename=mapping["original_filename"],
         source_code=mapping["source_code"],
         source_display_name=mapping["source_display_name"],
+        requested_by_display_name=mapping["requested_by_display_name"],
         status=mapping["status"],
         created_at=mapping["created_at"],
         completed_at=mapping["completed_at"],
@@ -270,6 +299,12 @@ def _summary(row: object) -> ScannerReportSummary:
         sensitive_evidence_records=int(mapping["sensitive_evidence_records"]),
         unsafe_url_not_promoted_count=int(mapping["unsafe_url_not_promoted_count"]),
         informational_records=int(mapping["informational_records"]),
+        new_records=int(mapping["new_records"]),
+        reobserved_records=int(mapping["reobserved_records"]),
+        duplicate_records=int(mapping["duplicate_records"]),
+        not_processable_records=int(mapping["not_processable_records"]),
+        findings_published_count=int(mapping["findings_published_count"]),
+        act_available=bool(mapping["act_available"]),
     )
 
 
@@ -491,7 +526,17 @@ def _asset_rows(
                                 '{service_context,service,value}' IS NOT NULL
                     ), '[]'::jsonb) AS service_contexts,
                     array_agg(DISTINCT sr.id) AS correlation_ids
+                    ,count(DISTINCT sr.id) FILTER (WHERE hcr.result='NEW') AS new_count
+                    ,count(DISTINCT sr.id) FILTER (
+                        WHERE hcr.result='REOBSERVED'
+                    ) AS reobserved_count
+                    ,count(DISTINCT sr.id) FILTER (
+                        WHERE hcr.is_informational
+                    ) AS informational_count
                 FROM ingestion.staging_records sr
+                LEFT JOIN ingestion.historical_comparison_records hcr
+                  ON hcr.tenant_id=sr.tenant_id AND hcr.batch_id=sr.batch_id
+                 AND hcr.staging_record_id=sr.id
                 LEFT JOIN LATERAL jsonb_array_elements(
                     COALESCE(sr.normalized_payload->'observed_asset_identifiers', '[]'::jsonb)
                 ) identifier ON true
@@ -572,6 +617,9 @@ def _detected_assets(
                 service_contexts=contexts,
                 severity_counts=severities,
                 published_findings_count=canonical.total if canonical else 0,
+                new_count=int(mapping["new_count"]),
+                reobserved_count=int(mapping["reobserved_count"]),
+                informational_count=int(mapping["informational_count"]),
             )
         )
     return tuple(result)

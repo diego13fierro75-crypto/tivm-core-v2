@@ -19,6 +19,7 @@ import { useTenantAccess } from "../tenants/useTenantAccess";
 import { LoginPage } from "../auth/LoginPage";
 import { PasswordRemediationPage } from "../auth/PasswordRemediationPage";
 import { PortalPage } from "../portal/PortalPage";
+import { SourcesPage } from "../sources/SourcesPage";
 
 function RequireSession() {
   const { status } = useAuth();
@@ -76,6 +77,7 @@ export function AppRoutes() {
               <Route element={<RequireCapability code="imports.read" />}>
                 <Route path="imports" element={<ImportsPage />} />
                 <Route path="imports/:importId" element={<ImportDetailPage />} />
+                <Route path="sources" element={<SourcesPage />} />
               </Route>
               <Route element={<RequireCapability code="imports.upload" />}>
                 <Route path="imports/new" element={<ImportUploadPage />} />

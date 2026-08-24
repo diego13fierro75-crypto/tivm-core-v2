@@ -3,6 +3,7 @@ import type {
   AssetResolutionResult,
   HistoricalComparison,
   ImportApproval,
+  ImportAct,
   ImportIntake,
   ImportPublication,
   ImportProfileFieldList,
@@ -50,6 +51,17 @@ export function listImportRecords(
 ) {
   return apiGet<ScannerRecordListResponse>(
     `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/records${buildQuery({ limit: 50, cursor })}`,
+    signal,
+  );
+}
+
+export function listNonPublishedImportRecords(
+  tenantId: string,
+  cursor?: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<ScannerRecordListResponse>(
+    `/tenants/${encodeURIComponent(tenantId)}/non-published-records${buildQuery({ limit: 50, cursor })}`,
     signal,
   );
 }
@@ -373,6 +385,20 @@ export async function publishImport(
   );
 }
 
+export async function generateImportAct(
+  tenantId: string,
+  importId: string,
+): Promise<ImportAct> {
+  return postImportAction<ImportAct>(tenantId, importId, "act", {});
+}
+
+export function getImportAct(tenantId: string, importId: string, signal?: AbortSignal) {
+  return apiGet<ImportAct>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/act`,
+    signal,
+  );
+}
+
 async function postImportAction<T>(
   tenantId: string,
   importId: string,
@@ -409,6 +435,20 @@ export async function downloadOriginal(
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = fallbackFilename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+export async function downloadImportAct(tenantId: string, importId: string): Promise<void> {
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/act/download`,
+    { headers: { "X-Correlation-ID": crypto.randomUUID() } },
+  );
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `acta-importacion-${importId}-v2.pdf`;
   anchor.click();
   URL.revokeObjectURL(url);
 }

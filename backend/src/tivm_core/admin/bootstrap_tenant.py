@@ -21,7 +21,7 @@ from tivm_core.modules.iam.passwords import hash_password, validate_password, ve
 
 SOURCE = "BOOTSTRAP"
 ALLOWED_SUCCESS_RESULTS = {"APPLIED", "NO_CHANGE"}
-REQUIRED_DATABASE_REVISION = "20260817_0021"
+REQUIRED_DATABASE_REVISION = "20260824_0027"
 
 
 class BootstrapConflict(RuntimeError):
@@ -41,6 +41,7 @@ class BootstrapArguments:
     tenant_display_name: str
     tenant_legal_name: str | None
     reason: str
+    platform_admin: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +87,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--tenant-legal-name")
     parser.add_argument("--reason", required=True)
     parser.add_argument(
+        "--platform-admin",
+        action="store_true",
+        help=(
+            "grant PLATFORM_ADMIN only during a new initial bootstrap; "
+            "existing principals must use tivm_core.admin.grant_platform_admin"
+        ),
+    )
+    parser.add_argument(
         "--initial-password-stdin",
         action="store_true",
         help="read the initial OWNER password from one stdin line instead of prompting",
@@ -118,6 +127,7 @@ def _validated_arguments(namespace: argparse.Namespace) -> BootstrapArguments:
         tenant_display_name=tenant.display_name,
         tenant_legal_name=tenant.legal_name,
         reason=reason,
+        platform_admin=namespace.platform_admin,
     )
 
 
@@ -221,6 +231,25 @@ def _create_or_verify_credential(
     return True
 
 
+def _ensure_platform_admin(connection: Connection, principal_id: UUID) -> bool:
+    role = connection.scalar(
+        sa.text("SELECT platform_role FROM iam.principals WHERE id=:principal_id FOR UPDATE"),
+        {"principal_id": principal_id},
+    )
+    if role == "PLATFORM_ADMIN":
+        return False
+    if role != "NONE":
+        raise BootstrapConflict("principal platform role conflicts with existing state")
+    connection.execute(
+        sa.text(
+            "UPDATE iam.principals SET platform_role='PLATFORM_ADMIN',"
+            "version_no=version_no+1,updated_at=CURRENT_TIMESTAMP WHERE id=:principal_id"
+        ),
+        {"principal_id": principal_id},
+    )
+    return True
+
+
 def _create_or_compare_tenant(connection: Connection, values: BootstrapArguments) -> bool:
     stored = (
         connection.execute(
@@ -258,6 +287,45 @@ def _create_or_compare_tenant(connection: Connection, values: BootstrapArguments
     return True
 
 
+def _audit_platform_admin(connection: Connection, values: BootstrapArguments) -> bool:
+    correlation_id = _subcorrelation(values.operation_id, "grant-platform-admin")
+    stored = (
+        connection.execute(
+            sa.text(
+                "SELECT actor_principal_id,tenant_id,subject_id,event_type "
+                "FROM iam.platform_audit_events "
+                "WHERE correlation_id=:correlation_id"
+            ),
+            {"correlation_id": correlation_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    expected = {
+        "actor_principal_id": values.principal_id,
+        "tenant_id": None,
+        "subject_id": values.principal_id,
+        "event_type": "PLATFORM_ADMIN_GRANTED",
+    }
+    if stored is not None:
+        if dict(stored) != expected:
+            raise BootstrapConflict("platform admin audit conflicts with existing state")
+        return False
+    connection.execute(
+        sa.text(
+            "INSERT INTO iam.platform_audit_events("
+            "actor_principal_id,tenant_id,subject_id,event_type,previous_status,new_status,"
+            "correlation_id) VALUES (:principal_id,NULL,:principal_id,"
+            "'PLATFORM_ADMIN_GRANTED','NONE','PLATFORM_ADMIN',:correlation_id)"
+        ),
+        {
+            "principal_id": values.principal_id,
+            "correlation_id": correlation_id,
+        },
+    )
+    return True
+
+
 def _call(connection: Connection, statement: str, parameters: dict[str, Any]) -> dict[str, Any]:
     return dict(connection.execute(sa.text(statement), parameters).mappings().one())
 
@@ -276,12 +344,23 @@ def bootstrap(
 ) -> dict[str, Any]:
     """Apply or replay the complete bootstrap within the caller's transaction."""
     _require_database_contract(connection)
-    applied = _create_or_compare_principal(connection, values)
+    principal_applied = _create_or_compare_principal(connection, values)
+    if values.platform_admin and not principal_applied:
+        raise BootstrapConflict(
+            "existing principals must use the dedicated platform admin grant command"
+        )
+    applied = principal_applied
     credential_applied = _create_or_verify_credential(
         connection, values.principal_id, initial_password
     )
     applied = credential_applied or applied
+    platform_admin_applied = values.platform_admin and _ensure_platform_admin(
+        connection, values.principal_id
+    )
+    applied = platform_admin_applied or applied
     applied = _create_or_compare_tenant(connection, values) or applied
+    if values.platform_admin:
+        applied = _audit_platform_admin(connection, values) or applied
     common = {
         "tenant_id": values.tenant_id,
         "actor_id": values.principal_id,
@@ -346,6 +425,7 @@ def bootstrap(
         "principal_id": str(values.principal_id),
         "membership_id": str(membership_id),
         "credential_result": "APPLIED" if credential_applied else "NO_CHANGE",
+        "platform_admin_result": "APPLIED" if platform_admin_applied else "NO_CHANGE",
     }
 
 

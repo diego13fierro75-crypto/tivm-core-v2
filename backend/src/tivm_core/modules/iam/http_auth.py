@@ -41,6 +41,7 @@ from tivm_core.modules.iam.sessions import (
     resolve_session,
     validate_session_csrf,
 )
+from tivm_core.modules.iam.tenant_access import resolve_platform_admin
 
 SESSION_COOKIE_NAME = "__Host-vulnplatform_session"
 CSRF_COOKIE_NAME = "__Host-vulnplatform_csrf"
@@ -281,6 +282,7 @@ def me(
         email=context.email,
         display_name=context.display_name,
         status=context.status,
+        platform_admin=resolve_platform_admin(db.connection(), session_token) is not None,
     )
 
 

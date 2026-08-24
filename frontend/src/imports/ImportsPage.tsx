@@ -19,7 +19,7 @@ export function ImportsPage() {
   return (
     <>
       <header className="page-header scanner-report-header">
-        <div><p className="eyebrow">Importaciones</p><h1>Reportes de scanners</h1></div>
+        <div><p className="eyebrow">Importaciones</p><h1>Reportes importados</h1></div>
         <div>
           <p className="page-intro">Resultados normalizados, resueltos y publicados por cada carga de scanner.</p>
           {hasCapability("imports.upload") ? <Link className="button primary" to={`/tenants/${tenantId}/imports/new`}>Importar archivo</Link> : null}
@@ -29,27 +29,23 @@ export function ImportsPage() {
         loading={state.loading}
         error={state.error}
         empty={state.data?.items.length === 0}
-        emptyTitle="Sin reportes de scanners"
+        emptyTitle="Sin reportes importados"
         emptyDetail="Este cliente todavía no tiene importaciones disponibles."
       >
         <div className="data-card scanner-report-list">
           <table>
-            <thead><tr><th>Fecha</th><th>Fuente</th><th>Estado</th><th>Registros</th><th>Válidos</th><th>Rechazados</th><th>Publicados</th><th>Cuarentena</th><th>Activos</th><th>Crítica</th><th>Alta</th><th>Media</th><th>Baja</th></tr></thead>
+            <thead><tr><th>Fecha / archivo</th><th>Fuente</th><th>Estado</th><th>Registros</th><th>NEW</th><th>REOBSERVED</th><th>Rechazados / no procesables</th><th>Usuario</th><th>Acta</th></tr></thead>
             <tbody>{state.data?.items.map((report) => (
               <tr key={report.import_id}>
-                <td><Link to={`/tenants/${tenantId}/imports/${report.import_id}`}><strong>{formatDate(report.created_at)}</strong></Link><small className="mono">{report.import_id}</small></td>
+                <td><Link to={`/tenants/${tenantId}/imports/${report.import_id}`}><strong>{formatDate(report.created_at)}</strong></Link><small>{report.original_filename}</small></td>
                 <td><strong>{report.source_display_name}</strong><small>{report.source_code}</small></td>
                 <td><span className="status-pill">{report.status}</span></td>
                 <td>{report.total_records}</td>
-                <td>{report.valid_records}</td>
-                <td>{report.rejected_records}</td>
-                <td>{report.published_records}</td>
-                <td>{report.quarantined_records}</td>
-                <td>{report.resolved_assets_count}</td>
-                <td className="count-critical">{report.severity_counts.critical}</td>
-                <td className="count-high">{report.severity_counts.high}</td>
-                <td className="count-medium">{report.severity_counts.medium}</td>
-                <td className="count-low">{report.severity_counts.low}</td>
+                <td>{report.new_records}</td>
+                <td>{report.reobserved_records}</td>
+                <td>{report.rejected_records + report.not_processable_records}</td>
+                <td>{report.requested_by_display_name}</td>
+                <td>{report.act_available ? <span className="badge">Disponible</span> : "—"}</td>
               </tr>
             ))}</tbody>
           </table>

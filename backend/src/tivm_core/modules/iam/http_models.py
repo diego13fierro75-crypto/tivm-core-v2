@@ -40,6 +40,7 @@ class PrincipalResponse(BaseModel):
     email: str
     display_name: str
     status: PrincipalStatus
+    platform_admin: bool = False
 
 
 class PasswordChangeRequest(BaseModel):
@@ -72,6 +73,54 @@ class TenantSummaryResponse(BaseModel):
     id: UUID
     slug: str
     display_name: str
+
+
+class PlatformTenantResponse(TenantSummaryResponse):
+    status: str
+    version_no: int
+
+
+class PlatformTenantListResponse(BaseModel):
+    items: tuple[PlatformTenantResponse, ...]
+
+
+class CreateTenantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str = Field(min_length=3, max_length=63)
+    display_name: str = Field(min_length=1, max_length=200)
+    legal_name: str | None = Field(default=None, max_length=250)
+
+
+class SetTenantStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: str
+    expected_version: int = Field(ge=1)
+
+
+class TenantDeletionPreviewResponse(BaseModel):
+    tenant_id: UUID
+    tenant_slug: str
+    tenant_display_name: str
+    tenant_status: str
+    confirmation_text: str
+    counts: dict[str, int]
+    active_imports: int
+
+
+class DeleteTenantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirmation_text: str = Field(min_length=3, max_length=200)
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+class TenantDeletionResponse(BaseModel):
+    tenant_id: UUID
+    tenant_slug: str
+    result: str
+    counts: dict[str, int]
 
 
 class TenantListResponse(BaseModel):

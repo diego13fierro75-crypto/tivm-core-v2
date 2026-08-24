@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import type {
   ImportIntake,
+  ImportAct,
   HistoricalComparison,
   ImportPublication,
   ImportProfileFieldList,
@@ -13,6 +14,8 @@ import { CursorControls } from "../components/CursorControls";
 import { useTenantAccess } from "../tenants/useTenantAccess";
 import {
   approveImport,
+  downloadImportAct,
+  generateImportAct,
   getHistoricalComparison,
   getTechnicalPreview,
   getImportProfileSummary,
@@ -64,6 +67,7 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
   const [technicalPreview, setTechnicalPreview] = useState<TechnicalPreview | null>(null);
   const [comparison, setComparison] = useState<HistoricalComparison | null>(null);
   const [publication, setPublication] = useState<ImportPublication | null>(null);
+  const [importAct, setImportAct] = useState<ImportAct | null>(null);
   const [warningsAccepted, setWarningsAccepted] = useState(false);
   const [cursor, setCursor] = useState<string | undefined>();
   const [history, setHistory] = useState<string[]>([]);
@@ -74,6 +78,7 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
   const canProcess = intake.state === "PROFILED"
     && intake.source_contract_id !== null
     && intake.source_instance_id !== null;
+  const currentStep = importStep(intake.state);
 
   useEffect(() => {
     if (!PROFILED_STATES.has(intake.state)) return;
@@ -192,7 +197,11 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
           warningsAccepted,
         );
       } else if (action === "publish") {
-        setPublication(await publishImport(tenantId, intake.id, intake.version_no));
+        const published = await publishImport(tenantId, intake.id, intake.version_no);
+        setPublication(published);
+        if (published.current_state === "COMPLETED") {
+          setImportAct(await generateImportAct(tenantId, intake.id));
+        }
       }
       await onRefresh();
     } catch (caught) {
@@ -205,6 +214,13 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
 
   return (
     <section className="profile-panel" aria-live="polite">
+      <ol className="import-stepper" aria-label="Progreso de importación">
+        {["Archivo", "Análisis", "Activos", "Comparación", "Aprobar/Publicar", "Resultado"].map((label, index) => {
+          const step = index + 1;
+          const state = step < currentStep ? "done" : step === currentStep ? "current" : "pending";
+          return <li key={label} className={state} aria-current={state === "current" ? "step" : undefined}><span>{step}</span><strong>{label}</strong></li>;
+        })}
+      </ol>
       <header>
         <div>
           <p className="eyebrow">Análisis técnico</p>
@@ -261,7 +277,9 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
       ) : null}
 
       {fields ? (
-        <div className="profile-fields table-wrap">
+        <details className="audit-disclosure">
+          <summary>Ver campos analizados ({summary?.profile.field_count ?? fields.items.length})</summary>
+          <div className="profile-fields table-wrap">
           <table>
             <thead><tr><th>Campo / path exacto</th><th>Tipo inferido</th><th>Con valor</th><th>Ausencias</th><th>Inválidos</th><th>Distintos</th><th>Ejemplos seguros</th></tr></thead>
             <tbody>
@@ -292,7 +310,8 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
               void loadPage(next);
             }}
           />
-        </div>
+          </div>
+        </details>
       ) : null}
 
       {technicalPreview ? (
@@ -312,7 +331,10 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
           {!comparison ? <p className="security-note"><strong>Comparación histórica pendiente.</strong> El preview técnico todavía no modifica findings operacionales.</p> : null}
           {technicalPreview.snapshot_id ? <p className="security-note">Snapshot técnico <span className="mono">{technicalPreview.snapshot_id}</span> · {technicalPreview.snapshot_state} · normalización {technicalPreview.normalization_key}/{technicalPreview.normalization_version}.</p> : null}
           <p className="security-note">Contabilidad técnica: perfil {technicalPreview.accounting.profile_records} = batch {technicalPreview.accounting.batch_records} = parser {technicalPreview.accounting.parser_records} = staging {technicalPreview.accounting.staging_records}. {technicalPreview.accounting.reconciled ? "Reconciliada." : "No reconciliada."}</p>
-          <ImportRecordTable tenantId={tenantId} importId={intake.id} technicalOnly />
+          <details className="audit-disclosure">
+            <summary>Ver registros ({technicalPreview.records_read})</summary>
+            <ImportRecordTable tenantId={tenantId} importId={intake.id} technicalOnly />
+          </details>
           {intake.state === "TECHNICAL_PREVIEW_READY" ? (
             <button className="button primary" type="button" disabled={busy} onClick={() => void runBlockBAction("resolve")}>Correlacionar activos</button>
           ) : null}
@@ -346,6 +368,7 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
                 <button className="button primary" type="button" disabled={busy} onClick={() => void runBlockBAction("publish")}>Publicar</button>
               ) : null}
               {publication ? <p className="security-note">Reconciliación {publication.reconciliation.reconciled ? "completa" : "fallida"}: {publication.reconciliation.expected_records} unidades fuente, {publication.reconciliation.observations_created} observaciones y {publication.reconciliation.findings_created} findings nuevos.</p> : null}
+              {importAct ? <button className="button secondary" type="button" onClick={() => downloadImportAct(tenantId, intake.id)}>Descargar Acta PDF v{importAct.document_version}</button> : null}
             </section>
           ) : null}
         </section>
@@ -358,4 +381,13 @@ function absenceCount(field: ImportProfileFieldList["items"][number]) {
   return field.null_count + field.empty_count + field.whitespace_count
     + field.not_applicable_count + field.na_count + field.none_count
     + field.textual_null_count + field.missing_count + field.unknown_count;
+}
+
+function importStep(state: string) {
+  if (state === "COMPLETED" || state === "COMPLETED_WITH_QUARANTINE") return 6;
+  if (state === "HISTORICAL_COMPARISON_READY" || state === "READY_TO_PUBLISH") return 5;
+  if (state === "ASSET_RESOLUTION_COMPLETED") return 4;
+  if (state === "TECHNICAL_PREVIEW_READY") return 3;
+  if (PROFILED_STATES.has(state) || state === "STORED") return 2;
+  return 1;
 }

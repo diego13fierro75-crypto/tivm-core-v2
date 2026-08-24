@@ -92,6 +92,61 @@ def test_v2_dispatcher_accepts_fixture_and_warns_low_qod() -> None:
     assert all(result.normalized_payload["schema_version"] == 2 for result in results)
 
 
+def test_greenbone_web_resource_context_is_stable_distinct_and_non_reversible(
+    tmp_path: Path,
+) -> None:
+    base = FIXTURE.read_text(encoding="utf-8")
+    original = "A synthetic adverse condition was detected."
+
+    def parsed_context(name: str, description: str) -> tuple[dict[str, object], str]:
+        path = tmp_path / f"{name}.xml"
+        path.write_text(base.replace(original, description), encoding="utf-8")
+        record = (
+            parse_greenbone_gvm_xml_v1(
+                path,
+                source_namespace="greenbone-gvm-default",
+                maximum_records=10,
+            )
+            .records[0]
+            .normalized
+        )
+        assert record is not None and record.affected_resource_context is not None
+        payload = validate_record_contract(record).normalized_payload
+        context = payload["affected_resource_context"]
+        assert isinstance(context, dict)
+        return context, repr(payload)
+
+    resource_a = "http://192.168.50.10/admin/login"
+    same_set_a, serialized_a = parsed_context(
+        "same-a",
+        f"Affected resources: {resource_a}\n{resource_a}",
+    )
+    same_set_b, _ = parsed_context(
+        "same-b",
+        "Affected resources: HTTP://192.168.50.10:80/admin/login",
+    )
+    different_set, serialized_b = parsed_context(
+        "different",
+        "Affected resource: http://192.168.50.10/admin/console",
+    )
+    ordered_set, _ = parsed_context(
+        "ordered",
+        "Affected resources: http://192.168.50.10/b\nhttp://192.168.50.10/a",
+    )
+    reversed_set, _ = parsed_context(
+        "reversed",
+        "Affected resources: http://192.168.50.10/a\nhttp://192.168.50.10/b",
+    )
+
+    assert same_set_a["resource_count"] == 1
+    assert same_set_a["fingerprint_sha256"] == same_set_b["fingerprint_sha256"]
+    assert same_set_a["fingerprint_sha256"] != different_set["fingerprint_sha256"]
+    assert ordered_set["resource_count"] == 2
+    assert ordered_set["fingerprint_sha256"] == reversed_set["fingerprint_sha256"]
+    assert resource_a not in serialized_a
+    assert "/admin/console" not in serialized_b
+
+
 def test_duplicate_result_ids_reject_every_ambiguous_occurrence(tmp_path: Path) -> None:
     xml = FIXTURE.read_text(encoding="utf-8").replace(
         "55555555-5555-4555-8555-555555555555",

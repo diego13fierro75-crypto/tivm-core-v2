@@ -169,6 +169,12 @@ function IntakeResult({
         <div><dt>Import ID</dt><dd className="mono">{intake.id}</dd></div>
       </dl>
 
+      {intake.replay ? (
+        <div className="alert info">
+          <p>Este artifact ya había sido recibido para la misma fuente. Se reutilizó la importación existente y no se creó un Import ID nuevo.</p>
+        </div>
+      ) : null}
+
       {intake.artifact.quarantine_reason ? <div className="alert error"><p>El original fue conservado en cuarentena: {intake.artifact.quarantine_reason}.</p></div> : null}
 
       {needsSourceSelection ? (

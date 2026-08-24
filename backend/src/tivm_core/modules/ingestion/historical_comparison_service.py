@@ -49,9 +49,9 @@ from tivm_core.modules.ingestion.states import (
 from tivm_core.modules.source_management.models import SourceContract, SourceInstance, SourceSystem
 from tivm_core.modules.vulnerability_management.models import Finding, Observation
 from tivm_core.modules.vulnerability_management.service import (
-    DEDUPLICATION_VERSION,
     InvalidFindingInput,
     historical_identity_key,
+    historical_identity_version,
 )
 
 COMPARE_COMMAND = "PREPARE_HISTORICAL_COMPARISON"
@@ -306,6 +306,7 @@ def prepare_historical_comparison(
         result = ComparisonResult.NOT_PROCESSABLE
         reason: str | None = None
         identity_key: bytes | None = None
+        identity_version: int | None = None
         finding: Finding | None = None
         existing_observation: Observation | None = None
         duplicate_of: UUID | None = None
@@ -335,6 +336,7 @@ def prepare_historical_comparison(
                     record, authority=authority, snapshot=snapshot
                 )
                 identity_key = historical_identity_key(access, mapped.item)
+                identity_version = historical_identity_version(mapped.item)
             except (InvalidFindingInput, InvalidIngestionInput):
                 mapped = None
             if mapped is None or mapped.quarantine_issue is not None:
@@ -377,7 +379,7 @@ def prepare_historical_comparison(
                             Finding.tenant_id == access.tenant_id,
                             Finding.asset_id == record.resolved_asset_id,
                             Finding.finding_type == mapped.item.normalized_finding_type.value,
-                            Finding.deduplication_version == DEDUPLICATION_VERSION,
+                            Finding.deduplication_version == identity_version,
                             Finding.deduplication_key == identity_key,
                         )
                     )
@@ -391,6 +393,7 @@ def prepare_historical_comparison(
                 "result": result,
                 "informational": informational,
                 "identity_key": identity_key,
+                "identity_version": identity_version if identity_key is not None else None,
                 "finding": finding,
                 "observation": existing_observation,
                 "duplicate_of": duplicate_of,
@@ -403,7 +406,13 @@ def prepare_historical_comparison(
 
     history_basis = fingerprint_payload(
         {
-            "identity_version": DEDUPLICATION_VERSION,
+            "identity_versions": sorted(
+                {
+                    item["identity_version"]
+                    for item in prepared
+                    if isinstance(item["identity_version"], int)
+                }
+            ),
             "rows": [
                 {
                     "identity": (
@@ -495,7 +504,7 @@ def prepare_historical_comparison(
                 is_informational=item["informational"],
                 historical_identity_key=item["identity_key"],
                 historical_identity_version=(
-                    DEDUPLICATION_VERSION if item["identity_key"] is not None else None
+                    item["identity_version"] if item["identity_key"] is not None else None
                 ),
                 matched_finding_id=(finding.id if isinstance(finding, Finding) else None),
                 matched_finding_version=(

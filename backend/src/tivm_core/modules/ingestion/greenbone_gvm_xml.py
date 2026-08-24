@@ -17,6 +17,7 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from tivm_core.modules.ingestion.contracts import (
+    AffectedResourceContextV2,
     DetectionDetailV2,
     ExternalReference,
     FieldPresence,
@@ -798,6 +799,14 @@ def _parse_result(
         canonical_json_bytes({"payload": evidence_payload, "reference": evidence_reference})
     ).digest()
     try:
+        affected_resource_context = (
+            AffectedResourceContextV2(
+                fingerprint_sha256=sanitized_description.affected_resource_fingerprint.hex(),
+                resource_count=sanitized_description.affected_resource_count,
+            )
+            if sanitized_description.affected_resource_fingerprint is not None
+            else None
+        )
         normalized = NormalizedRecordV2(
             source_system=GREENBONE_GVM_XML_SOURCE_CODE,
             source_namespace=source_namespace,
@@ -857,6 +866,7 @@ def _parse_result(
             ),
             evidence_locator=evidence_locator,
             evidence_sensitivity_flags=sensitivity,
+            affected_resource_context=affected_resource_context,
             description_policy=sanitized_description.policy,
             source_observed_at=_timestamp_presence(observed),
             source_creation_time=_timestamp_presence(creation_time),

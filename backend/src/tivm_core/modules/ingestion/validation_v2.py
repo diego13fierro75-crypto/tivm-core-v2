@@ -228,6 +228,7 @@ def validate_normalized_record_v2(record: NormalizedRecordV2) -> ValidationResul
                     "source_observed_at",
                     "source_creation_time",
                     "source_modification_time",
+                    "affected_resource_context",
                 }
             ),
             "references": promoted,
@@ -530,6 +531,10 @@ def validate_normalized_record_v2(record: NormalizedRecordV2) -> ValidationResul
             "source_modification_time": _canonical_presence(record.source_modification_time),
         }
     )
+    if record.affected_resource_context is not None:
+        payload["affected_resource_context"] = record.affected_resource_context.model_dump(
+            mode="json"
+        )
     return ValidationResult(
         valid=not any(issue.severity == ValidationIssueSeverity.ERROR for issue in issues),
         issues=tuple(issues),

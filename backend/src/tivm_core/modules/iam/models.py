@@ -6,6 +6,7 @@ from enum import StrEnum
 from uuid import UUID
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PostgreSQLUUID
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
@@ -27,6 +28,11 @@ class PrincipalStatus(StrEnum):
 
     ACTIVE = "ACTIVE"
     DISABLED = "DISABLED"
+
+
+class PlatformRole(StrEnum):
+    NONE = "NONE"
+    PLATFORM_ADMIN = "PLATFORM_ADMIN"
 
 
 class Tenant(Base):
@@ -155,6 +161,7 @@ class Principal(Base):
             name="display_name_nonempty",
         ),
         sa.CheckConstraint("status IN ('ACTIVE', 'DISABLED')", name="status"),
+        sa.CheckConstraint("platform_role IN ('NONE', 'PLATFORM_ADMIN')", name="platform_role"),
         sa.CheckConstraint("version_no >= 1", name="version_no_gte_1"),
         sa.CheckConstraint("security_epoch >= 1", name="security_epoch_gte_1"),
         {"schema": "iam"},
@@ -176,6 +183,12 @@ class Principal(Base):
         sa.String(16),
         default=PrincipalStatus.ACTIVE.value,
         server_default=sa.text("'ACTIVE'"),
+        nullable=False,
+    )
+    platform_role: Mapped[str] = mapped_column(
+        sa.String(32),
+        default=PlatformRole.NONE.value,
+        server_default=sa.text("'NONE'"),
         nullable=False,
     )
     last_authenticated_at: Mapped[datetime | None] = mapped_column(
@@ -253,12 +266,144 @@ class Principal(Base):
             raise ValueError("principal version_no must be at least 1")
         return value
 
+    @validates("platform_role")
+    def validate_platform_role(self, _key: str, value: str) -> str:
+        if value not in PlatformRole:
+            raise ValueError("invalid platform role")
+        return value
+
+
+class PlatformAuditEvent(Base):
+    """Ledger global append-only de acciones PLATFORM_ADMIN."""
+
+    __tablename__ = "platform_audit_events"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("event_id", name="pk_platform_audit_events"),
+        sa.ForeignKeyConstraint(
+            ["actor_principal_id"],
+            ["iam.principals.id"],
+            name="fk_platform_audit_events_actor_principal_id_principals",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id"],
+            ["iam.tenants.id"],
+            name="fk_platform_audit_events_tenant_id_tenants",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint("correlation_id", name="uq_platform_audit_events_correlation_id"),
+        sa.CheckConstraint(
+            "event_type IN ('PLATFORM_ADMIN_GRANTED','TENANT_ACCESSED','TENANT_CREATED',"
+            "'TENANT_STATUS_CHANGED',"
+            "'SOURCE_INSTANCE_CREATED','SOURCE_INSTANCE_STATUS_CHANGED','TENANT_DELETED')",
+            name="event_type",
+        ),
+        sa.CheckConstraint(
+            "previous_status IS NULL OR char_length(btrim(previous_status)) BETWEEN 1 AND 32",
+            name="previous_status",
+        ),
+        sa.CheckConstraint(
+            "new_status IS NULL OR char_length(btrim(new_status)) BETWEEN 1 AND 32",
+            name="new_status",
+        ),
+        sa.CheckConstraint(
+            "(event_type IN ('PLATFORM_ADMIN_GRANTED','TENANT_DELETED') AND tenant_id IS NULL) OR "
+            "(event_type NOT IN ('PLATFORM_ADMIN_GRANTED','TENANT_DELETED') "
+            "AND tenant_id IS NOT NULL)",
+            name="scope_matches_event_type",
+        ),
+        sa.CheckConstraint(
+            "(event_type='TENANT_DELETED' AND subject_id IS NOT NULL "
+            "AND previous_status IS NOT NULL AND new_status='DELETED' "
+            "AND jsonb_typeof(details)='object' AND octet_length(details::text)<=65536) OR "
+            "(event_type<>'TENANT_DELETED' AND details IS NULL)",
+            name="details",
+        ),
+        sa.Index(
+            "ix_platform_audit_events_actor_occurred",
+            "actor_principal_id",
+            "occurred_at",
+        ),
+        sa.Index("ix_platform_audit_events_tenant_occurred", "tenant_id", "occurred_at"),
+        {"schema": "iam"},
+    )
+
+    event_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    actor_principal_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    tenant_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=True)
+    subject_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    event_type: Mapped[str] = mapped_column(sa.String(48), nullable=False)
+    previous_status: Mapped[str | None] = mapped_column(sa.String(32))
+    new_status: Mapped[str | None] = mapped_column(sa.String(32))
+    details: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    correlation_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+
     @validates("security_epoch")
     def validate_security_epoch(self, _key: str, value: int) -> int:
         """Mantiene positivo el epoch global de seguridad."""
         if value < 1:
             raise ValueError("principal security_epoch must be at least 1")
         return value
+
+
+class TenantDeletionOperation(Base):
+    """Saga global durable para completar el borrado privado tras el commit SQL."""
+
+    __tablename__ = "tenant_deletion_operations"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("correlation_id", name="pk_tenant_deletion_operations"),
+        sa.ForeignKeyConstraint(
+            ["actor_principal_id"],
+            ["iam.principals.id"],
+            name="fk_tenant_deletion_operations_actor_principal_id_principals",
+            ondelete="RESTRICT",
+        ),
+        sa.CheckConstraint(
+            "char_length(tenant_slug) BETWEEN 3 AND 63 "
+            "AND char_length(btrim(tenant_display_name)) BETWEEN 1 AND 200 "
+            "AND char_length(btrim(reason)) BETWEEN 3 AND 1000",
+            name="text",
+        ),
+        sa.CheckConstraint(
+            "jsonb_typeof(counts)='object' AND octet_length(counts::text)<=65536",
+            name="counts",
+        ),
+        sa.CheckConstraint(
+            "status IN ('DELETING','DB_DELETED','COMPLETED')",
+            name="status",
+        ),
+        sa.CheckConstraint(
+            "(status='DELETING' AND database_deleted_at IS NULL AND completed_at IS NULL) OR "
+            "(status='DB_DELETED' AND database_deleted_at IS NOT NULL "
+            "AND completed_at IS NULL) OR "
+            "(status='COMPLETED' AND database_deleted_at IS NOT NULL "
+            "AND completed_at IS NOT NULL)",
+            name="lifecycle",
+        ),
+        sa.Index("ix_tenant_deletion_operations_tenant", "tenant_id", "created_at"),
+        {"schema": "iam"},
+    )
+
+    correlation_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    actor_principal_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    tenant_slug: Mapped[str] = mapped_column(sa.String(63), nullable=False)
+    tenant_display_name: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    reason: Mapped[str] = mapped_column(sa.String(1000), nullable=False)
+    counts: Mapped[dict[str, int]] = mapped_column(JSONB, nullable=False)
+    artifact_references: Mapped[list[str]] = mapped_column(ARRAY(sa.Text), nullable=False)
+    import_act_references: Mapped[list[str]] = mapped_column(ARRAY(sa.Text), nullable=False)
+    status: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+    database_deleted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
 
 class PasswordCredential(Base):

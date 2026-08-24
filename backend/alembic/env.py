@@ -14,7 +14,13 @@ from tivm_core.modules.asset_identity.models import (
 )
 from tivm_core.modules.iam.authentication_models import AuthenticationAttempt
 from tivm_core.modules.iam.membership_models import AuthorizationEvent, Membership
-from tivm_core.modules.iam.models import PasswordCredential, Principal, Tenant
+from tivm_core.modules.iam.models import (
+    PasswordCredential,
+    PlatformAuditEvent,
+    Principal,
+    Tenant,
+    TenantDeletionOperation,
+)
 from tivm_core.modules.iam.role_models import (
     AuthorizationRoleEvent,
     Capability,
@@ -30,6 +36,7 @@ from tivm_core.modules.ingestion.models import (
 from tivm_core.modules.ingestion.models import (
     HistoricalComparison,
     HistoricalComparisonRecord,
+    ImportAct,
     ImportApproval,
     ImportBatch,
     ImportReconciliation,
@@ -65,6 +72,8 @@ if config.config_file_name is not None:
 MODELS = (
     Tenant,
     Principal,
+    PlatformAuditEvent,
+    TenantDeletionOperation,
     PasswordCredential,
     AuthSession,
     AuthenticationAttempt,
@@ -105,6 +114,7 @@ MODELS = (
     HistoricalComparisonRecord,
     ImportApproval,
     ImportReconciliation,
+    ImportAct,
 )
 target_metadata = Base.metadata
 

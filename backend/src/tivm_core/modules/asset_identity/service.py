@@ -246,6 +246,73 @@ def find_asset_resolution_candidates(
     return AssetResolutionCandidates(strong=strong, weak_asset_ids=tuple(sorted(weak_ids)))
 
 
+def ensure_import_observed_asset(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    source_namespace: str,
+    source_asset_id: str,
+    display_name: str,
+    observed_identifiers: tuple[IdentifierInput, ...],
+    source_reference: str,
+    correlation_id: UUID,
+) -> Asset | None:
+    """Crea un HOST solo cuando una identidad fuerte de fuente aún no existe.
+
+    El lock y la segunda lectura hacen que dos imports concurrentes no creen dos
+    activos para el mismo identificador fuerte. Los identificadores débiles se
+    conservan como provenance, pero nunca deciden la creación ni la correlación.
+    """
+    _require_transaction(session)
+    namespace = source_namespace.strip()
+    if not namespace or len(namespace) > 64:
+        raise InvalidAssetInput("invalid source system")
+    try:
+        normalized_source_id = normalize_identifier(
+            AssetIdentifierType.SOURCE_ASSET_ID, source_asset_id
+        )
+    except InvalidAssetIdentifier as exc:
+        raise InvalidAssetInput(str(exc)) from exc
+    _strong_identifier_lock(session, access.tenant_id, namespace, normalized_source_id)
+    existing = session.scalar(
+        sa.select(AssetIdentifier.id).where(
+            AssetIdentifier.tenant_id == access.tenant_id,
+            AssetIdentifier.source_system == namespace,
+            AssetIdentifier.identifier_type == AssetIdentifierType.SOURCE_ASSET_ID,
+            AssetIdentifier.normalized_value == normalized_source_id,
+        )
+    )
+    if existing is not None:
+        return None
+
+    valid_observed: list[IdentifierInput] = []
+    for item in observed_identifiers:
+        if item.identifier_type is AssetIdentifierType.SOURCE_ASSET_ID:
+            continue
+        try:
+            normalize_identifier(item.identifier_type, item.raw_value)
+        except InvalidAssetIdentifier:
+            continue
+        valid_observed.append(item)
+    return create_asset(
+        session,
+        access,
+        display_name=display_name,
+        environment=None,
+        location=None,
+        identifiers=(
+            IdentifierInput(
+                AssetIdentifierType.SOURCE_ASSET_ID,
+                source_asset_id,
+                namespace,
+                source_reference,
+            ),
+            *valid_observed,
+        ),
+        correlation_id=correlation_id,
+    )
+
+
 def _replay_or_none(
     session: Session,
     access: TenantAccessContext,

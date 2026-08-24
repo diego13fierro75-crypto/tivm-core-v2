@@ -1696,3 +1696,91 @@ class ImportReconciliation(Base):
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
     )
+
+
+class ImportAct(Base):
+    """Metadata append-only del Acta PDF v2 asociada al cierre exacto de un import."""
+
+    __tablename__ = "import_acts"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_import_acts"),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "batch_id"],
+            ["ingestion.import_batches.tenant_id", "ingestion.import_batches.id"],
+            name="fk_import_acts_tenant_batch",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "artifact_id"],
+            ["ingestion.ingestion_artifacts.tenant_id", "ingestion.ingestion_artifacts.id"],
+            name="fk_import_acts_tenant_artifact",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "technical_snapshot_id"],
+            ["ingestion.technical_snapshots.tenant_id", "ingestion.technical_snapshots.id"],
+            name="fk_import_acts_tenant_snapshot",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "comparison_id"],
+            ["ingestion.historical_comparisons.tenant_id", "ingestion.historical_comparisons.id"],
+            name="fk_import_acts_tenant_comparison",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "approval_id"],
+            ["ingestion.import_approvals.tenant_id", "ingestion.import_approvals.id"],
+            name="fk_import_acts_tenant_approval",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "reconciliation_id"],
+            ["ingestion.import_reconciliations.tenant_id", "ingestion.import_reconciliations.id"],
+            name="fk_import_acts_tenant_reconciliation",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["generated_by_principal_id"],
+            ["iam.principals.id"],
+            name="fk_import_acts_generated_by_principal",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint("tenant_id", "id", name="uq_import_acts_tenant_id"),
+        sa.UniqueConstraint("tenant_id", "batch_id", name="uq_import_acts_batch"),
+        sa.CheckConstraint("document_version=2", name="document_version"),
+        sa.CheckConstraint(
+            "char_length(storage_reference) BETWEEN 1 AND 512", name="storage_reference"
+        ),
+        sa.CheckConstraint(
+            "octet_length(document_sha256)=32 AND octet_length(source_manifest_sha256)=32",
+            name="hashes",
+        ),
+        sa.CheckConstraint("byte_size>0", name="byte_size"),
+        sa.Index("ix_import_acts_tenant_generated", "tenant_id", sa.desc("generated_at"), "id"),
+        {"schema": "ingestion"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    artifact_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    technical_snapshot_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), nullable=False
+    )
+    comparison_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    approval_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    reconciliation_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    storage_reference: Mapped[str] = mapped_column(sa.String(512), nullable=False)
+    document_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    source_manifest_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
+    byte_size: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    document_version: Mapped[int] = mapped_column(sa.SmallInteger, nullable=False)
+    generated_by_principal_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), nullable=False
+    )
+    generated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )

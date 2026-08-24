@@ -2,15 +2,21 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid5
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from tivm_core.modules.asset_identity.service import find_asset_resolution_candidates
+from tivm_core.modules.asset_identity.models import AssetIdentifierType
+from tivm_core.modules.asset_identity.service import (
+    IdentifierInput,
+    ensure_import_observed_asset,
+    find_asset_resolution_candidates,
+)
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.ingestion.asset_resolution import (
     AssetResolutionDecision,
+    AssetResolutionInput,
     decide_asset_resolution,
     resolution_input_from_payload,
 )
@@ -47,6 +53,55 @@ from tivm_core.modules.source_management.models import (
 )
 
 COMMAND_TYPE = "RESOLVE_IMPORT_ASSETS"
+
+
+def _asset_display_name(resolution_input: AssetResolutionInput) -> str:
+    weak = resolution_input.weak_identifiers
+    preference = (
+        AssetIdentifierType.IP_ADDRESS,
+        AssetIdentifierType.FQDN,
+        AssetIdentifierType.HOSTNAME,
+    )
+    for preferred_type in preference:
+        for identifier_type, value in weak:
+            if identifier_type is preferred_type:
+                return value.strip()[:200]
+    assert resolution_input.source_asset_id is not None
+    return resolution_input.source_asset_id.strip()[:200]
+
+
+def _ensure_deterministic_asset(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    record: StagingRecord,
+    authority: "_SourceAuthority",
+    authority_matches: bool,
+    resolution_input: AssetResolutionInput,
+) -> None:
+    source_asset_id = resolution_input.source_asset_id
+    if not (
+        authority_matches
+        and authority.instance.status == SourceInstanceStatus.ACTIVE
+        and authority.contract.supports_strong_source_asset_id
+        and source_asset_id is not None
+    ):
+        return
+    source_reference = f"import:{record.batch_id}:staging:{record.id}"
+    observed = tuple(
+        IdentifierInput(kind, value, authority.instance.namespace, source_reference)
+        for kind, value in resolution_input.weak_identifiers
+    )
+    ensure_import_observed_asset(
+        session,
+        access,
+        source_namespace=authority.instance.namespace,
+        source_asset_id=source_asset_id,
+        display_name=_asset_display_name(resolution_input),
+        observed_identifiers=observed,
+        source_reference=source_reference,
+        correlation_id=uuid5(record.id, "import-observed-asset-v1"),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,6 +307,14 @@ def resolve_import_assets(
         authority_matches = (
             payload_namespace == authority.instance.namespace
             and payload_source == authority.source_code
+        )
+        _ensure_deterministic_asset(
+            session,
+            access,
+            record=record,
+            authority=authority,
+            authority_matches=authority_matches,
+            resolution_input=resolution_input,
         )
         candidates = find_asset_resolution_candidates(
             session,

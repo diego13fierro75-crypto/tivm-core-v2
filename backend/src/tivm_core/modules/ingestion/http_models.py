@@ -314,6 +314,7 @@ class TechnicalPreviewResponse(StrictModel):
 
 class StagingRecordPreviewResponse(StrictModel):
     id: UUID
+    import_id: UUID
     record_sequence: int
     validation_state: str
     resolution_state: str
@@ -322,6 +323,11 @@ class StagingRecordPreviewResponse(StrictModel):
     resolved_asset_id: UUID | None
     source_record_id: str | None
     source_occurrence_id: str | None
+    comparison_result: str | None
+    is_informational: bool
+    safe_issue_severity: str | None
+    safe_issue_code: str | None
+    safe_issue_message: str | None
     preview: dict[str, object]
     created_at: datetime
 
@@ -329,6 +335,7 @@ class StagingRecordPreviewResponse(StrictModel):
 class StagingRecordListResponse(StrictModel):
     items: tuple[StagingRecordPreviewResponse, ...]
     next_cursor: str | None
+    total: int | None = None
 
 
 class StagingIssueResponse(StrictModel):
@@ -358,8 +365,10 @@ class ScannerReportSeverityCountsResponse(StrictModel):
 
 class ScannerReportSummaryResponse(StrictModel):
     import_id: UUID
+    original_filename: str
     source_code: str
     source_display_name: str
+    requested_by_display_name: str
     status: str
     created_at: datetime
     completed_at: datetime | None
@@ -380,6 +389,12 @@ class ScannerReportSummaryResponse(StrictModel):
     sensitive_evidence_records: int
     unsafe_url_not_promoted_count: int
     informational_records: int
+    new_records: int
+    reobserved_records: int
+    duplicate_records: int
+    not_processable_records: int
+    findings_published_count: int
+    act_available: bool
 
 
 class ScannerReportListResponse(StrictModel):
@@ -431,6 +446,9 @@ class ScannerReportAssetResponse(StrictModel):
     service_contexts: tuple[ScannerReportServiceContextResponse, ...]
     severity_counts: ScannerReportSeverityCountsResponse
     published_findings_count: int
+    new_count: int
+    reobserved_count: int
+    informational_count: int
 
 
 class ScannerReportIssueSummaryResponse(StrictModel):
@@ -446,6 +464,16 @@ class ScannerReportDetailResponse(StrictModel):
     assets: tuple[ScannerReportAssetResponse, ...]
     issues: tuple[ScannerReportIssueSummaryResponse, ...]
     messages: tuple[str, ...]
+
+
+class ImportActResponse(StrictModel):
+    id: UUID
+    import_id: UUID
+    sha256: str
+    byte_size: int
+    document_version: int
+    generated_at: datetime
+    generated_by_principal_id: UUID
 
 
 class ResolveAssetsRequest(StrictModel):

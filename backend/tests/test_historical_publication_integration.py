@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from tivm_core.modules.asset_identity.models import Asset
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.iam.tenant_context import set_tenant_context
+from tivm_core.modules.ingestion.evidence_sanitizer import sanitize_description
 from tivm_core.modules.ingestion.historical_comparison_service import (
     approve_import,
     prepare_historical_comparison,
@@ -274,7 +275,12 @@ def _seed_batch(
     observed_at: datetime,
     invalid_sequences: frozenset[int] = frozenset(),
     informational_sequences: frozenset[int] = frozenset(),
+    affected_resource_fingerprints: tuple[str | None, ...] | None = None,
 ) -> tuple[ImportBatch, TechnicalSnapshot]:
+    if affected_resource_fingerprints is not None and len(affected_resource_fingerprints) != len(
+        plugins
+    ):
+        raise ValueError("affected resource fixture count must match plugins")
     now = datetime.now(UTC)
     artifact_hash = _digest(f"artifact-{scan}-{uuid4()}")
     instance_id = case.instance_b if access.tenant_id == case.tenant_b else case.instance_a
@@ -371,6 +377,21 @@ def _seed_batch(
             sequence=sequence,
             observed_at=observed_at,
         )
+        resource_fingerprint = (
+            affected_resource_fingerprints[sequence - 1]
+            if affected_resource_fingerprints is not None
+            else None
+        )
+        if resource_fingerprint is not None:
+            payload["schema_version"] = 2
+            payload["normalized_contract_version"] = 2
+            payload["plugin_namespace"] = _present("GREENBONE_NVT")
+            payload["affected_resource_context"] = {
+                "kind": "WEB_RESOURCE_SET_SHA256",
+                "normalization_version": 1,
+                "fingerprint_sha256": resource_fingerprint,
+                "resource_count": 1,
+            }
         if sequence in informational_sequences:
             payload["finding_type_candidate"] = "INFORMATIONAL"
             payload["normalized_technical_severity_candidate"] = None
@@ -820,6 +841,97 @@ def test_historical_approval_publication_and_reconciliation(
             assert (tenant_b_comparison.counts.new, tenant_b_comparison.counts.reobserved) == (
                 1,
                 0,
+            )
+        finally:
+            transaction.rollback()
+
+
+def test_greenbone_web_resource_identity_duplicate_reobserved_and_new(
+    database_engines: tuple[Engine, Engine], historical_case: HistoricalCase
+) -> None:
+    app_engine, _ = database_engines
+    access = _access(historical_case)
+
+    def resource_fingerprint(path: str) -> str:
+        sanitized = sanitize_description(f"Affected resource: http://192.168.50.10{path}")
+        assert sanitized.affected_resource_fingerprint is not None
+        return sanitized.affected_resource_fingerprint.hex()
+
+    resource_a = resource_fingerprint("/resource-a")
+    resource_b = resource_fingerprint("/resource-b")
+    resource_c = resource_fingerprint("/resource-c")
+    oid = "1.3.6.1.4.1.25623.1.0.141636"
+
+    with Session(app_engine, expire_on_commit=False) as session:
+        transaction = session.begin()
+        try:
+            set_tenant_context(session.connection(), access.tenant_id)
+            asset = Asset(
+                tenant_id=access.tenant_id,
+                display_name="Greenbone web asset",
+                created_by_principal_id=access.principal_id,
+                updated_by_principal_id=access.principal_id,
+            )
+            session.add(asset)
+            session.flush()
+
+            first, _ = _seed_batch(
+                session,
+                historical_case,
+                access,
+                asset.id,
+                scan="greenbone-web-first",
+                plugins=(oid, oid, oid),
+                observed_at=datetime(2026, 8, 20, tzinfo=UTC),
+                affected_resource_fingerprints=(resource_a, resource_a, resource_b),
+            )
+            first_comparison, _, first_publication = _compare_approve_publish(
+                session, access, first
+            )
+            assert (
+                first_comparison.counts.new,
+                first_comparison.counts.reobserved,
+                first_comparison.counts.duplicate,
+            ) == (2, 0, 1)
+            assert first_publication.reconciliation.findings_created == 2
+            assert first_publication.reconciliation.observations_created == 2
+
+            second, _ = _seed_batch(
+                session,
+                historical_case,
+                access,
+                asset.id,
+                scan="greenbone-web-second",
+                plugins=(oid, oid),
+                observed_at=datetime(2026, 8, 21, tzinfo=UTC),
+                affected_resource_fingerprints=(resource_a, resource_c),
+            )
+            second_comparison, _, second_publication = _compare_approve_publish(
+                session, access, second
+            )
+            assert (
+                second_comparison.counts.new,
+                second_comparison.counts.reobserved,
+                second_comparison.counts.duplicate,
+            ) == (1, 1, 0)
+            assert second_publication.reconciliation.findings_created == 1
+            assert second_publication.reconciliation.findings_reused == 1
+            assert second_publication.reconciliation.observations_created == 2
+            assert (
+                session.scalar(
+                    sa.select(sa.func.count())
+                    .select_from(Finding)
+                    .where(Finding.tenant_id == access.tenant_id)
+                )
+                == 3
+            )
+            assert (
+                session.scalar(
+                    sa.select(sa.func.count())
+                    .select_from(Observation)
+                    .where(Observation.tenant_id == access.tenant_id)
+                )
+                == 4
             )
         finally:
             transaction.rollback()

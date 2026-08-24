@@ -53,12 +53,12 @@ from tivm_core.modules.vulnerability_management.models import (
     TechnicalSeverity,
 )
 from tivm_core.modules.vulnerability_management.service import (
-    DEDUPLICATION_VERSION,
     FindingConflict,
     InvalidFindingInput,
     ObservationInput,
     ReferenceInput,
     historical_identity_key,
+    historical_identity_version,
     publish_observation,
 )
 
@@ -175,6 +175,26 @@ def _service_context(payload: dict[str, object]) -> tuple[int | None, str | None
     )
 
 
+def _affected_resource_context(payload: dict[str, object]) -> tuple[bytes | None, int | None]:
+    raw = payload.get("affected_resource_context")
+    if raw is None:
+        return None, None
+    if (
+        not isinstance(raw, dict)
+        or raw.get("kind") != "WEB_RESOURCE_SET_SHA256"
+        or raw.get("normalization_version") != 1
+        or not isinstance(raw.get("fingerprint_sha256"), str)
+    ):
+        raise InvalidIngestionInput("validated affected resource context is invalid")
+    try:
+        fingerprint = bytes.fromhex(raw["fingerprint_sha256"])
+    except ValueError as exc:
+        raise InvalidIngestionInput("validated affected resource context is invalid") from exc
+    if len(fingerprint) != 32:
+        raise InvalidIngestionInput("validated affected resource context is invalid")
+    return fingerprint, 1
+
+
 def _references(payload: dict[str, object]) -> tuple[tuple[ReferenceInput, ...], str | None]:
     raw_references = payload.get("references", [])
     if not isinstance(raw_references, list):
@@ -252,6 +272,7 @@ def staging_record_to_observation_input(
     cvss_base_score = _present_decimal(payload, "cvss_base_score") if is_v2 else None
     cvss_source = _present_text(payload, "cvss_source") if is_v2 else None
     service_port, service_protocol, affected_service = _service_context(payload)
+    affected_resource_fingerprint, affected_resource_version = _affected_resource_context(payload)
     item = ObservationInput(
         asset_id=record.resolved_asset_id,
         source_system=authority.source_code,
@@ -283,6 +304,8 @@ def staging_record_to_observation_input(
         service_port=service_port,
         service_protocol=service_protocol,
         affected_service=affected_service,
+        affected_resource_fingerprint=affected_resource_fingerprint,
+        affected_resource_normalization_version=affected_resource_version,
         import_batch_id=(record.batch_id if snapshot is not None else None),
         artifact_id=(authority.artifact.id if snapshot is not None else None),
         source_instance_id=(authority.instance.id if snapshot is not None else None),
@@ -308,7 +331,7 @@ def staging_record_to_observation_input(
         "technical_snapshot_id": str(snapshot.id) if snapshot is not None else None,
     }
     if is_v2:
-        fingerprint_material["normalized_v2"] = {
+        normalized_v2: dict[str, object] = {
             "cvss_base_score": str(cvss_base_score) if cvss_base_score is not None else None,
             "cvss_source": cvss_source,
             "cvss_vector": cvss_vector,
@@ -319,6 +342,9 @@ def staging_record_to_observation_input(
             "qod_value": payload.get("qod_value"),
             "solution_type": payload.get("solution_type"),
         }
+        if "affected_resource_context" in payload:
+            normalized_v2["affected_resource_context"] = payload["affected_resource_context"]
+        fingerprint_material["normalized_v2"] = normalized_v2
     publication_fingerprint = fingerprint_payload(fingerprint_material)
     return _MappedObservation(item, publication_fingerprint, quarantine_issue)
 
@@ -467,7 +493,7 @@ def _finding_for_identity(
             Finding.tenant_id == access.tenant_id,
             Finding.asset_id == record.resolved_asset_id,
             Finding.finding_type == mapped.item.normalized_finding_type.value,
-            Finding.deduplication_version == DEDUPLICATION_VERSION,
+            Finding.deduplication_version == historical_identity_version(mapped.item),
             Finding.deduplication_key == identity_key,
         )
         .with_for_update()
@@ -505,7 +531,11 @@ def _verify_history_unchanged(
             raise InvalidBatchTransition("approved staging record is missing")
         mapped = staging_record_to_observation_input(record, authority=authority, snapshot=snapshot)
         key = historical_identity_key(access, mapped.item)
-        if key is None or key != entry.historical_identity_key:
+        if (
+            key is None
+            or key != entry.historical_identity_key
+            or historical_identity_version(mapped.item) != entry.historical_identity_version
+        ):
             raise InvalidBatchTransition("approved historical identity changed")
         finding = _finding_for_identity(session, access, record, mapped, key)
         if entry.result == "NEW" and finding is not None:

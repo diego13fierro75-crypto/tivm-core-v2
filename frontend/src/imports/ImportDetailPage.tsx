@@ -6,7 +6,7 @@ import { useApiResource } from "../api/useApiResource";
 import { AsyncState } from "../components/AsyncState";
 import { CursorControls } from "../components/CursorControls";
 import { useTenantAccess } from "../tenants/useTenantAccess";
-import { downloadOriginal, getScannerReport, listImportIssues } from "./api";
+import { downloadImportAct, downloadOriginal, generateImportAct, getScannerReport, listImportIssues } from "./api";
 import { ImportAssetSummary } from "./ImportAssetSummary";
 import { ImportRecordTable } from "./ImportRecordTable";
 
@@ -22,7 +22,7 @@ export function ImportDetailPage() {
     <>
       <Link className="back-link" to={`/tenants/${tenantId}/imports`}>← Volver a reportes</Link>
       <AsyncState loading={state.loading} error={state.error}>
-        {state.data ? <ReportDetail report={state.data} tenantId={tenantId} importId={importId} canDownload={hasCapability("imports.original.download")} /> : null}
+        {state.data ? <ReportDetail report={state.data} tenantId={tenantId} importId={importId} canDownload={hasCapability("imports.original.download")} canGenerateAct={hasCapability("imports.publish")} /> : null}
       </AsyncState>
     </>
   );
@@ -33,51 +33,56 @@ function ReportDetail({
   tenantId,
   importId,
   canDownload,
+  canGenerateAct,
 }: {
   report: ScannerReportDetail;
   tenantId: string;
   importId: string;
   canDownload: boolean;
+  canGenerateAct: boolean;
 }) {
   const summary = report.summary;
-  const context = report.technical_context;
+  const [actAvailable, setActAvailable] = useState(summary.act_available);
+  const [actBusy, setActBusy] = useState(false);
   return (
     <>
       <header className="page-header scanner-report-header">
         <div>
           <p className="eyebrow">{summary.source_code}</p>
-          <h1>{summary.source_display_name}</h1>
+          <h1>{summary.original_filename}</h1>
+          <p>{summary.source_display_name}</p>
           <p className="mono report-id">{summary.import_id}</p>
         </div>
         <div className="intake-actions">
-          {canDownload ? <button className="button secondary" type="button" onClick={() => downloadOriginal(tenantId, importId, `original-import-${importId}`)}>Descargar original</button> : null}
+          {canDownload ? <button className="button secondary" type="button" onClick={() => downloadOriginal(tenantId, importId, summary.original_filename)}>Descargar original</button> : null}
+          {canDownload && actAvailable ? <button className="button secondary" type="button" onClick={() => downloadImportAct(tenantId, importId)}>Descargar Acta PDF</button> : null}
+          {!actAvailable && canGenerateAct && summary.status === "COMPLETED" ? <button className="button secondary" type="button" disabled={actBusy} onClick={async () => { setActBusy(true); try { await generateImportAct(tenantId, importId); setActAvailable(true); } finally { setActBusy(false); } }}>Generar Acta</button> : null}
           <span className="status-pill">{summary.status}</span>
         </div>
       </header>
 
-      <section className="report-facts" aria-label="Resumen del import">
-        <Fact label="Carga" value={formatDate(summary.created_at)} />
-        <Fact label="Finalización" value={formatDate(summary.completed_at)} />
-        <Fact label="Ventana observada" value={formatWindow(context.observed_from, context.observed_to)} />
-        <Fact label="Activos detectados" value={String(summary.resolved_assets_count)} />
-        <Fact label="CVE detectadas" value={`${summary.distinct_cve_count} distintas`} detail={`${summary.records_with_cve} registros con CVE · ${summary.records_without_cve} sin CVE`} />
-        <Fact label="Evidencia sensible" value={`${summary.sensitive_evidence_records} saneados`} detail="Solo se muestran indicadores agregados." />
-      </section>
-
       <section aria-labelledby="processing-title">
-        <div className="section-heading"><h2 id="processing-title">Estado de procesamiento</h2><span>{summary.total_records} registros leídos</span></div>
+        <div className="section-heading"><h2 id="processing-title">Resumen ejecutivo</h2><span>{formatDate(summary.created_at)}</span></div>
         <div className="report-count-grid">
-          <Count label="Leídos" value={summary.total_records} />
-          <Count label="Válidos" value={summary.valid_records} />
-          <Count label="Rechazados" value={summary.rejected_records} />
-          <Count label="Publicados" value={summary.published_records} />
-          <Count label="Cuarentena" value={summary.quarantined_records} />
-          <Count label="No resueltos" value={summary.unresolved_records} />
+          <Fact label="Estado" value={summary.status} />
+          <Fact label="Fuente / scanner" value={summary.source_display_name} detail={summary.source_code} />
+          <Fact label="Archivo" value={summary.original_filename} />
+          <Fact label="Fecha" value={formatDate(summary.completed_at ?? summary.created_at)} />
+          <Count label="Registros leídos" value={summary.total_records} />
+          <Count label="NEW" value={summary.new_records} />
+          <Count label="REOBSERVED" value={summary.reobserved_records} />
+          <Count label="DUPLICATE" value={summary.duplicate_records} />
+          <Count label="REJECTED" value={summary.rejected_records} />
+          <Count label="NOT_PROCESSABLE" value={summary.not_processable_records} />
+          <Count label="Informativos" value={summary.informational_records} />
+          <Count label="Findings publicados" value={summary.findings_published_count} />
+          <Count label="Activos afectados" value={summary.resolved_assets_count} />
+          <Count label="Warnings / errors" value={report.issues.filter((item) => item.severity === "WARNING" || item.severity === "ERROR").reduce((total, item) => total + item.count, 0)} />
         </div>
       </section>
 
       <section aria-labelledby="severity-title">
-        <div className="section-heading"><h2 id="severity-title">Resumen por severidad</h2><span>Hallazgos del reporte</span></div>
+        <div className="section-heading"><h2 id="severity-title">Severidad técnica normalizada desde scanner</h2><span>No es riesgo ni prioridad TIVM</span></div>
         <div className="metric-grid scanner-severity-grid">
           <Severity label="Crítica" kind="critical" value={summary.severity_counts.critical} />
           <Severity label="Alta" kind="high" value={summary.severity_counts.high} />
@@ -87,21 +92,8 @@ function ReportDetail({
         </div>
       </section>
 
-      <section aria-labelledby="technical-title">
-        <div className="section-heading"><h2 id="technical-title">Contexto técnico observado</h2><span>Sin evidencia raw</span></div>
-        <div className="technical-context-grid">
-          <Fact label="IP" value={`${context.records_with_ip} registros`} detail={`${context.distinct_ip_count} IP distintas`} />
-          <Fact label="Hostname" value={`${context.records_with_hostname} registros`} detail={`${context.distinct_hostname_count} distintos`} />
-          <Fact label="Puerto" value={`${context.records_with_port} registros`} detail={`${context.distinct_port_count} puertos distintos`} />
-          <Fact label="Protocolo" value={`${context.records_with_protocol} registros`} detail={`${context.distinct_protocol_count} distintos`} />
-          <Fact label="Servicio nominal" value={`${context.records_with_nominal_service} registros`} detail={`${context.distinct_nominal_service_count} distintos`} />
-          <Fact label="QoD" value={formatRange(context.qod_min, context.qod_max)} />
-          <Fact label="CVSS" value={formatRange(context.cvss_min, context.cvss_max)} />
-        </div>
-      </section>
-
       <section aria-labelledby="assets-title">
-        <div className="section-heading"><h2 id="assets-title">Activos detectados</h2><span>{report.assets.length}</span></div>
+        <div className="section-heading"><h2 id="assets-title">Activos afectados</h2><span>{report.assets.length}</span></div>
         <ImportAssetSummary assets={report.assets} />
       </section>
 
@@ -111,31 +103,11 @@ function ReportDetail({
       </section>
 
       <section aria-labelledby="issues-title">
-        <div className="section-heading"><h2 id="issues-title">Warnings e issues</h2><span>{report.issues.reduce((total, item) => total + item.count, 0)}</span></div>
+        <div className="section-heading"><h2 id="issues-title">Warnings / issues</h2><span>Detalle técnico bajo demanda</span></div>
         <div className="issue-summary-grid">
-          {report.issues.map((item) => <article key={`${item.severity}-${item.issue_code}`}><span className="badge">{item.severity}</span><strong>{item.count}</strong><small>{item.issue_code}</small></article>)}
+          {(["OK", "WARNING", "ERROR"] as const).map((severity) => <article key={severity}><span className="badge">{severity}</span><strong>{severity === "OK" ? (report.issues.length ? 0 : 1) : report.issues.filter((item) => item.severity === severity).reduce((total, item) => total + item.count, 0)}</strong></article>)}
         </div>
-        <ImportIssues tenantId={tenantId} importId={importId} />
-      </section>
-
-      <section aria-labelledby="safety-title">
-        <div className="section-heading"><h2 id="safety-title">Evidencia sensible saneada</h2><span>{summary.sensitive_evidence_records} registros</span></div>
-        <div className="safe-flags-grid">
-          <Count label="Credenciales" value={report.evidence_sensitivity_counts.credentials} />
-          <Count label="Command output" value={report.evidence_sensitivity_counts.command_output} />
-          <Count label="Banner / respuesta extensa" value={report.evidence_sensitivity_counts.long_banner_or_raw_response} />
-          <Count label="URL interna" value={report.evidence_sensitivity_counts.internal_url} />
-          <Count label="Ruta interna" value={report.evidence_sensitivity_counts.internal_path} />
-          <Count label="Redacción aplicada" value={report.evidence_sensitivity_counts.redaction_applied} />
-        </div>
-        <p className="security-note">La evidencia, XML, referencias internas, hashes y contenido sensible no se incluyen en esta vista.</p>
-      </section>
-
-      <section aria-labelledby="disposition-title">
-        <div className="section-heading"><h2 id="disposition-title">Resolución, informativos y cuarentena</h2><span>Estado del import</span></div>
-        <div className="context-message-grid">
-          {report.messages.map((message) => <article className="state-panel compact" key={message}><span className="state-icon" aria-hidden="true">✓</span><p>{message}</p></article>)}
-        </div>
+        <details><summary>Ver detalle técnico de warnings y errores</summary><ImportIssues tenantId={tenantId} importId={importId} /></details>
       </section>
     </>
   );
@@ -193,14 +165,4 @@ function Severity({ label, value, kind }: { label: string; value: number; kind: 
 
 function formatDate(value: string | null) {
   return value ? new Intl.DateTimeFormat("es", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "No reportado";
-}
-
-function formatWindow(from: string | null, to: string | null) {
-  if (!from && !to) return "No reportada";
-  return `${formatDate(from)} — ${formatDate(to)}`;
-}
-
-function formatRange(minimum: string | number | null, maximum: string | number | null) {
-  if (minimum === null && maximum === null) return "No reportado";
-  return minimum === maximum ? String(minimum) : `${minimum ?? "?"}–${maximum ?? "?"}`;
 }
