@@ -578,6 +578,40 @@ export type ProcessImportResult = {
   replay: boolean;
 };
 
+export type ClassificationReview = {
+  id: string;
+  import_id: string;
+  source_instance_id: string;
+  source_definition_key: string;
+  source_definition_name: string;
+  proposed_classification: "REVIEW_REQUIRED";
+  final_classification: "ACTIONABLE" | "INFORMATIONAL" | null;
+  source_record_count: number;
+  decided_by_principal_id: string | null;
+  decided_at: string | null;
+  decision_reason: string | null;
+  correlation_id: string | null;
+  version_no: number;
+};
+
+export type ClassificationReviewList = {
+  import_id: string;
+  batch_state: string;
+  batch_version_no: number;
+  pending_count: number;
+  items: ClassificationReview[];
+};
+
+export type ClassificationReviewResolution = {
+  import_id: string;
+  batch_state: string;
+  batch_version_no: number;
+  pending_count: number;
+  review: ClassificationReview;
+  snapshot_id: string | null;
+  replay: boolean;
+};
+
 export type TechnicalPreview = {
   import_id: string;
   state: string;

@@ -20,6 +20,7 @@ class BatchState(StrEnum):
     PARSED = "PARSED"
     VALIDATING = "VALIDATING"
     VALIDATED = "VALIDATED"
+    AWAITING_CLASSIFICATION_REVIEW = "AWAITING_CLASSIFICATION_REVIEW"
     TECHNICAL_PREVIEW_READY = "TECHNICAL_PREVIEW_READY"
     RESOLVING_ASSETS = "RESOLVING_ASSETS"
     ASSET_RESOLUTION_COMPLETED = "ASSET_RESOLUTION_COMPLETED"
@@ -147,6 +148,7 @@ CANCELLABLE_BATCH_STATES = frozenset(
         BatchState.PROFILED,
         BatchState.AWAITING_MAPPING,
         BatchState.VALIDATED,
+        BatchState.AWAITING_CLASSIFICATION_REVIEW,
         BatchState.TECHNICAL_PREVIEW_READY,
         BatchState.ASSET_RESOLUTION_COMPLETED,
         BatchState.HISTORICAL_COMPARISON_READY,
@@ -192,10 +194,17 @@ ALLOWED_BATCH_TRANSITIONS: dict[BatchState, frozenset[BatchState]] = {
     BatchState.VALIDATING: frozenset({BatchState.VALIDATED, BatchState.FAILED_BEFORE_PUBLISH}),
     BatchState.VALIDATED: frozenset(
         {
+            BatchState.AWAITING_CLASSIFICATION_REVIEW,
             BatchState.TECHNICAL_PREVIEW_READY,
             BatchState.RESOLVING_ASSETS,
             BatchState.READY_TO_PUBLISH,
             BatchState.COMPLETED_WITH_QUARANTINE,
+            BatchState.CANCELLED_BEFORE_PUBLISH,
+        }
+    ),
+    BatchState.AWAITING_CLASSIFICATION_REVIEW: frozenset(
+        {
+            BatchState.TECHNICAL_PREVIEW_READY,
             BatchState.CANCELLED_BEFORE_PUBLISH,
         }
     ),

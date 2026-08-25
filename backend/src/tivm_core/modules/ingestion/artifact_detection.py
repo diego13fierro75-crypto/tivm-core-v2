@@ -12,10 +12,15 @@ from uuid import UUID
 from xml.etree import ElementTree as ET
 
 from tivm_core.modules.ingestion.greenbone_gvm_xml import GreenboneXmlError, reject_unsafe_xml
+from tivm_core.modules.ingestion.persistent_pentest_occurrence_csv import (
+    detect_persistent_pentest_csv_encoding,
+)
 from tivm_core.modules.ingestion.tenable_nessus_csv import detect_tenable_csv_encoding
 from tivm_core.modules.source_management.builtin import (
     GREENBONE_GVM_XML_SOURCE_CODE,
     GREENBONE_GVM_XML_SOURCE_CONTRACT_ID,
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_SOURCE_CODE,
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_SOURCE_CONTRACT_ID,
     TENABLE_NESSUS_CSV_SOURCE_CODE,
     TENABLE_NESSUS_CSV_SOURCE_CONTRACT_ID,
     TIVM_JSON_SOURCE_CODE,
@@ -286,6 +291,17 @@ def _detect_csv(path: Path) -> DetectionResult | None:
         raw = path.read_bytes()
     except OSError:
         return None
+    persistent_encoding = detect_persistent_pentest_csv_encoding(raw)
+    if persistent_encoding is not None:
+        return DetectionResult(
+            "CSV",
+            "text/csv",
+            "KNOWN_CONTRACT",
+            profile_key=PERSISTENT_PENTEST_OCCURRENCE_CSV_SOURCE_CODE,
+            profile_version="1",
+            source_contract_id=PERSISTENT_PENTEST_OCCURRENCE_CSV_SOURCE_CONTRACT_ID,
+            warnings=(f"CSV_ENCODING_{persistent_encoding}",),
+        )
     tenable_encoding = detect_tenable_csv_encoding(raw)
     if tenable_encoding is not None:
         return DetectionResult(

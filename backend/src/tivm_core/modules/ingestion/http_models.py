@@ -525,6 +525,47 @@ class PrepareHistoricalComparisonRequest(StrictModel):
     expected_version: int = Field(ge=1)
 
 
+class ClassificationReviewItemResponse(StrictModel):
+    id: UUID
+    import_id: UUID
+    source_instance_id: UUID
+    source_definition_key: str
+    source_definition_name: str
+    proposed_classification: str
+    final_classification: str | None
+    source_record_count: int
+    decided_by_principal_id: UUID | None
+    decided_at: datetime | None
+    decision_reason: str | None
+    correlation_id: UUID | None
+    version_no: int
+
+
+class ClassificationReviewListResponse(StrictModel):
+    import_id: UUID
+    batch_state: str
+    batch_version_no: int
+    pending_count: int
+    items: tuple[ClassificationReviewItemResponse, ...]
+
+
+class ResolveClassificationReviewRequest(StrictModel):
+    final_classification: str = Field(pattern="^(ACTIONABLE|INFORMATIONAL)$")
+    reason: str = Field(min_length=1, max_length=1000)
+    expected_batch_version: int = Field(ge=1)
+    expected_review_version: int = Field(ge=1)
+
+
+class ResolveClassificationReviewResponse(StrictModel):
+    import_id: UUID
+    batch_state: str
+    batch_version_no: int
+    pending_count: int
+    review: ClassificationReviewItemResponse
+    snapshot_id: UUID | None
+    replay: bool
+
+
 class HistoricalComparisonCountsResponse(StrictModel):
     total: int
     new: int

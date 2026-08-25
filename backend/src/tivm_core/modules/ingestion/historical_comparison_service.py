@@ -11,6 +11,11 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
+from tivm_core.modules.ingestion.classification_review_service import (
+    classification_for_record,
+    pending_review_count,
+    resolved_classifications,
+)
 from tivm_core.modules.ingestion.fingerprints import fingerprint_payload
 from tivm_core.modules.ingestion.models import (
     HistoricalComparison,
@@ -230,17 +235,45 @@ def _existing_source_observation(
     access: TenantAccessContext,
     authority: _SourceAuthority,
     record: StagingRecord,
-) -> Observation | None:
-    if record.source_record_fingerprint is None:
-        return None
-    return session.scalar(
-        sa.select(Observation).where(
-            Observation.tenant_id == access.tenant_id,
-            Observation.source_system == authority.source_code,
-            Observation.source_namespace == authority.instance.namespace,
-            Observation.source_record_fingerprint == record.source_record_fingerprint,
+    source_occurrence_id: str | None,
+) -> tuple[Observation | None, bool]:
+    if source_occurrence_id is not None:
+        return (
+            session.scalar(
+                sa.select(Observation).where(
+                    Observation.tenant_id == access.tenant_id,
+                    Observation.source_instance_id == authority.instance.id,
+                    Observation.source_namespace == authority.instance.namespace,
+                    Observation.source_occurrence_id == source_occurrence_id,
+                )
+            ),
+            True,
         )
+    if record.source_record_fingerprint is None:
+        return None, False
+    return (
+        session.scalar(
+            sa.select(Observation).where(
+                Observation.tenant_id == access.tenant_id,
+                Observation.source_system == authority.source_code,
+                Observation.source_namespace == authority.instance.namespace,
+                Observation.source_record_fingerprint == record.source_record_fingerprint,
+            )
+        ),
+        False,
     )
+
+
+def _chronological_record_key(record: StagingRecord) -> tuple[datetime, int]:
+    observed = record.normalized_payload.get("observed_at")
+    value = observed.get("value") if isinstance(observed, dict) else None
+    try:
+        parsed = datetime.fromisoformat(value) if isinstance(value, str) else datetime.max
+    except ValueError:
+        parsed = datetime.max
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed, record.record_sequence
 
 
 def prepare_historical_comparison(
@@ -297,15 +330,20 @@ def prepare_historical_comparison(
         raise InvalidBatchTransition("import is not ready for historical comparison")
     if batch.version_no != expected_version:
         raise IngestionVersionConflict("import version is stale")
+    if pending_review_count(session, access, import_id):
+        raise InvalidBatchTransition("classification reviews must be resolved before comparison")
     if len(records) != snapshot.total_records:
         raise InvalidBatchTransition("snapshot record accounting changed")
 
     prepared: list[dict[str, object]] = []
+    classification_decisions = resolved_classifications(session, access, batch.id)
     seen_identity: dict[bytes, tuple[UUID, set[bytes], Finding | None]] = {}
+    seen_occurrence: dict[str, UUID] = {}
     matched_assets: set[UUID] = set()
-    for record in records:
+    for record in sorted(records, key=_chronological_record_key):
         payload = record.normalized_payload
-        informational = payload.get("finding_type_candidate") == "INFORMATIONAL"
+        classification = classification_for_record(record, classification_decisions)
+        informational = classification == "INFORMATIONAL"
         result = ComparisonResult.NOT_PROCESSABLE
         reason: str | None = None
         identity_key: bytes | None = None
@@ -314,6 +352,7 @@ def prepare_historical_comparison(
         existing_observation: Observation | None = None
         duplicate_of: UUID | None = None
         consolidated_into: UUID | None = None
+        planned_from: UUID | None = None
 
         if record.validation_state == ValidationState.INVALID:
             result = (
@@ -337,7 +376,10 @@ def prepare_historical_comparison(
             matched_assets.add(record.resolved_asset_id)
             try:
                 mapped = staging_record_to_observation_input(
-                    record, authority=authority, snapshot=snapshot
+                    record,
+                    authority=authority,
+                    snapshot=snapshot,
+                    classification_override=classification,
                 )
                 identity_key = historical_identity_key(access, mapped.item)
                 identity_version = historical_identity_version(mapped.item)
@@ -351,11 +393,14 @@ def prepare_historical_comparison(
             elif identity_key is None:
                 reason = "HISTORICAL_IDENTITY_INSUFFICIENT"
             else:
-                existing_observation = _existing_source_observation(
-                    session, access, authority, record
+                source_occurrence_id = mapped.item.source_occurrence_id
+                existing_observation, strong_replay = _existing_source_observation(
+                    session, access, authority, record, source_occurrence_id
                 )
                 if existing_observation is not None:
-                    if existing_observation.evidence_sha256 == mapped.item.evidence_sha256:
+                    if strong_replay or (
+                        existing_observation.evidence_sha256 == mapped.item.evidence_sha256
+                    ):
                         result = ComparisonResult.DUPLICATE
                         finding = (
                             session.scalar(
@@ -372,14 +417,28 @@ def prepare_historical_comparison(
                         identity_key = None
                         existing_observation = None
                         reason = "SOURCE_RECORD_CONFLICT"
+                elif source_occurrence_id is not None and source_occurrence_id in seen_occurrence:
+                    result = ComparisonResult.DUPLICATE
+                    duplicate_of = seen_occurrence[source_occurrence_id]
+                    reason = "SOURCE_OCCURRENCE_REPLAY_WITHIN_IMPORT"
                 elif identity_key in seen_identity:
                     original_id, evidence_hashes, original_finding = seen_identity[identity_key]
                     identity_context = payload.get("source_identity_context")
-                    aggregate_variants = (
-                        isinstance(identity_context, dict)
-                        and identity_context.get("evidence_aggregation") == "WITHIN_FINDING"
+                    aggregation = (
+                        identity_context.get("evidence_aggregation")
+                        if isinstance(identity_context, dict)
+                        else None
                     )
-                    if aggregate_variants and mapped.item.evidence_sha256 not in evidence_hashes:
+                    if aggregation == "HISTORICAL_OCCURRENCES":
+                        result = ComparisonResult.REOBSERVED
+                        finding = original_finding
+                        planned_from = original_id if original_finding is None else None
+                        evidence_hashes.add(mapped.item.evidence_sha256)
+                        reason = "HISTORICAL_REOBSERVATION_WITHIN_IMPORT"
+                    elif (
+                        aggregation == "WITHIN_FINDING"
+                        and mapped.item.evidence_sha256 not in evidence_hashes
+                    ):
                         result = ComparisonResult.EVIDENCE_VARIANT
                         consolidated_into = original_id
                         finding = original_finding
@@ -409,6 +468,8 @@ def prepare_historical_comparison(
                         {mapped.item.evidence_sha256},
                         finding,
                     )
+                if source_occurrence_id is not None:
+                    seen_occurrence.setdefault(source_occurrence_id, record.id)
 
         prepared.append(
             {
@@ -421,6 +482,7 @@ def prepare_historical_comparison(
                 "observation": existing_observation,
                 "duplicate_of": duplicate_of,
                 "consolidated_into": consolidated_into,
+                "planned_from": planned_from,
                 "reason": reason,
             }
         )
@@ -464,6 +526,11 @@ def prepare_historical_comparison(
                     "consolidated_into_staging_record_id": (
                         str(item["consolidated_into"])
                         if isinstance(item["consolidated_into"], UUID)
+                        else None
+                    ),
+                    "planned_from_staging_record_id": (
+                        str(item["planned_from"])
+                        if isinstance(item["planned_from"], UUID)
                         else None
                     ),
                     "reason": item["reason"],
@@ -546,6 +613,7 @@ def prepare_historical_comparison(
                 ),
                 duplicate_of_staging_record_id=item["duplicate_of"],
                 consolidated_into_staging_record_id=item["consolidated_into"],
+                planned_from_staging_record_id=item["planned_from"],
                 reason_code=item["reason"],
             )
         )
@@ -644,6 +712,8 @@ def approve_import(
         raise InvalidBatchTransition("import is not ready for approval")
     if batch.version_no != expected_version:
         raise IngestionVersionConflict("import version is stale")
+    if pending_review_count(session, access, import_id):
+        raise InvalidBatchTransition("classification reviews must be resolved before approval")
     snapshot = session.scalar(
         sa.select(TechnicalSnapshot).where(
             TechnicalSnapshot.tenant_id == access.tenant_id,

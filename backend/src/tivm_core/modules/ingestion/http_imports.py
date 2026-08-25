@@ -25,6 +25,7 @@ from tivm_core.modules.iam.http_tenants import require_capability
 from tivm_core.modules.iam.tenant_access import TenantAccessContext, record_platform_action
 from tivm_core.modules.ingestion import (
     asset_resolution_service,
+    classification_review_service,
     historical_comparison_service,
     import_act_service,
     intake_service,
@@ -46,6 +47,8 @@ from tivm_core.modules.ingestion.http_models import (
     AssetResolutionCountsResponse,
     AssetResolutionRecordResponse,
     CancelImportRequest,
+    ClassificationReviewItemResponse,
+    ClassificationReviewListResponse,
     CreateDefaultImportSourceRequest,
     HistoricalComparisonCountsResponse,
     HistoricalComparisonRecordResponse,
@@ -77,6 +80,8 @@ from tivm_core.modules.ingestion.http_models import (
     PublishImportResponse,
     ResolveAssetsRequest,
     ResolveAssetsResponse,
+    ResolveClassificationReviewRequest,
+    ResolveClassificationReviewResponse,
     RetireMappingRequest,
     SaveTenantMappingRequest,
     ScannerReportAssetResponse,
@@ -1030,6 +1035,72 @@ def process_import(
         parser_run_id=(result.parser_run.id if result.parser_run is not None else None),
         parser_state=(result.parser_run.state if result.parser_run is not None else None),
         safe_error_code=result.safe_error_code,
+        replay=result.replay,
+    )
+
+
+@router.get(
+    "/imports/{import_id}/classification-reviews",
+    response_model=ClassificationReviewListResponse,
+)
+def classification_reviews(
+    import_id: UUID,
+    response: Response,
+    db: DatabaseSession,
+    access: ReadAccess,
+) -> ClassificationReviewListResponse:
+    try:
+        result = classification_review_service.list_classification_reviews(db, access, import_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return ClassificationReviewListResponse(
+        import_id=result.import_id,
+        batch_state=result.batch_state,
+        batch_version_no=result.batch_version_no,
+        pending_count=result.pending_count,
+        items=tuple(
+            ClassificationReviewItemResponse.model_validate(item, from_attributes=True)
+            for item in result.items
+        ),
+    )
+
+
+@router.put(
+    "/imports/{import_id}/classification-reviews/{review_id}",
+    response_model=ResolveClassificationReviewResponse,
+)
+def resolve_classification_review(
+    import_id: UUID,
+    review_id: UUID,
+    payload: ResolveClassificationReviewRequest,
+    response: Response,
+    db: DatabaseSession,
+    access: PublishAccess,
+    correlation_id: CorrelationId,
+) -> ResolveClassificationReviewResponse:
+    try:
+        result = classification_review_service.resolve_classification_review(
+            db,
+            access,
+            import_id=import_id,
+            review_id=review_id,
+            final_classification=payload.final_classification,
+            reason=payload.reason,
+            expected_batch_version=payload.expected_batch_version,
+            expected_review_version=payload.expected_review_version,
+            correlation_id=correlation_id,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return ResolveClassificationReviewResponse(
+        import_id=result.batch.id,
+        batch_state=result.batch.state,
+        batch_version_no=result.batch.version_no,
+        pending_count=result.pending_count,
+        review=ClassificationReviewItemResponse.model_validate(result.review, from_attributes=True),
+        snapshot_id=result.snapshot.id if result.snapshot is not None else None,
         replay=result.replay,
     )
 

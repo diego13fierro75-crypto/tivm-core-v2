@@ -11,6 +11,10 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
+from tivm_core.modules.ingestion.classification_review_service import (
+    classification_for_record,
+    resolved_classifications,
+)
 from tivm_core.modules.ingestion.fingerprints import fingerprint_payload
 from tivm_core.modules.ingestion.models import (
     HistoricalComparison,
@@ -240,7 +244,7 @@ def _source_identity_context(payload: dict[str, object]) -> SourceIdentityContex
         or raw.get("kind") != "SOURCE_REFERENCE_SET"
         or not isinstance(raw.get("policy_key"), str)
         or raw.get("normalization_version") != 1
-        or raw.get("evidence_aggregation") != "WITHIN_FINDING"
+        or raw.get("evidence_aggregation") not in {"WITHIN_FINDING", "HISTORICAL_OCCURRENCES"}
         or not isinstance(raw.get("references"), list)
     ):
         raise InvalidIngestionInput("validated source identity context is invalid")
@@ -264,7 +268,7 @@ def _source_identity_context(payload: dict[str, object]) -> SourceIdentityContex
         policy_key=raw["policy_key"],
         normalization_version=1,
         references=tuple(references),
-        evidence_aggregation="WITHIN_FINDING",
+        evidence_aggregation=raw["evidence_aggregation"],
     )
 
 
@@ -273,6 +277,7 @@ def staging_record_to_observation_input(
     *,
     authority: _SourceAuthority,
     snapshot: TechnicalSnapshot | None = None,
+    classification_override: str | None = None,
 ) -> _MappedObservation:
     """Mapea solo datos validados; tenant y autoridad se obtienen de relaciones persistentes."""
     payload = record.normalized_payload
@@ -284,13 +289,15 @@ def staging_record_to_observation_input(
     if record.resolved_asset_id is None:
         raise InvalidBatchTransition("ready record has no resolved asset")
 
-    finding_type_raw = payload.get("finding_type_candidate")
+    finding_type_raw = classification_override or payload.get("finding_type_candidate")
     severity_raw = payload.get("normalized_technical_severity_candidate")
     try:
         finding_type = FindingType(finding_type_raw) if finding_type_raw is not None else None
         severity = TechnicalSeverity(severity_raw) if severity_raw is not None else None
     except ValueError as exc:
         raise InvalidIngestionInput("validated classification is invalid") from exc
+    if finding_type is FindingType.INFORMATIONAL:
+        severity = None
 
     evidence_payload = _present(payload, "evidence_payload")
     if evidence_payload is not None and not isinstance(evidence_payload, dict):
@@ -496,6 +503,15 @@ def _publication_scope(
     )
     if len(entries) != comparison.total_records:
         raise InvalidBatchTransition("approved comparison accounting changed")
+    entries = tuple(
+        sorted(
+            entries,
+            key=lambda entry: (
+                entry.planned_from_staging_record_id is not None,
+                entry.record_sequence,
+            ),
+        )
+    )
     return comparison, approval, snapshot, entries
 
 
@@ -527,17 +543,15 @@ def _finding_for_identity(
     mapped: _MappedObservation,
     identity_key: bytes,
 ) -> Finding | None:
-    return session.scalar(
-        sa.select(Finding)
-        .where(
-            Finding.tenant_id == access.tenant_id,
-            Finding.asset_id == record.resolved_asset_id,
-            Finding.finding_type == mapped.item.normalized_finding_type.value,
-            Finding.deduplication_version == historical_identity_version(mapped.item),
-            Finding.deduplication_key == identity_key,
-        )
-        .with_for_update()
+    query = sa.select(Finding).where(
+        Finding.tenant_id == access.tenant_id,
+        Finding.asset_id == record.resolved_asset_id,
+        Finding.deduplication_version == historical_identity_version(mapped.item),
+        Finding.deduplication_key == identity_key,
     )
+    if mapped.item.source_identity_context is None:
+        query = query.where(Finding.finding_type == mapped.item.normalized_finding_type.value)
+    return session.scalar(query.with_for_update())
 
 
 def _verify_history_unchanged(
@@ -547,6 +561,7 @@ def _verify_history_unchanged(
     snapshot: TechnicalSnapshot,
     records_by_id: dict[UUID, StagingRecord],
     entries: tuple[HistoricalComparisonRecord, ...],
+    classification_decisions: dict[str, str],
 ) -> dict[UUID, _MappedObservation]:
     keys = sorted(
         {
@@ -564,13 +579,19 @@ def _verify_history_unchanged(
             {"identity": f"finding-dedup:{access.tenant_id}:{key.hex()}"},
         )
     mapped_by_record: dict[UUID, _MappedObservation] = {}
+    entries_by_record = {entry.staging_record_id: entry for entry in entries}
     for entry in entries:
         if entry.result not in {"NEW", "REOBSERVED", "EVIDENCE_VARIANT"}:
             continue
         record = records_by_id.get(entry.staging_record_id)
         if record is None:
             raise InvalidBatchTransition("approved staging record is missing")
-        mapped = staging_record_to_observation_input(record, authority=authority, snapshot=snapshot)
+        mapped = staging_record_to_observation_input(
+            record,
+            authority=authority,
+            snapshot=snapshot,
+            classification_override=classification_for_record(record, classification_decisions),
+        )
         key = historical_identity_key(access, mapped.item)
         if (
             key is None
@@ -581,12 +602,22 @@ def _verify_history_unchanged(
         finding = _finding_for_identity(session, access, record, mapped, key)
         if entry.result == "NEW" and finding is not None:
             raise InvalidBatchTransition("historical state changed after comparison")
-        if entry.result == "REOBSERVED" and (
-            finding is None
-            or finding.id != entry.matched_finding_id
-            or finding.version_no != entry.matched_finding_version
-        ):
-            raise InvalidBatchTransition("historical state changed after comparison")
+        if entry.result == "REOBSERVED":
+            if entry.planned_from_staging_record_id is not None:
+                root = entries_by_record.get(entry.planned_from_staging_record_id)
+                if (
+                    finding is not None
+                    or root is None
+                    or root.result != "NEW"
+                    or root.historical_identity_key != entry.historical_identity_key
+                ):
+                    raise InvalidBatchTransition("planned historical identity changed")
+            elif (
+                finding is None
+                or finding.id != entry.matched_finding_id
+                or finding.version_no != entry.matched_finding_version
+            ):
+                raise InvalidBatchTransition("historical state changed after comparison")
         if entry.result == "EVIDENCE_VARIANT" and (
             (entry.matched_finding_id is None and finding is not None)
             or (
@@ -706,8 +737,15 @@ def publish_import(
     if len(records) != comparison.total_records:
         raise InvalidBatchTransition("approved record accounting changed")
 
+    classification_decisions = resolved_classifications(session, access, batch.id)
     mapped_by_record = _verify_history_unchanged(
-        session, access, authority, snapshot, records_by_id, entries
+        session,
+        access,
+        authority,
+        snapshot,
+        records_by_id,
+        entries,
+        classification_decisions,
     )
     now = datetime.now(UTC)
     transition_batch(session, access, batch_id=batch.id, new_state=BatchState.PUBLISHING, now=now)
@@ -740,8 +778,14 @@ def publish_import(
                 raise InvalidIngestionInput("canonical publication input is invalid") from exc
             if canonical.status is not PublicationStatus.PUBLISHED or canonical.finding is None:
                 raise InvalidBatchTransition("approved canonical result changed")
-            if entry.result == "REOBSERVED" and canonical.finding.id != entry.matched_finding_id:
-                raise InvalidBatchTransition("approved finding identity changed")
+            if entry.result == "REOBSERVED":
+                expected_finding_id = entry.matched_finding_id
+                if entry.planned_from_staging_record_id is not None:
+                    expected_finding_id = published_finding_by_record.get(
+                        entry.planned_from_staging_record_id
+                    )
+                if expected_finding_id is None or canonical.finding.id != expected_finding_id:
+                    raise InvalidBatchTransition("approved finding identity changed")
             if entry.result == "EVIDENCE_VARIANT":
                 original_finding_id = published_finding_by_record.get(
                     entry.consolidated_into_staging_record_id

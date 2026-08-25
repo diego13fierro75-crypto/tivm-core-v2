@@ -855,6 +855,97 @@ class StagingIssue(Base):
     )
 
 
+class ClassificationReview(Base):
+    """Decisión humana por definición fuente dentro de una importación."""
+
+    __tablename__ = "classification_reviews"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_classification_reviews"),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "batch_id"],
+            ["ingestion.import_batches.tenant_id", "ingestion.import_batches.id"],
+            name="fk_classification_reviews_tenant_batch",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "source_instance_id"],
+            ["source.source_instances.tenant_id", "source.source_instances.id"],
+            name="fk_classification_reviews_tenant_source_instance",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["decided_by_principal_id"],
+            ["iam.principals.id"],
+            name="fk_classification_reviews_decided_by_principal",
+            ondelete="RESTRICT",
+        ),
+        sa.UniqueConstraint("tenant_id", "id", name="uq_classification_reviews_tenant_id"),
+        sa.UniqueConstraint(
+            "tenant_id",
+            "batch_id",
+            "source_instance_id",
+            "source_definition_key",
+            name="uq_classification_reviews_definition",
+        ),
+        sa.CheckConstraint(
+            "char_length(btrim(source_definition_key)) BETWEEN 1 AND 128",
+            name="definition_key",
+        ),
+        sa.CheckConstraint(
+            "char_length(btrim(source_definition_name)) BETWEEN 1 AND 1000",
+            name="definition_name",
+        ),
+        sa.CheckConstraint(
+            "proposed_classification='REVIEW_REQUIRED'",
+            name="proposed_classification",
+        ),
+        sa.CheckConstraint(
+            "final_classification IS NULL OR "
+            "final_classification IN ('ACTIONABLE','INFORMATIONAL')",
+            name="final_classification",
+        ),
+        sa.CheckConstraint(
+            "(final_classification IS NULL AND decided_by_principal_id IS NULL "
+            "AND decided_at IS NULL AND decision_reason IS NULL AND correlation_id IS NULL) OR "
+            "(final_classification IS NOT NULL AND decided_by_principal_id IS NOT NULL "
+            "AND decided_at IS NOT NULL "
+            "AND char_length(btrim(decision_reason)) BETWEEN 1 AND 1000 "
+            "AND correlation_id IS NOT NULL)",
+            name="decision_shape",
+        ),
+        sa.CheckConstraint("version_no>=1", name="version_no"),
+        sa.Index(
+            "ix_classification_reviews_tenant_batch_pending",
+            "tenant_id",
+            "batch_id",
+            "source_definition_key",
+            postgresql_where=sa.text("final_classification IS NULL"),
+        ),
+        {"schema": "ingestion"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    source_instance_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    source_definition_key: Mapped[str] = mapped_column(sa.String(128), nullable=False)
+    source_definition_name: Mapped[str] = mapped_column(sa.String(1000), nullable=False)
+    proposed_classification: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    final_classification: Mapped[str | None] = mapped_column(sa.String(16))
+    decided_by_principal_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    decided_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    decision_reason: Mapped[str | None] = mapped_column(sa.String(1000))
+    correlation_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+    version_no: Mapped[int] = mapped_column(
+        sa.BigInteger, server_default=sa.text("1"), nullable=False
+    )
+
+
 class CommandReceipt(Base):
     __tablename__ = "command_receipts"
     __table_args__ = (
@@ -1488,6 +1579,16 @@ class HistoricalComparisonRecord(Base):
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
+            ["tenant_id", "planned_from_staging_record_id", "batch_id"],
+            [
+                "ingestion.staging_records.tenant_id",
+                "ingestion.staging_records.id",
+                "ingestion.staging_records.batch_id",
+            ],
+            name="fk_historical_comparison_records_planned_from",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
             ["tenant_id", "matched_finding_id"],
             ["finding.findings.tenant_id", "finding.findings.id"],
             name="fk_historical_comparison_records_finding",
@@ -1524,27 +1625,34 @@ class HistoricalComparisonRecord(Base):
             "AND historical_identity_version IS NOT NULL AND matched_finding_id IS NULL "
             "AND matched_finding_version IS NULL AND matched_observation_id IS NULL "
             "AND duplicate_of_staging_record_id IS NULL "
-            "AND consolidated_into_staging_record_id IS NULL) OR "
+            "AND consolidated_into_staging_record_id IS NULL "
+            "AND planned_from_staging_record_id IS NULL) OR "
             "(result='REOBSERVED' AND historical_identity_key IS NOT NULL "
-            "AND historical_identity_version IS NOT NULL AND matched_finding_id IS NOT NULL "
-            "AND matched_finding_version>=1 AND matched_observation_id IS NULL "
+            "AND historical_identity_version IS NOT NULL AND matched_observation_id IS NULL "
             "AND duplicate_of_staging_record_id IS NULL "
-            "AND consolidated_into_staging_record_id IS NULL) OR "
+            "AND consolidated_into_staging_record_id IS NULL "
+            "AND ((matched_finding_id IS NOT NULL AND matched_finding_version>=1 "
+            "AND planned_from_staging_record_id IS NULL) OR "
+            "(matched_finding_id IS NULL AND matched_finding_version IS NULL "
+            "AND planned_from_staging_record_id IS NOT NULL))) OR "
             "(result='DUPLICATE' AND historical_identity_key IS NOT NULL "
             "AND historical_identity_version IS NOT NULL "
             "AND num_nonnulls(matched_observation_id,duplicate_of_staging_record_id)=1 "
-            "AND consolidated_into_staging_record_id IS NULL) OR "
+            "AND consolidated_into_staging_record_id IS NULL "
+            "AND planned_from_staging_record_id IS NULL) OR "
             "(result='EVIDENCE_VARIANT' AND historical_identity_key IS NOT NULL "
             "AND historical_identity_version IS NOT NULL "
             "AND matched_observation_id IS NULL AND duplicate_of_staging_record_id IS NULL "
             "AND consolidated_into_staging_record_id IS NOT NULL "
             "AND ((matched_finding_id IS NULL AND matched_finding_version IS NULL) OR "
-            "(matched_finding_id IS NOT NULL AND matched_finding_version>=1))) OR "
+            "(matched_finding_id IS NOT NULL AND matched_finding_version>=1)) "
+            "AND planned_from_staging_record_id IS NULL) OR "
             "(result IN ('REJECTED','NOT_PROCESSABLE') "
             "AND historical_identity_key IS NULL AND historical_identity_version IS NULL "
             "AND matched_finding_id IS NULL AND matched_finding_version IS NULL "
             "AND matched_observation_id IS NULL AND duplicate_of_staging_record_id IS NULL "
-            "AND consolidated_into_staging_record_id IS NULL)",
+            "AND consolidated_into_staging_record_id IS NULL "
+            "AND planned_from_staging_record_id IS NULL)",
             name="result_shape",
         ),
         sa.Index(
@@ -1578,6 +1686,9 @@ class HistoricalComparisonRecord(Base):
         PostgreSQLUUID(as_uuid=True)
     )
     consolidated_into_staging_record_id: Mapped[UUID | None] = mapped_column(
+        PostgreSQLUUID(as_uuid=True)
+    )
+    planned_from_staging_record_id: Mapped[UUID | None] = mapped_column(
         PostgreSQLUUID(as_uuid=True)
     )
     reason_code: Mapped[str | None] = mapped_column(sa.String(100))

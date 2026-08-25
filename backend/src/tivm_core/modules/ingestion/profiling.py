@@ -16,6 +16,9 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from tivm_core.modules.ingestion.fingerprints import fingerprint_payload
+from tivm_core.modules.ingestion.persistent_pentest_occurrence_csv import (
+    detect_persistent_pentest_csv_encoding,
+)
 from tivm_core.modules.ingestion.tenable_nessus_csv import detect_tenable_csv_encoding
 
 PROFILER_KEY = "tivm-import-profiler"
@@ -434,10 +437,13 @@ def profile_csv(content: bytes) -> ProfileDocument:
     try:
         decoded = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        if detect_tenable_csv_encoding(content) != "WINDOWS-1252":
+        if (
+            detect_tenable_csv_encoding(content) != "WINDOWS-1252"
+            and detect_persistent_pentest_csv_encoding(content) != "WINDOWS-1252"
+        ):
             raise ProfilingError(
                 "CSV_ENCODING_NOT_SUPPORTED",
-                "CSV must use UTF-8, except for a signed Tenable Windows-1252 export.",
+                "CSV must use UTF-8, except for a signed Windows-1252 contract.",
             ) from exc
         decoded = content.decode("cp1252")
     if not decoded or "\x00" in decoded:

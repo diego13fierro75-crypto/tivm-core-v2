@@ -183,7 +183,7 @@ def test_command_uses_one_migrator_transaction_and_no_endpoint() -> None:
     source = COMMAND_FILE.read_text(encoding="utf-8")
     assert source.count("with engine.begin() as connection") == 1
     assert "create_migration_engine" in source
-    assert REQUIRED_DATABASE_REVISION == "20260824_0028"
+    assert REQUIRED_DATABASE_REVISION == "20260824_0029"
     assert "REQUIRED_DATABASE_REVISION" in source
     assert "tivm_core_migrator" in source
     assert "commit(" not in source

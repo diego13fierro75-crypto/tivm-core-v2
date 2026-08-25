@@ -20,6 +20,10 @@ from tivm_core.modules.ingestion.asset_resolution import (
     decide_asset_resolution,
     resolution_input_from_payload,
 )
+from tivm_core.modules.ingestion.classification_review_service import (
+    classification_for_record,
+    resolved_classifications,
+)
 from tivm_core.modules.ingestion.fingerprints import fingerprint_payload
 from tivm_core.modules.ingestion.models import ImportBatch, StagingRecord
 from tivm_core.modules.ingestion.service import (
@@ -140,9 +144,12 @@ class _SourceAuthority:
     source_code: str
 
 
-def _classification_ready(record: StagingRecord) -> bool:
+def _classification_ready(record: StagingRecord, decisions: dict[str, str]) -> bool:
     payload = record.normalized_payload
-    return payload.get("schema_version") != 2 or payload.get("finding_type_candidate") is not None
+    return (
+        payload.get("schema_version") != 2
+        or classification_for_record(record, decisions) is not None
+    )
 
 
 def _load_batch_authority(
@@ -374,10 +381,11 @@ def resolve_import_assets(
     )
     sequence += 1
 
+    classification_decisions = resolved_classifications(session, access, batch.id)
     for record, decision in decisions:
         record.resolution_state = decision.state
         record.resolved_asset_id = decision.resolved_asset_id
-        classification_ready = _classification_ready(record)
+        classification_ready = _classification_ready(record, classification_decisions)
         record.publication_state = (
             PublicationState.READY
             if decision.state is ResolutionState.MATCHED and classification_ready

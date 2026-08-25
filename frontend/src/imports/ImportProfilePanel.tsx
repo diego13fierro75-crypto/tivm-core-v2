@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type {
   ImportIntake,
   ImportAct,
+  ClassificationReviewList,
   HistoricalComparison,
   ImportPublication,
   ImportProfileFieldList,
@@ -17,6 +18,7 @@ import {
   downloadImportAct,
   generateImportAct,
   getHistoricalComparison,
+  getClassificationReviews,
   getTechnicalPreview,
   getImportProfileSummary,
   listImportProfileFields,
@@ -24,6 +26,7 @@ import {
   processImport,
   publishImport,
   resolveImportAssets,
+  resolveClassificationReview,
   startImportProfile,
 } from "./api";
 import { ImportRecordTable } from "./ImportRecordTable";
@@ -37,6 +40,7 @@ type Props = {
 const PROFILED_STATES = new Set([
   "PROFILED",
   "AWAITING_MAPPING",
+  "AWAITING_CLASSIFICATION_REVIEW",
   "TECHNICAL_PREVIEW_READY",
   "ASSET_RESOLUTION_COMPLETED",
   "HISTORICAL_COMPARISON_READY",
@@ -65,6 +69,9 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
   const [summary, setSummary] = useState<ImportProfileSummary | null>(null);
   const [fields, setFields] = useState<ImportProfileFieldList | null>(null);
   const [technicalPreview, setTechnicalPreview] = useState<TechnicalPreview | null>(null);
+  const [classificationReviews, setClassificationReviews] = useState<ClassificationReviewList | null>(null);
+  const [reviewDecisions, setReviewDecisions] = useState<Record<string, "ACTIONABLE" | "INFORMATIONAL">>({});
+  const [reviewReasons, setReviewReasons] = useState<Record<string, string>>({});
   const [comparison, setComparison] = useState<HistoricalComparison | null>(null);
   const [publication, setPublication] = useState<ImportPublication | null>(null);
   const [importAct, setImportAct] = useState<ImportAct | null>(null);
@@ -79,6 +86,20 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
     && intake.source_contract_id !== null
     && intake.source_instance_id !== null;
   const currentStep = importStep(intake.state);
+
+  useEffect(() => {
+    if (intake.state !== "AWAITING_CLASSIFICATION_REVIEW") return;
+    const controller = new AbortController();
+    getClassificationReviews(tenantId, intake.id, controller.signal).then(
+      setClassificationReviews,
+      (caught: unknown) => {
+        if (!(caught instanceof DOMException && caught.name === "AbortError")) {
+          setError("No fue posible consultar las decisiones de clasificación.");
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [tenantId, intake.id, intake.state]);
 
   useEffect(() => {
     if (!PROFILED_STATES.has(intake.state)) return;
@@ -212,6 +233,35 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
     }
   }
 
+  async function resolveReview(reviewId: string, reviewVersion: number) {
+    if (!classificationReviews) return;
+    const reason = reviewReasons[reviewId]?.trim() ?? "";
+    if (!reason) {
+      setError("El motivo de la decisión es obligatorio.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await resolveClassificationReview(
+        tenantId,
+        intake.id,
+        reviewId,
+        reviewDecisions[reviewId] ?? "ACTIONABLE",
+        reason,
+        classificationReviews.batch_version_no,
+        reviewVersion,
+      );
+      setClassificationReviews(await getClassificationReviews(tenantId, intake.id));
+      await onRefresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "No fue posible resolver la clasificación.");
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section className="profile-panel" aria-live="polite">
       <ol className="import-stepper" aria-label="Progreso de importación">
@@ -314,6 +364,40 @@ export function ImportProfilePanel({ intake, onRefresh }: Props) {
         </details>
       ) : null}
 
+      {classificationReviews && intake.state === "AWAITING_CLASSIFICATION_REVIEW" ? (
+        <section className="technical-preview" aria-labelledby="classification-review-title">
+          <div className="section-heading">
+            <div><p className="eyebrow">Decisión dentro del import</p><h3 id="classification-review-title">Clasificación que requiere revisión</h3></div>
+            <span className="status-pill">{classificationReviews.pending_count} pendientes</span>
+          </div>
+          <p className="security-note">La aprobación y la publicación permanecen bloqueadas. Cada decisión se aplica a todos los registros de la misma definición fuente en este import.</p>
+          {classificationReviews.items.map((review) => (
+            <article className="profile-start" key={review.id}>
+              <div>
+                <strong>{review.source_definition_key} · {review.source_definition_name}</strong>
+                <p>{review.source_record_count} registros fuente · propuesta {review.proposed_classification}</p>
+              </div>
+              {review.final_classification ? (
+                <p className="security-note">Resuelta como {review.final_classification}: {review.decision_reason}</p>
+              ) : (
+                <>
+                  <label>Decisión
+                    <select value={reviewDecisions[review.id] ?? "ACTIONABLE"} onChange={(event) => setReviewDecisions((current) => ({ ...current, [review.id]: event.target.value as "ACTIONABLE" | "INFORMATIONAL" }))}>
+                      <option value="ACTIONABLE">ACTIONABLE</option>
+                      <option value="INFORMATIONAL">INFORMATIONAL</option>
+                    </select>
+                  </label>
+                  <label>Motivo obligatorio
+                    <textarea maxLength={1000} value={reviewReasons[review.id] ?? ""} onChange={(event) => setReviewReasons((current) => ({ ...current, [review.id]: event.target.value }))} />
+                  </label>
+                  <button className="button primary" type="button" disabled={busy || !(reviewReasons[review.id]?.trim())} onClick={() => void resolveReview(review.id, review.version_no)}>Guardar decisión</button>
+                </>
+              )}
+            </article>
+          ))}
+        </section>
+      ) : null}
+
       {technicalPreview ? (
         <section className="technical-preview" aria-labelledby="technical-preview-title">
           <div className="section-heading">
@@ -389,6 +473,7 @@ function importStep(state: string) {
   if (state === "HISTORICAL_COMPARISON_READY" || state === "READY_TO_PUBLISH") return 5;
   if (state === "ASSET_RESOLUTION_COMPLETED") return 4;
   if (state === "TECHNICAL_PREVIEW_READY") return 3;
+  if (state === "AWAITING_CLASSIFICATION_REVIEW") return 2;
   if (PROFILED_STATES.has(state) || state === "STORED") return 2;
   return 1;
 }

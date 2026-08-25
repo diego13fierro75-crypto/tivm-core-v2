@@ -11,6 +11,11 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
+from tivm_core.modules.ingestion.classification_review_service import (
+    classification_for_record,
+    create_classification_reviews,
+    resolved_classifications,
+)
 from tivm_core.modules.ingestion.contracts import NormalizedRecordV1, NormalizedRecordV2
 from tivm_core.modules.ingestion.fingerprints import fingerprint_payload
 from tivm_core.modules.ingestion.greenbone_gvm_xml import (
@@ -29,6 +34,10 @@ from tivm_core.modules.ingestion.models import (
     TechnicalSnapshot,
 )
 from tivm_core.modules.ingestion.parser_runs import finish_parser_run, start_parser_run
+from tivm_core.modules.ingestion.persistent_pentest_occurrence_csv import (
+    PersistentPentestCsvError,
+    parse_persistent_pentest_occurrence_csv_v1_content,
+)
 from tivm_core.modules.ingestion.service import (
     CorrelationConflict,
     IngestionNotFound,
@@ -87,6 +96,15 @@ from tivm_core.modules.source_management.builtin import (
     GREENBONE_GVM_XML_SOURCE_CODE,
     GREENBONE_GVM_XML_SOURCE_CONTRACT_ID,
     GREENBONE_GVM_XML_SOURCE_SYSTEM_ID,
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_CONTRACT_DESCRIPTOR_SHA256,
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_MAPPING_DESCRIPTOR_SHA256,
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_MAPPING_VERSION_ID,
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_PARSER_KEY,
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_PARSER_VERSION,
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_SCHEMA_VERSION,
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_SOURCE_CODE,
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_SOURCE_CONTRACT_ID,
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_SOURCE_SYSTEM_ID,
     TENABLE_NESSUS_CSV_CONTRACT_DESCRIPTOR_SHA256,
     TENABLE_NESSUS_CSV_MAPPING_DESCRIPTOR_SHA256,
     TENABLE_NESSUS_CSV_MAPPING_VERSION_ID,
@@ -172,6 +190,18 @@ _REGISTRY = {
         TENABLE_NESSUS_CSV_MAPPING_VERSION_ID,
         TENABLE_NESSUS_CSV_CONTRACT_DESCRIPTOR_SHA256,
         TENABLE_NESSUS_CSV_MAPPING_DESCRIPTOR_SHA256,
+    ),
+    PERSISTENT_PENTEST_OCCURRENCE_CSV_SOURCE_CONTRACT_ID: _KnownContract(
+        PERSISTENT_PENTEST_OCCURRENCE_CSV_SOURCE_CODE,
+        PERSISTENT_PENTEST_OCCURRENCE_CSV_SOURCE_SYSTEM_ID,
+        PERSISTENT_PENTEST_OCCURRENCE_CSV_SOURCE_CONTRACT_ID,
+        "CSV",
+        PERSISTENT_PENTEST_OCCURRENCE_CSV_PARSER_KEY,
+        PERSISTENT_PENTEST_OCCURRENCE_CSV_PARSER_VERSION,
+        PERSISTENT_PENTEST_OCCURRENCE_CSV_SCHEMA_VERSION,
+        PERSISTENT_PENTEST_OCCURRENCE_CSV_MAPPING_VERSION_ID,
+        PERSISTENT_PENTEST_OCCURRENCE_CSV_CONTRACT_DESCRIPTOR_SHA256,
+        PERSISTENT_PENTEST_OCCURRENCE_CSV_MAPPING_DESCRIPTOR_SHA256,
     ),
 }
 
@@ -898,9 +928,32 @@ def process_import(
                 safe_message="Tenable import quality metrics were recorded.",
                 details=asdict(tenable_envelope.metrics),
             )
+        elif (
+            definition is not None
+            and definition.parser_key == PERSISTENT_PENTEST_OCCURRENCE_CSV_PARSER_KEY
+        ):
+            persistent_envelope = parse_persistent_pentest_occurrence_csv_v1_content(
+                content,
+                source_namespace=instance.namespace,
+                maximum_records=maximum_records,
+            )
+            records = persistent_envelope.records
+            _record_envelope_issues(
+                session, access, batch_id=batch.id, issues=persistent_envelope.issues
+            )
+            add_staging_issue(
+                session,
+                access,
+                batch_id=batch.id,
+                phase=IssuePhase.PARSE,
+                issue_code="PERSISTENT_PENTEST_IMPORT_QUALITY",
+                severity=IssueSeverity.INFO,
+                safe_message="Historical occurrence import quality metrics were recorded.",
+                details=asdict(persistent_envelope.metrics),
+            )
         else:  # pragma: no cover - registry is closed above
             raise InvalidIngestionInput("unsupported parser registry entry")
-    except (GreenboneXmlError, JsonTivmError, TenableCsvError) as exc:
+    except (GreenboneXmlError, JsonTivmError, PersistentPentestCsvError, TenableCsvError) as exc:
         return _fail_parser(
             session,
             access,
@@ -967,14 +1020,6 @@ def process_import(
     ):
         raise InvalidBatchTransition("technical record accounting did not reconcile")
     finish_parser_run(session, access, parser_run_id=run.id, state=ParserRunState.SUCCEEDED)
-    snapshot = create_technical_snapshot(
-        session,
-        access,
-        batch=batch,
-        artifact=artifact,
-        profile=profile,
-        parser_run=run,
-    )
     sequence = _transition(
         session,
         access,
@@ -983,6 +1028,47 @@ def process_import(
         sequence=sequence,
         new_state=BatchState.VALIDATED,
         parser_run_id=run.id,
+    )
+    staged_records = tuple(
+        session.scalars(
+            sa.select(StagingRecord)
+            .where(
+                StagingRecord.tenant_id == access.tenant_id,
+                StagingRecord.batch_id == batch.id,
+            )
+            .order_by(StagingRecord.record_sequence)
+        )
+    )
+    reviews = (
+        create_classification_reviews(
+            session,
+            access,
+            batch=batch,
+            source_instance_id=instance.id,
+            records=staged_records,
+        )
+        if definition is not None
+        and definition.parser_key == PERSISTENT_PENTEST_OCCURRENCE_CSV_PARSER_KEY
+        else ()
+    )
+    if reviews:
+        _transition(
+            session,
+            access,
+            batch=batch,
+            correlation_id=correlation_id,
+            sequence=sequence,
+            new_state=BatchState.AWAITING_CLASSIFICATION_REVIEW,
+            parser_run_id=run.id,
+        )
+        return ProcessResult(batch, run, False)
+    snapshot = create_technical_snapshot(
+        session,
+        access,
+        batch=batch,
+        artifact=artifact,
+        profile=profile,
+        parser_run=run,
     )
     _transition(
         session,
@@ -1060,6 +1146,20 @@ def get_technical_preview(
     staging_count, not_processable, informational_count, sensitive_count, sanitized_count = (
         int(value) for value in aggregate
     )
+    decisions = resolved_classifications(session, access, import_id)
+    if decisions:
+        review_records = tuple(
+            session.scalars(
+                sa.select(StagingRecord).where(
+                    StagingRecord.tenant_id == access.tenant_id,
+                    StagingRecord.batch_id == import_id,
+                )
+            )
+        )
+        informational_count = sum(
+            classification_for_record(record, decisions) == "INFORMATIONAL"
+            for record in review_records
+        )
     issue_counts = dict(
         session.execute(
             sa.select(StagingIssue.severity, sa.func.count())

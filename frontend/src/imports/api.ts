@@ -1,6 +1,8 @@
 import { apiGet, apiRaw, buildQuery, jsonHeaders, readCsrfToken } from "../api/client";
 import type {
   AssetResolutionResult,
+  ClassificationReviewList,
+  ClassificationReviewResolution,
   HistoricalComparison,
   ImportApproval,
   ImportAct,
@@ -361,6 +363,47 @@ export function getTechnicalPreview(
     `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/technical-preview`,
     signal,
   );
+}
+
+export function getClassificationReviews(
+  tenantId: string,
+  importId: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<ClassificationReviewList>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/classification-reviews`,
+    signal,
+  );
+}
+
+export async function resolveClassificationReview(
+  tenantId: string,
+  importId: string,
+  reviewId: string,
+  finalClassification: "ACTIONABLE" | "INFORMATIONAL",
+  reason: string,
+  expectedBatchVersion: number,
+  expectedReviewVersion: number,
+): Promise<ClassificationReviewResolution> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(importId)}/classification-reviews/${encodeURIComponent(reviewId)}`,
+    {
+      method: "PUT",
+      headers: jsonHeaders({
+        "X-CSRF-Token": csrf,
+        "X-Correlation-ID": crypto.randomUUID(),
+      }),
+      body: JSON.stringify({
+        final_classification: finalClassification,
+        reason,
+        expected_batch_version: expectedBatchVersion,
+        expected_review_version: expectedReviewVersion,
+      }),
+    },
+  );
+  return (await response.json()) as ClassificationReviewResolution;
 }
 
 export async function resolveImportAssets(

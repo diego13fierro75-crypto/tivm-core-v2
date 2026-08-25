@@ -278,6 +278,8 @@ def _seed_batch(
     affected_resource_fingerprints: tuple[str | None, ...] | None = None,
     source_identity_cves: tuple[str | None, ...] | None = None,
     evidence_keys: tuple[str, ...] | None = None,
+    source_occurrence_ids: tuple[str, ...] | None = None,
+    evidence_aggregation: str = "WITHIN_FINDING",
 ) -> tuple[ImportBatch, TechnicalSnapshot]:
     if affected_resource_fingerprints is not None and len(affected_resource_fingerprints) != len(
         plugins
@@ -287,6 +289,8 @@ def _seed_batch(
         raise ValueError("source identity fixture count must match plugins")
     if evidence_keys is not None and len(evidence_keys) != len(plugins):
         raise ValueError("evidence fixture count must match plugins")
+    if source_occurrence_ids is not None and len(source_occurrence_ids) != len(plugins):
+        raise ValueError("source occurrence fixture count must match plugins")
     now = datetime.now(UTC)
     artifact_hash = _digest(f"artifact-{scan}-{uuid4()}")
     instance_id = case.instance_b if access.tenant_id == case.tenant_b else case.instance_a
@@ -420,7 +424,7 @@ def _seed_batch(
                 "policy_key": "TENABLE_PLUGIN_CVE_PORT_V1",
                 "normalization_version": 1,
                 "references": identity_references,
-                "evidence_aggregation": "WITHIN_FINDING",
+                "evidence_aggregation": evidence_aggregation,
             }
             payload["evidence_sha256"] = _digest(
                 evidence_keys[sequence - 1] if evidence_keys is not None else f"evidence-{sequence}"
@@ -428,6 +432,12 @@ def _seed_batch(
         if sequence in informational_sequences:
             payload["finding_type_candidate"] = "INFORMATIONAL"
             payload["normalized_technical_severity_candidate"] = None
+        occurrence_id = (
+            source_occurrence_ids[sequence - 1]
+            if source_occurrence_ids is not None
+            else f"result-{uuid4()}"
+        )
+        payload["source_occurrence_id"] = _present(occurrence_id)
         record = StagingRecord(
             tenant_id=access.tenant_id,
             batch_id=batch.id,
@@ -435,7 +445,7 @@ def _seed_batch(
             raw_locator={"row": sequence},
             raw_record_sha256=_digest(f"raw-{scan}-{sequence}"),
             source_record_id=f"{scan}-{plugin}-{sequence}",
-            source_occurrence_id=f"result-{uuid4()}",
+            source_occurrence_id=occurrence_id,
             source_record_fingerprint=_digest(f"source-{scan}-{sequence}"),
             normalized_contract_version=(2 if source_identity_cves is not None else 1),
             normalized_payload=payload,
@@ -1053,6 +1063,84 @@ def test_source_contract_aggregates_distinct_evidence_without_inflating_findings
                     .where(Observation.tenant_id == access.tenant_id)
                 )
                 == 4
+            )
+        finally:
+            transaction.rollback()
+
+
+def test_historical_occurrences_reobserve_and_strong_replay(
+    database_engines: tuple[Engine, Engine], historical_case: HistoricalCase
+) -> None:
+    app_engine, _ = database_engines
+    access = _access(historical_case)
+    occurrence_a = f"occurrence-{uuid4()}"
+    occurrence_b = f"occurrence-{uuid4()}"
+
+    with Session(app_engine, expire_on_commit=False) as session:
+        transaction = session.begin()
+        try:
+            set_tenant_context(session.connection(), access.tenant_id)
+            asset = Asset(
+                tenant_id=access.tenant_id,
+                display_name="Historical occurrence asset",
+                created_by_principal_id=access.principal_id,
+                updated_by_principal_id=access.principal_id,
+            )
+            session.add(asset)
+            session.flush()
+            first, _ = _seed_batch(
+                session,
+                historical_case,
+                access,
+                asset.id,
+                scan="historical-occurrences",
+                plugins=("AP-0014", "AP-0014"),
+                observed_at=datetime(2026, 8, 20, tzinfo=UTC),
+                source_identity_cves=(None, None),
+                evidence_keys=("first", "second"),
+                source_occurrence_ids=(occurrence_a, occurrence_b),
+                evidence_aggregation="HISTORICAL_OCCURRENCES",
+            )
+            comparison, _, publication = _compare_approve_publish(session, access, first)
+            assert (
+                comparison.counts.new,
+                comparison.counts.reobserved,
+                comparison.counts.evidence_variant,
+                comparison.counts.duplicate,
+            ) == (1, 1, 0, 0)
+            assert publication.reconciliation.findings_created == 1
+            assert publication.reconciliation.findings_reused == 1
+            assert publication.reconciliation.observations_created == 2
+
+            replay, _ = _seed_batch(
+                session,
+                historical_case,
+                access,
+                asset.id,
+                scan="historical-replay",
+                plugins=("AP-0014",),
+                observed_at=datetime(2026, 8, 21, tzinfo=UTC),
+                source_identity_cves=(None,),
+                evidence_keys=("changed-payload",),
+                source_occurrence_ids=(occurrence_a,),
+                evidence_aggregation="HISTORICAL_OCCURRENCES",
+            )
+            replay_comparison, _, replay_publication = _compare_approve_publish(
+                session, access, replay
+            )
+            assert replay_comparison.counts.duplicate == 1
+            assert replay_comparison.counts.reobserved == 0
+            assert replay_publication.reconciliation.observations_created == 0
+            assert (
+                session.scalar(
+                    sa.select(sa.func.count())
+                    .select_from(Observation)
+                    .where(
+                        Observation.tenant_id == access.tenant_id,
+                        Observation.source_occurrence_id == occurrence_a,
+                    )
+                )
+                == 1
             )
         finally:
             transaction.rollback()

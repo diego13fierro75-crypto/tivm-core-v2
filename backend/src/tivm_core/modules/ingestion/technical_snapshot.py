@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.ingestion.fingerprints import canonical_json_bytes, fingerprint_payload
 from tivm_core.modules.ingestion.models import (
+    ClassificationReview,
     ImportBatch,
     IngestionArtifact,
     ParserRun,
@@ -134,6 +135,38 @@ def create_technical_snapshot(
             for issue in issues
         ]
     )
+    classification_reviews = tuple(
+        session.scalars(
+            sa.select(ClassificationReview)
+            .where(
+                ClassificationReview.tenant_id == access.tenant_id,
+                ClassificationReview.batch_id == batch.id,
+            )
+            .order_by(ClassificationReview.source_definition_key)
+        )
+    )
+    classification_review_manifest = _manifest_hash(
+        [
+            {
+                "source_instance_id": str(review.source_instance_id),
+                "source_definition_key": review.source_definition_key,
+                "proposed_classification": review.proposed_classification,
+                "final_classification": review.final_classification,
+                "decided_by": (
+                    str(review.decided_by_principal_id)
+                    if review.decided_by_principal_id is not None
+                    else None
+                ),
+                "decided_at": review.decided_at,
+                "reason": review.decision_reason,
+                "correlation_id": (
+                    str(review.correlation_id) if review.correlation_id is not None else None
+                ),
+                "version_no": review.version_no,
+            }
+            for review in classification_reviews
+        ]
+    )
     warning_count = sum(issue.severity == IssueSeverity.WARNING for issue in issues)
     error_count = sum(issue.severity == IssueSeverity.ERROR for issue in issues)
     created_at = datetime.now(UTC)
@@ -160,6 +193,7 @@ def create_technical_snapshot(
         "normalized_schema_version": parser_run.normalized_schema_version,
         "staging_manifest_sha256": staging_manifest.hex(),
         "issue_manifest_sha256": issue_manifest.hex(),
+        "classification_review_manifest_sha256": classification_review_manifest.hex(),
         "total_records": parser_run.total_records,
         "valid_records": parser_run.valid_records,
         "invalid_records": parser_run.invalid_records,
