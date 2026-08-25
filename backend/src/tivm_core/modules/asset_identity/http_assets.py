@@ -12,10 +12,14 @@ from tivm_core.modules.asset_identity.http_models import (
     AssetContextUpdateRequest,
     AssetCreateRequest,
     AssetCriticalityRequest,
+    AssetExposureResponse,
     AssetIdentifierResponse,
+    AssetImportResponse,
     AssetLifecycleRequest,
     AssetListResponse,
+    AssetRecentObservationResponse,
     AssetResponse,
+    AssetSourceResponse,
 )
 from tivm_core.modules.asset_identity.models import (
     AssetIdentifierType,
@@ -48,8 +52,14 @@ def _asset_response(
     asset: Any,
     *,
     include_identifiers: bool,
+    metrics: service.AssetMetrics | None = None,
 ) -> AssetResponse:
     identifiers = service.list_identifiers(db, access, asset.id) if include_identifiers else ()
+    metrics = metrics or (
+        service.asset_metrics(db, access, asset.id)
+        if include_identifiers
+        else service.AssetMetrics()
+    )
     return AssetResponse(
         id=asset.id,
         asset_type=asset.asset_type,
@@ -79,6 +89,68 @@ def _asset_response(
             )
             for item in identifiers
         ),
+        actionable_count=metrics.actionable_count,
+        informational_count=metrics.informational_count,
+        observation_count=metrics.observation_count,
+        first_observed_at=metrics.first_observed_at,
+        last_observed_at=metrics.last_observed_at,
+        exposure_count=metrics.exposure_count,
+        port_exposure_count=metrics.port_exposure_count,
+        portless_exposure_count=metrics.portless_exposure_count,
+        portless_exposure_observation_count=metrics.portless_exposure_observation_count,
+        missing_network_context_count=metrics.missing_network_context_count,
+        exposures=tuple(
+            AssetExposureResponse(
+                protocol=row[0],
+                port=row[1],
+                service=row[2],
+                source_system=row[3],
+                source_namespace=row[4],
+                first_observed_at=row[5],
+                last_observed_at=row[6],
+                observation_count=int(row[7]),
+                finding_count=int(row[8]),
+            )
+            for row in metrics.exposures
+        ),
+        sources=tuple(
+            AssetSourceResponse(
+                source_system=row[0],
+                source_namespace=row[1],
+                first_observed_at=row[2],
+                last_observed_at=row[3],
+                import_count=int(row[4]),
+            )
+            for row in metrics.sources
+        ),
+        recent_observations=tuple(
+            AssetRecentObservationResponse(
+                id=row[0].id,
+                observed_at=row[0].observed_at,
+                source_system=row[0].source_system,
+                source_namespace=row[0].source_namespace,
+                finding_id=row[0].finding_id,
+                service_port=row[0].service_port,
+                service_protocol=row[0].service_protocol,
+                source_occurrence_id=row[0].source_occurrence_id,
+                evidence_reference=row[0].evidence_reference,
+                finding_title=row[1],
+                finding_type=row[2],
+                finding_severity=row[3],
+            )
+            for row in metrics.recent_observations
+        ),
+        imports=tuple(
+            AssetImportResponse(
+                import_batch_id=row[0],
+                artifact_id=row[1],
+                source_system=row[2],
+                source_namespace=row[3],
+                first_observed_at=row[4],
+                last_observed_at=row[5],
+            )
+            for row in metrics.imports
+        ),
     )
 
 
@@ -96,6 +168,13 @@ def assets(
     environment: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
     location: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
     search: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+    source_system: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+    has_actionable: Annotated[bool | None, Query(alias="with_actionables")] = None,
+    has_informational: Annotated[bool | None, Query(alias="with_informativos")] = None,
+    has_no_findings: Annotated[bool | None, Query(alias="without_findings")] = None,
+    sort: Annotated[
+        str, Query(pattern="^(asset|last_observed|actionable|criticality)$")
+    ] = "last_observed",
 ) -> AssetListResponse:
     try:
         page = service.list_assets(
@@ -110,13 +189,22 @@ def assets(
             environment=environment,
             location=location,
             search=search,
+            source_system=source_system,
+            has_actionable=has_actionable,
+            has_informational=has_informational,
+            has_no_findings=has_no_findings,
+            sort=sort,
         )
     except service.AssetServiceError as exc:
         raise _error(exc) from exc
     response.headers.update(NO_STORE_HEADERS)
+    metrics = service.asset_list_metrics(db, access, tuple(item.id for item in page.items))
     return AssetListResponse(
         items=tuple(
-            _asset_response(db, access, item, include_identifiers=False) for item in page.items
+            _asset_response(
+                db, access, item, include_identifiers=False, metrics=metrics.get(item.id)
+            )
+            for item in page.items
         ),
         next_cursor=page.next_cursor,
     )

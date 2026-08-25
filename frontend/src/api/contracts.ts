@@ -82,7 +82,26 @@ export type Asset = {
   archive_reason: string | null;
   version_no: number;
   identifiers: AssetIdentifier[];
+  actionable_count: number;
+  informational_count: number;
+  observation_count: number;
+  first_observed_at: string | null;
+  last_observed_at: string | null;
+  exposure_count: number;
+  port_exposure_count: number;
+  portless_exposure_count: number;
+  portless_exposure_observation_count: number;
+  missing_network_context_count: number;
+  exposures: AssetExposure[];
+  sources: AssetSource[];
+  recent_observations: AssetRecentObservation[];
+  imports: AssetImport[];
 };
+
+export type AssetExposure = { protocol: string | null; port: number | null; service: string | null; source_system: string; source_namespace: string; first_observed_at: string | null; last_observed_at: string | null; observation_count: number; finding_count: number };
+export type AssetSource = { source_system: string; source_namespace: string; first_observed_at: string | null; last_observed_at: string | null; import_count: number };
+export type AssetRecentObservation = { id: string; observed_at: string | null; source_system: string; source_namespace: string; finding_id: string | null; service_port: number | null; service_protocol: string | null; source_occurrence_id: string | null; evidence_reference: string | null; finding_title: string | null; finding_type: "ACTIONABLE" | "INFORMATIONAL" | null; finding_severity: string | null };
+export type AssetImport = { import_batch_id: string; artifact_id: string | null; source_system: string; source_namespace: string; first_observed_at: string | null; last_observed_at: string | null };
 
 export type AssetListResponse = { items: Asset[]; next_cursor: string | null };
 

@@ -8,6 +8,13 @@ export type AssetFilters = {
   environment?: string;
   location?: string;
   unclassified?: boolean;
+  asset_type?: string;
+  criticality_level?: number;
+  source_system?: string;
+  with_actionables?: boolean;
+  with_informativos?: boolean;
+  without_findings?: boolean;
+  sort?: string;
 };
 
 export function listAssets(tenantId: string, filters: AssetFilters, signal?: AbortSignal) {

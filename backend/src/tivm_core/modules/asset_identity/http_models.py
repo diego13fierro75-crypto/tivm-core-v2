@@ -75,6 +75,50 @@ class AssetIdentifierResponse(StrictModel):
     status: str
 
 
+class AssetExposureResponse(StrictModel):
+    protocol: str | None
+    port: int | None
+    service: str | None
+    source_system: str
+    source_namespace: str
+    first_observed_at: datetime | None
+    last_observed_at: datetime | None
+    observation_count: int
+    finding_count: int
+
+
+class AssetSourceResponse(StrictModel):
+    source_system: str
+    source_namespace: str
+    first_observed_at: datetime | None
+    last_observed_at: datetime | None
+    import_count: int
+
+
+class AssetRecentObservationResponse(StrictModel):
+    id: UUID
+    observed_at: datetime | None
+    source_system: str
+    source_namespace: str
+    finding_id: UUID | None
+    service_port: int | None
+    service_protocol: str | None
+    source_occurrence_id: str | None
+    evidence_reference: str | None
+    finding_title: str | None
+    finding_type: str | None
+    finding_severity: str | None
+
+
+class AssetImportResponse(StrictModel):
+    import_batch_id: UUID
+    artifact_id: UUID | None
+    source_system: str
+    source_namespace: str
+    first_observed_at: datetime | None
+    last_observed_at: datetime | None
+
+
 class AssetResponse(StrictModel):
     id: UUID
     asset_type: str
@@ -92,6 +136,20 @@ class AssetResponse(StrictModel):
     archive_reason: str | None
     version_no: int
     identifiers: tuple[AssetIdentifierResponse, ...] = ()
+    actionable_count: int = 0
+    informational_count: int = 0
+    observation_count: int = 0
+    first_observed_at: datetime | None = None
+    last_observed_at: datetime | None = None
+    exposure_count: int = 0
+    port_exposure_count: int = 0
+    portless_exposure_count: int = 0
+    portless_exposure_observation_count: int = 0
+    missing_network_context_count: int = 0
+    exposures: tuple[AssetExposureResponse, ...] = ()
+    sources: tuple[AssetSourceResponse, ...] = ()
+    recent_observations: tuple[AssetRecentObservationResponse, ...] = ()
+    imports: tuple[AssetImportResponse, ...] = ()
 
 
 class AssetListResponse(StrictModel):

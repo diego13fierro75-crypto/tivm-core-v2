@@ -27,6 +27,7 @@ from tivm_core.modules.asset_identity.models import (
     AssetType,
 )
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
+from tivm_core.modules.vulnerability_management.models import Finding, FindingType, Observation
 
 FINGERPRINT_VERSION = 1
 MANUAL_SOURCE = "MANUAL"
@@ -73,6 +74,24 @@ class IdentifierInput:
 class AssetPage:
     items: tuple[Asset, ...]
     next_cursor: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class AssetMetrics:
+    actionable_count: int = 0
+    informational_count: int = 0
+    observation_count: int = 0
+    first_observed_at: datetime | None = None
+    last_observed_at: datetime | None = None
+    exposure_count: int = 0
+    port_exposure_count: int = 0
+    portless_exposure_count: int = 0
+    portless_exposure_observation_count: int = 0
+    missing_network_context_count: int = 0
+    exposures: tuple[object, ...] = ()
+    sources: tuple[object, ...] = ()
+    recent_observations: tuple[object, ...] = ()
+    imports: tuple[object, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -551,11 +570,61 @@ def list_assets(
     environment: str | None,
     location: str | None,
     search: str | None,
+    source_system: str | None = None,
+    has_actionable: bool | None = None,
+    has_informational: bool | None = None,
+    has_no_findings: bool | None = None,
+    sort: str = "last_observed",
 ) -> AssetPage:
     _require_transaction(session)
     if limit < 1 or limit > MAX_PAGE_SIZE:
         raise InvalidAssetInput("invalid page limit")
-    statement = sa.select(Asset).where(Asset.tenant_id == access.tenant_id)
+    observation_stats = (
+        sa.select(
+            Observation.asset_id.label("asset_id"),
+            sa.func.max(Observation.observed_at).label("last_observed_at"),
+            sa.func.count(Observation.id).label("observation_count"),
+        )
+        .where(
+            Observation.tenant_id == access.tenant_id,
+            Observation.asset_id.is_not(None),
+            Observation.publication_status == "PUBLISHED",
+        )
+        .group_by(Observation.asset_id)
+        .subquery()
+    )
+    actionable = (
+        sa.select(
+            Finding.asset_id.label("asset_id"), sa.func.count(Finding.id).label("actionable_count")
+        )
+        .where(
+            Finding.tenant_id == access.tenant_id,
+            Finding.finding_type == FindingType.ACTIONABLE,
+            Finding.record_status == "ACTIVE",
+        )
+        .group_by(Finding.asset_id)
+        .subquery()
+    )
+    informational = (
+        sa.select(
+            Finding.asset_id.label("asset_id"),
+            sa.func.count(Finding.id).label("informational_count"),
+        )
+        .where(
+            Finding.tenant_id == access.tenant_id,
+            Finding.finding_type == FindingType.INFORMATIONAL,
+            Finding.record_status == "ACTIVE",
+        )
+        .group_by(Finding.asset_id)
+        .subquery()
+    )
+    statement = (
+        sa.select(Asset)
+        .outerjoin(observation_stats, observation_stats.c.asset_id == Asset.id)
+        .outerjoin(actionable, actionable.c.asset_id == Asset.id)
+        .outerjoin(informational, informational.c.asset_id == Asset.id)
+        .where(Asset.tenant_id == access.tenant_id)
+    )
     if cursor is not None:
         statement = statement.where(Asset.id > _decode_cursor(cursor))
     if status is not None:
@@ -582,11 +651,281 @@ def list_assets(
             AssetIdentifier.normalized_value.contains(term),
         )
         statement = statement.where(Asset.display_name_normalized.contains(term) | identifier_match)
-    rows = tuple(session.scalars(statement.order_by(Asset.id).limit(limit + 1)).all())
+    if source_system:
+        statement = statement.where(
+            sa.exists().where(
+                Observation.tenant_id == access.tenant_id,
+                Observation.asset_id == Asset.id,
+                Observation.source_system == source_system.strip(),
+            )
+        )
+    actionable_count = sa.func.coalesce(actionable.c.actionable_count, 0)
+    informational_count = sa.func.coalesce(informational.c.informational_count, 0)
+    if has_actionable is True:
+        statement = statement.where(actionable_count > 0)
+    elif has_actionable is False:
+        statement = statement.where(actionable_count == 0)
+    if has_informational is True:
+        statement = statement.where(informational_count > 0)
+    elif has_informational is False:
+        statement = statement.where(informational_count == 0)
+    if has_no_findings is True:
+        statement = statement.where(actionable_count + informational_count == 0)
+    if sort == "asset":
+        ordering = (Asset.display_name_normalized, Asset.id)
+    elif sort == "actionable":
+        ordering = (actionable_count.desc(), Asset.id)
+    elif sort == "criticality":
+        ordering = (Asset.criticality_level.desc().nullslast(), Asset.id)
+    else:
+        ordering = (observation_stats.c.last_observed_at.desc().nullslast(), Asset.id)
+    rows = tuple(session.scalars(statement.order_by(*ordering).limit(limit + 1)).all())
     has_more = len(rows) > limit
     page = rows[:limit]
     next_cursor = _encode_cursor(page[-1].id) if has_more and page else None
     return AssetPage(page, next_cursor)
+
+
+def asset_metrics(
+    session: Session, access: TenantAccessContext, asset_id: UUID, *, recent_limit: int = 10
+) -> AssetMetrics:
+    """Aggregados tenant-scoped para la vista vertical de un activo."""
+    _require_transaction(session)
+    base = sa.and_(Observation.tenant_id == access.tenant_id, Observation.asset_id == asset_id)
+    totals = session.execute(
+        sa.select(
+            sa.func.count(Observation.id),
+            sa.func.min(Observation.observed_at),
+            sa.func.max(Observation.observed_at),
+            sa.func.count(Observation.id).filter(
+                Observation.service_port.is_(None),
+                Observation.service_protocol.is_(None),
+            ),
+        ).where(base, Observation.publication_status == "PUBLISHED")
+    ).one()
+    finding_counts = session.execute(
+        sa.select(Finding.finding_type, sa.func.count(Finding.id))
+        .where(
+            Finding.tenant_id == access.tenant_id,
+            Finding.asset_id == asset_id,
+            Finding.record_status == "ACTIVE",
+        )
+        .group_by(Finding.finding_type)
+    ).all()
+    counts = {str(kind): int(count) for kind, count in finding_counts}
+    technical = sa.or_(
+        Observation.service_protocol.is_not(None),
+        Observation.service_port.is_not(None),
+    )
+    exposure_rows = session.execute(
+        sa.select(
+            Observation.service_protocol,
+            Observation.service_port,
+            sa.func.string_agg(sa.distinct(Observation.affected_service), ", "),
+            sa.func.string_agg(sa.distinct(Observation.source_system), ", "),
+            sa.func.string_agg(sa.distinct(Observation.source_namespace), ", "),
+            sa.func.min(Observation.observed_at),
+            sa.func.max(Observation.observed_at),
+            sa.func.count(Observation.id),
+            sa.func.count(sa.distinct(Observation.finding_id)),
+        )
+        .where(base, Observation.publication_status == "PUBLISHED", technical)
+        .group_by(
+            Observation.service_protocol,
+            Observation.service_port,
+        )
+        .order_by(Observation.service_protocol, Observation.service_port)
+    ).all()
+    source_rows = session.execute(
+        sa.select(
+            Observation.source_system,
+            Observation.source_namespace,
+            sa.func.min(Observation.observed_at),
+            sa.func.max(Observation.observed_at),
+            sa.func.count(sa.distinct(Observation.import_batch_id)),
+        )
+        .where(base, Observation.publication_status == "PUBLISHED")
+        .group_by(Observation.source_system, Observation.source_namespace)
+        .order_by(Observation.source_system, Observation.source_namespace)
+    ).all()
+    recent = tuple(
+        session.execute(
+            sa.select(
+                Observation,
+                Finding.title,
+                Finding.finding_type,
+                Finding.technical_severity,
+            )
+            .outerjoin(
+                Finding,
+                sa.and_(
+                    Finding.tenant_id == Observation.tenant_id,
+                    Finding.id == Observation.finding_id,
+                    Finding.asset_id == Observation.asset_id,
+                ),
+            )
+            .where(base)
+            .order_by(Observation.observed_at.desc().nullslast(), Observation.id.desc())
+            .limit(recent_limit)
+        ).all()
+    )
+    imports = session.execute(
+        sa.select(
+            Observation.import_batch_id,
+            Observation.artifact_id,
+            Observation.source_system,
+            Observation.source_namespace,
+            sa.func.min(Observation.observed_at),
+            sa.func.max(Observation.observed_at),
+        )
+        .where(
+            base,
+            Observation.publication_status == "PUBLISHED",
+            Observation.import_batch_id.is_not(None),
+        )
+        .group_by(
+            Observation.import_batch_id,
+            Observation.artifact_id,
+            Observation.source_system,
+            Observation.source_namespace,
+        )
+        .order_by(sa.func.min(Observation.observed_at), Observation.import_batch_id)
+    ).all()
+    return AssetMetrics(
+        actionable_count=counts.get(FindingType.ACTIONABLE.value, 0),
+        informational_count=counts.get(FindingType.INFORMATIONAL.value, 0),
+        observation_count=int(totals[0]),
+        first_observed_at=totals[1],
+        last_observed_at=totals[2],
+        exposure_count=len(exposure_rows),
+        port_exposure_count=sum(row[1] is not None for row in exposure_rows),
+        portless_exposure_count=sum(row[1] is None and row[0] is not None for row in exposure_rows),
+        portless_exposure_observation_count=sum(
+            int(row[7]) for row in exposure_rows if row[1] is None and row[0] is not None
+        ),
+        missing_network_context_count=int(totals[3]),
+        exposures=tuple(exposure_rows),
+        sources=tuple(source_rows),
+        recent_observations=recent,
+        imports=tuple(imports),
+    )
+
+
+def asset_list_metrics(
+    session: Session, access: TenantAccessContext, asset_ids: tuple[UUID, ...]
+) -> dict[UUID, AssetMetrics]:
+    """Carga los agregados del listado en consultas por lote, nunca por fila."""
+    _require_transaction(session)
+    if not asset_ids:
+        return {}
+    base = sa.and_(
+        Observation.tenant_id == access.tenant_id,
+        Observation.asset_id.in_(asset_ids),
+        Observation.publication_status == "PUBLISHED",
+    )
+    rows = session.execute(
+        sa.select(
+            Observation.asset_id,
+            sa.func.count(Observation.id),
+            sa.func.min(Observation.observed_at),
+            sa.func.max(Observation.observed_at),
+            sa.func.count(Observation.id).filter(
+                Observation.service_port.is_(None),
+                Observation.service_protocol.is_(None),
+            ),
+        )
+        .where(base)
+        .group_by(Observation.asset_id)
+    ).all()
+    metrics = {
+        asset_id: AssetMetrics(
+            observation_count=int(count),
+            first_observed_at=first,
+            last_observed_at=last,
+            missing_network_context_count=int(missing),
+        )
+        for asset_id, count, first, last, missing in rows
+    }
+    technical = sa.or_(
+        Observation.service_protocol.is_not(None),
+        Observation.service_port.is_not(None),
+    )
+    exposure_rows = session.execute(
+        sa.select(
+            Observation.asset_id,
+            sa.func.count(
+                sa.distinct(
+                    sa.tuple_(
+                        Observation.service_protocol,
+                        Observation.service_port,
+                    )
+                )
+            ),
+            sa.func.count(
+                sa.distinct(
+                    sa.tuple_(
+                        Observation.service_protocol,
+                        Observation.service_port,
+                    )
+                )
+            ).filter(Observation.service_port.is_not(None)),
+            sa.func.count(sa.distinct(Observation.service_protocol)).filter(
+                Observation.service_port.is_(None),
+                Observation.service_protocol.is_not(None),
+            ),
+            sa.func.count(Observation.id).filter(
+                Observation.service_port.is_(None),
+                Observation.service_protocol.is_not(None),
+            ),
+        )
+        .where(base, technical)
+        .group_by(Observation.asset_id)
+    ).all()
+    for (
+        asset_id,
+        exposure_count,
+        port_exposure_count,
+        portless_exposure_count,
+        portless_observation_count,
+    ) in exposure_rows:
+        current = metrics.get(asset_id, AssetMetrics())
+        metrics[asset_id] = AssetMetrics(
+            observation_count=current.observation_count,
+            first_observed_at=current.first_observed_at,
+            last_observed_at=current.last_observed_at,
+            exposure_count=int(exposure_count),
+            port_exposure_count=int(port_exposure_count),
+            portless_exposure_count=int(portless_exposure_count),
+            portless_exposure_observation_count=int(portless_observation_count),
+            missing_network_context_count=current.missing_network_context_count,
+        )
+    counts = session.execute(
+        sa.select(Finding.asset_id, Finding.finding_type, sa.func.count(Finding.id))
+        .where(
+            Finding.tenant_id == access.tenant_id,
+            Finding.asset_id.in_(asset_ids),
+            Finding.record_status == "ACTIVE",
+        )
+        .group_by(Finding.asset_id, Finding.finding_type)
+    ).all()
+    for asset_id, finding_type, count in counts:
+        current = metrics.get(asset_id, AssetMetrics())
+        metrics[asset_id] = AssetMetrics(
+            actionable_count=current.actionable_count
+            + (int(count) if finding_type == FindingType.ACTIONABLE else 0),
+            informational_count=current.informational_count
+            + (int(count) if finding_type == FindingType.INFORMATIONAL else 0),
+            observation_count=current.observation_count,
+            first_observed_at=current.first_observed_at,
+            last_observed_at=current.last_observed_at,
+            exposure_count=current.exposure_count,
+            port_exposure_count=current.port_exposure_count,
+            portless_exposure_count=current.portless_exposure_count,
+            portless_exposure_observation_count=current.portless_exposure_observation_count,
+            missing_network_context_count=current.missing_network_context_count,
+            exposures=current.exposures,
+        )
+    return metrics
 
 
 def list_identifiers(

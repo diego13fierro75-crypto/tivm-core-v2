@@ -1,7 +1,9 @@
 """Integración PostgreSQL/HTTP/E2E del fundamento de activos."""
 
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -24,6 +26,8 @@ from tivm_core.modules.asset_identity.models import AssetIdentifierType
 from tivm_core.modules.iam.http_auth import CSRF_COOKIE_NAME, SESSION_COOKIE_NAME
 from tivm_core.modules.iam.passwords import hash_password
 from tivm_core.modules.iam.tenant_access import begin_tenant_access
+from tivm_core.modules.vulnerability_management.models import FindingType, TechnicalSeverity
+from tivm_core.modules.vulnerability_management.service import ObservationInput, publish_observation
 
 pytestmark = pytest.mark.integration
 PASSWORD = "correct horse battery staple"
@@ -568,3 +572,204 @@ def test_downgrade_with_asset_data_is_rejected_and_preserves_head(
     with migration_engine.connect() as connection:
         assert MigrationContext.configure(connection).get_current_revision() == "20260817_0021"
         assert connection.scalar(text("SELECT count(*) FROM asset.assets")) > 0
+
+
+def test_exposure_with_optional_service_is_consistent_and_tenant_scoped(
+    database_engines: tuple[Engine, Engine],
+    asset_tenants: tuple[TenantOwner, TenantOwner],
+) -> None:
+    app_engine, migration_engine = database_engines
+    owner, foreign = asset_tenants
+    with _client(owner) as client, _client(foreign) as foreign_client:
+        asset_id, _, _ = _create_http_asset(client, owner.tenant_id, display_name="192.168.1.7")
+        foreign_asset_id, _, _ = _create_http_asset(
+            foreign_client, foreign.tenant_id, display_name="foreign"
+        )
+
+        def publish(
+            port: int | None,
+            protocol: str | None,
+            sequence: int,
+            target: TenantOwner,
+            target_asset: UUID,
+            *,
+            title: str,
+            classified: bool = True,
+        ) -> UUID | None:
+            observed_at = datetime(2026, 8, 25, 10, tzinfo=UTC) + timedelta(minutes=sequence)
+            record = f"exposure-{target.tenant_id}-{port}-{protocol}-{sequence}"
+            payload = {"record": record}
+            item = ObservationInput(
+                asset_id=target_asset,
+                source_system="TEST_SCANNER",
+                source_namespace="exposure-test",
+                source_record_id=record,
+                source_record_fingerprint=hashlib.sha256(record.encode()).digest(),
+                source_occurrence_id=record,
+                plugin_namespace="TEST_SCANNER",
+                plugin_id=f"port-{port}-{protocol}-{title}",
+                service_port=port,
+                service_protocol=protocol,
+                affected_service=None,
+                reported_title=title,
+                reported_classification="ACTIONABLE" if classified else None,
+                normalized_finding_type=FindingType.ACTIONABLE if classified else None,
+                reported_severity="medium" if classified else None,
+                normalized_technical_severity=TechnicalSeverity.MEDIUM if classified else None,
+                reported_cvss_version=None,
+                reported_cvss_vector=None,
+                reported_cvss_base_score=None,
+                reported_cvss_source=None,
+                source_first_seen_at=None,
+                source_last_seen_at=None,
+                observed_at=observed_at,
+                received_at=observed_at,
+                evidence_payload=payload,
+                evidence_reference=f"scanner-report:result:{record}",
+                evidence_sha256=hashlib.sha256(str(payload).encode()).digest(),
+            )
+            target_client = client if target == owner else foreign_client
+            with Session(app_engine) as session, session.begin():
+                access = begin_tenant_access(
+                    session.connection(),
+                    target_client.cookies[SESSION_COOKIE_NAME],
+                    target.tenant_id,
+                )
+                assert access is not None
+                result = publish_observation(session, access, item, correlation_id=uuid4())
+                return result.finding.id if result.finding else None
+
+        finding_ids: dict[str, UUID] = {}
+        sequence = 0
+        for port in (22, 80, 443, 8080, 8081):
+            sequence += 1
+            title = f"Finding for TCP/{port}"
+            finding_id = publish(port, "tcp", sequence, owner, asset_id, title=title)
+            assert finding_id is not None
+            finding_ids[title] = finding_id
+        duplicate_title = "Finding for TCP/443"
+        duplicate_id = publish(443, "tcp", 6, owner, asset_id, title=duplicate_title)
+        assert duplicate_id == finding_ids[duplicate_title]
+        for title in (
+            "Operating System (OS) End of Life (EOL) Detection",
+            "TCP Timestamps Information Disclosure",
+        ):
+            sequence += 1
+            finding_id = publish(None, "tcp", sequence, owner, asset_id, title=title)
+            assert finding_id is not None
+            finding_ids[title] = finding_id
+        assert (
+            finding_ids["Operating System (OS) End of Life (EOL) Detection"]
+            != finding_ids["TCP Timestamps Information Disclosure"]
+        )
+        unresolved_id = publish(
+            None,
+            None,
+            9,
+            owner,
+            asset_id,
+            title="Unclassified source observation",
+            classified=False,
+        )
+        assert unresolved_id is None
+        publish(22, "tcp", 10, foreign, foreign_asset_id, title="Foreign finding")
+
+        listing = client.get(f"/api/v1/tenants/{owner.tenant_id}/assets")
+        listed = next(item for item in listing.json()["items"] if item["id"] == str(asset_id))
+        detail = client.get(f"/api/v1/tenants/{owner.tenant_id}/assets/{asset_id}")
+        assert listing.status_code == detail.status_code == 200
+        payload = detail.json()
+        assert listed["exposure_count"] == payload["exposure_count"] == 6
+        assert listed["port_exposure_count"] == payload["port_exposure_count"] == 5
+        assert listed["portless_exposure_count"] == payload["portless_exposure_count"] == 1
+        assert listed["portless_exposure_observation_count"] == 2
+        assert payload["portless_exposure_observation_count"] == 2
+        assert listed["missing_network_context_count"] == 0
+        assert payload["missing_network_context_count"] == 0
+        assert payload["exposure_count"] == len(payload["exposures"])
+        assert {(item["protocol"], item["port"]) for item in payload["exposures"]} == {
+            ("tcp", 22),
+            ("tcp", 80),
+            ("tcp", 443),
+            ("tcp", 8080),
+            ("tcp", 8081),
+            ("tcp", None),
+        }
+        assert all(
+            item["protocol"] is not None or item["port"] is not None
+            for item in payload["exposures"]
+        )
+        assert all(item["service"] is None for item in payload["exposures"])
+        assert (
+            next(item for item in payload["exposures"] if item["port"] == 443)["observation_count"]
+            == 2
+        )
+        portless = next(item for item in payload["exposures"] if item["port"] is None)
+        assert portless["protocol"] == "tcp"
+        assert portless["observation_count"] == 2
+        assert portless["finding_count"] == 2
+        assert payload["observation_count"] == 8
+        assert len(payload["recent_observations"]) == 9
+        linked = [item for item in payload["recent_observations"] if item["finding_id"]]
+        assert len(linked) == 8
+        assert all(item["finding_type"] == "ACTIONABLE" for item in linked)
+        assert all(item["finding_severity"] == "MEDIUM" for item in linked)
+        assert {(item["finding_title"], UUID(item["finding_id"])) for item in linked} == set(
+            finding_ids.items()
+        )
+        unresolved = next(
+            item for item in payload["recent_observations"] if item["finding_id"] is None
+        )
+        assert unresolved["finding_title"] is None
+        assert unresolved["finding_type"] is None
+        assert unresolved["finding_severity"] is None
+
+        with migration_engine.connect() as connection:
+            related = connection.execute(
+                text(
+                    "SELECT id,tenant_id,asset_id FROM finding.findings "
+                    "WHERE id = ANY(:finding_ids)"
+                ),
+                {"finding_ids": list(finding_ids.values())},
+            ).all()
+        assert len(related) == len(finding_ids)
+        assert all(row.tenant_id == owner.tenant_id and row.asset_id == asset_id for row in related)
+
+        networkless_id, _, _ = _create_http_asset(
+            client, owner.tenant_id, display_name="no-port-or-protocol"
+        )
+        assert (
+            publish(
+                None,
+                None,
+                11,
+                owner,
+                networkless_id,
+                title="Observation without network context",
+            )
+            is not None
+        )
+        networkless_listing = client.get(f"/api/v1/tenants/{owner.tenant_id}/assets").json()
+        networkless_listed = next(
+            item for item in networkless_listing["items"] if item["id"] == str(networkless_id)
+        )
+        networkless = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/assets/{networkless_id}"
+        ).json()
+        assert networkless_listed["exposure_count"] == networkless["exposure_count"] == 0
+        assert networkless_listed["port_exposure_count"] == 0
+        assert networkless_listed["portless_exposure_count"] == 0
+        assert networkless_listed["portless_exposure_observation_count"] == 0
+        assert networkless_listed["missing_network_context_count"] == 1
+        assert networkless["missing_network_context_count"] == 1
+        assert networkless["observation_count"] == 1
+        assert networkless["exposures"] == []
+
+        empty_id, _, _ = _create_http_asset(client, owner.tenant_id, display_name="no-exposure")
+        empty = client.get(f"/api/v1/tenants/{owner.tenant_id}/assets/{empty_id}").json()
+        assert empty["exposure_count"] == 0
+        assert empty["port_exposure_count"] == 0
+        assert empty["portless_exposure_count"] == 0
+        assert empty["portless_exposure_observation_count"] == 0
+        assert empty["missing_network_context_count"] == 0
+        assert empty["exposures"] == []
