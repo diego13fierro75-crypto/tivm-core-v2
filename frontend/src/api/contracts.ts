@@ -114,12 +114,43 @@ export type FindingReference = {
   vulnerability_id: string | null;
 };
 
+export type FindingAsset = {
+  id: string;
+  display_name: string;
+  asset_type: string;
+  status: string;
+  environment: string | null;
+  location: string | null;
+  criticality: number | null;
+  identifiers: { identifier_type: string; value: string }[];
+};
+
+export type FindingExposure = {
+  protocol: string | null;
+  port: number | null;
+  service: string | null;
+  observation_count: number;
+  sources: string[];
+};
+
+export type FindingSource = {
+  source_system: string;
+  source_namespace: string;
+  first_observed_at: string | null;
+  last_observed_at: string | null;
+  observation_count: number;
+  import_ids: string[];
+  artifact_ids: string[];
+};
+
 export type Finding = {
   id: string;
   asset_id: string;
   finding_type: "ACTIONABLE" | "INFORMATIONAL";
   identity_status: string;
   identity_basis: string;
+  deduplication_version: number;
+  technical_key: string | null;
   title: string | null;
   technical_severity: string | null;
   record_status: string;
@@ -128,6 +159,13 @@ export type Finding = {
   first_received_at: string;
   last_received_at: string;
   version_no: number;
+  asset: FindingAsset;
+  primary_reference: FindingReference | null;
+  observation_count: number;
+  source_count: number;
+  exposures: FindingExposure[];
+  sources: FindingSource[];
+  plugin_references: FindingReference[];
   references: FindingReference[];
 };
 
@@ -162,6 +200,11 @@ export type Observation = {
   source_occurrence_id: string | null;
   plugin_namespace: string | null;
   plugin_id: string | null;
+  service_port: number | null;
+  service_protocol: string | null;
+  affected_service: string | null;
+  import_batch_id: string | null;
+  artifact_id: string | null;
   reported_title: string | null;
   reported_classification: string | null;
   normalized_finding_type: string | null;

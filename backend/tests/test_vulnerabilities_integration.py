@@ -2,14 +2,14 @@
 
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -17,6 +17,7 @@ from tivm_core.admin.bootstrap_tenant import BootstrapArguments, InitialPassword
 from tivm_core.main import app
 from tivm_core.modules.iam.http_auth import CSRF_COOKIE_NAME, SESSION_COOKIE_NAME
 from tivm_core.modules.iam.tenant_access import begin_tenant_access
+from tivm_core.modules.vulnerability_management import service as finding_service
 from tivm_core.modules.vulnerability_management.identifiers import VulnerabilityIdentifierType
 from tivm_core.modules.vulnerability_management.models import FindingType, TechnicalSeverity
 from tivm_core.modules.vulnerability_management.service import (
@@ -205,7 +206,7 @@ def test_publish_actionable_replay_reobserve_and_http_separation(
         summary = client.get(f"/api/v1/tenants/{owner.tenant_id}/findings/summary")
         assert [row["id"] for row in actionables.json()["items"]] == [str(published[1])]
         assert [row["id"] for row in informationals.json()["items"]] == [str(information[1])]
-        assert summary.json()["total"] == 1 and summary.json()["critical"] == 1
+        assert summary.json()["total"] == 1 and summary.json()["high"] == 1
         evidence = client.get(
             f"/api/v1/tenants/{owner.tenant_id}/findings/{published[1]}/observations"
         )
@@ -226,13 +227,20 @@ def test_source_record_conflict_provisional_and_archived_quarantine(
     owner = owners[0]
     with _client(owner) as client:
         asset_id = _asset(client, owner, "Quarantine host")
-        provisional = _input(asset_id, occurrence=None, record="provisional-1")
+        provisional = replace(
+            _input(asset_id, occurrence=None, record="provisional-1"),
+            source_record_fingerprint=None,
+            plugin_namespace=None,
+            plugin_id=None,
+        )
         first = _publish(app_engine, client, owner, provisional, uuid4())
         assert first[0] == "PUBLISHED"
         detail = client.get(f"/api/v1/tenants/{owner.tenant_id}/findings/{first[1]}")
         assert detail.json()["identity_status"] == "PROVISIONAL"
 
-        conflict = _input(asset_id, occurrence=None, record="provisional-1", title="different")
+        conflict_base = _input(asset_id, occurrence=None, record="conflict-1")
+        _publish(app_engine, client, owner, conflict_base, uuid4())
+        conflict = _input(asset_id, occurrence=None, record="conflict-1", title="different")
         with Session(app_engine) as session, session.begin():
             access = begin_tenant_access(
                 session.connection(), client.cookies[SESSION_COOKIE_NAME], owner.tenant_id
@@ -473,3 +481,300 @@ def test_rls_acl_and_append_only(
                 text("UPDATE detection.observations SET reported_title='changed' WHERE id=:id"),
                 {"id": observation_id},
             )
+
+
+def test_actionable_read_model_filters_cursor_aggregates_and_fixed_query_count(
+    database_engines: tuple[Engine, Engine], owners: tuple[Owner, Owner]
+) -> None:
+    app_engine, _ = database_engines
+    owner, foreign = owners
+    with _client(owner) as client, _client(foreign) as foreign_client:
+        asset_response = client.post(
+            f"/api/v1/tenants/{owner.tenant_id}/assets",
+            json={
+                "display_name": "actionable-read-host",
+                "environment": "production",
+                "location": "quito",
+                "identifiers": [
+                    {"identifier_type": "HOSTNAME", "value": "ACTIONABLE-READ-HOST"},
+                    {"identifier_type": "IP_ADDRESS", "value": "198.51.100.42"},
+                ],
+            },
+            headers={
+                "X-CSRF-Token": client.cookies[CSRF_COOKIE_NAME],
+                "X-Correlation-ID": str(uuid4()),
+            },
+        )
+        assert asset_response.status_code == 201
+        asset_id = UUID(asset_response.json()["id"])
+        observed = datetime(2026, 8, 25, 12, 0, tzinfo=UTC)
+        cve = ReferenceInput(VulnerabilityIdentifierType.CVE, "CVE", "CVE-2026-88001")
+        advisory = ReferenceInput(
+            VulnerabilityIdentifierType.ADVISORY, "vendor-advisory", "ADV-88001"
+        )
+        primary_input = replace(
+            _input(
+                asset_id,
+                record="rich-primary-1",
+                occurrence="rich-primary",
+                title="Actionable rich finding",
+            ),
+            observed_at=observed,
+            service_protocol="tcp",
+            service_port=443,
+            affected_service="https",
+            references=(advisory, cve),
+        )
+        primary = _publish(app_engine, client, owner, primary_input, uuid4())
+        _publish(
+            app_engine,
+            client,
+            owner,
+            replace(
+                primary_input,
+                source_record_id="rich-primary-2",
+                source_record_fingerprint=hashlib.sha256(b"rich-primary-2").digest(),
+                received_at=datetime(2026, 8, 25, 13, 0, tzinfo=UTC),
+            ),
+            uuid4(),
+        )
+        without_cve = _publish(
+            app_engine,
+            client,
+            owner,
+            replace(
+                _input(
+                    asset_id,
+                    record="rich-no-cve",
+                    occurrence="rich-no-cve",
+                    title="Actionable without CVE",
+                ),
+                service_protocol=None,
+                service_port=None,
+                affected_service=None,
+            ),
+            uuid4(),
+        )
+        provisional = _publish(
+            app_engine,
+            client,
+            owner,
+            replace(
+                _input(
+                    asset_id,
+                    record="rich-provisional",
+                    occurrence=None,
+                    title="Provisional actionable",
+                ),
+                source_record_fingerprint=None,
+                plugin_namespace=None,
+                plugin_id=None,
+            ),
+            uuid4(),
+        )
+        unclassified = _publish(
+            app_engine,
+            client,
+            owner,
+            replace(
+                _input(
+                    asset_id,
+                    record="rich-unclassified",
+                    occurrence="rich-unclassified",
+                    severity=None,
+                    title="Unclassified actionable",
+                ),
+                plugin_namespace="UNCLASSIFIED_PLUGIN",
+            ),
+            uuid4(),
+        )
+        informational = _publish(
+            app_engine,
+            client,
+            owner,
+            _input(
+                asset_id,
+                kind=FindingType.INFORMATIONAL,
+                record="rich-info",
+                occurrence="rich-info",
+                severity=None,
+                title="Informational excluded",
+            ),
+            uuid4(),
+        )
+
+        collection = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/findings",
+            params={"asset_id": str(asset_id), "sort": "title_asc"},
+        )
+        assert collection.status_code == 200
+        body = collection.json()
+        ids = {row["id"] for row in body["items"]}
+        assert ids == {
+            str(primary[1]),
+            str(without_cve[1]),
+            str(provisional[1]),
+            str(unclassified[1]),
+        }
+        assert str(informational[1]) not in ids
+        rich = next(row for row in body["items"] if row["id"] == str(primary[1]))
+        assert rich["asset"]["id"] == str(asset_id)
+        assert rich["primary_reference"]["raw_value"] == "CVE-2026-88001"
+        assert rich["observation_count"] == 2
+        assert rich["exposures"] == [
+            {
+                "protocol": "tcp",
+                "port": 443,
+                "service": "https",
+                "observation_count": 2,
+                "sources": ["TEST_SCANNER:scanner-instance-a"],
+            }
+        ]
+        assert len(rich["sources"]) == 1 and rich["sources"][0]["observation_count"] == 2
+        no_context = next(row for row in body["items"] if row["id"] == str(without_cve[1]))
+        assert no_context["exposures"][0]["protocol"] is None
+        assert no_context["exposures"][0]["port"] is None
+
+        summary = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/findings/summary",
+            params={"asset_id": str(asset_id)},
+        ).json()
+        assert summary["total"] == 4 and summary["unknown"] == 1
+        assert sum(summary[key] for key in ("unknown", "low", "medium", "high", "critical")) == 4
+        assert client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/findings", params={"search": "CVE-2026-88001"}
+        ).json()["items"][0]["id"] == str(primary[1])
+        assert {
+            row["id"]
+            for row in client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/findings", params={"search": "198.51.100.42"}
+            ).json()["items"]
+        } >= ids
+        assert {
+            row["id"]
+            for row in client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/findings",
+                params={"search": "Actionable rich finding"},
+            ).json()["items"]
+        } == {str(primary[1])}
+        assert {
+            row["id"]
+            for row in client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/findings",
+                params={"asset_id": str(asset_id), "has_cve": False},
+            ).json()["items"]
+        } == {str(without_cve[1]), str(provisional[1]), str(unclassified[1])}
+        assert client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/findings",
+            params={"asset_id": str(asset_id), "identity_status": "PROVISIONAL"},
+        ).json()["items"][0]["id"] == str(provisional[1])
+        assert client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/findings",
+            params={"asset_id": str(asset_id), "source_system": "TEST_SCANNER"},
+        ).json()["items"]
+        assert {
+            row["id"]
+            for row in client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/findings",
+                params={"asset_id": str(asset_id), "unclassified": True},
+            ).json()["items"]
+        } == {str(unclassified[1])}
+        assert {
+            row["id"]
+            for row in client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/findings",
+                params={
+                    "asset_id": str(asset_id),
+                    "record_status": "ACTIVE",
+                    "environment": "production",
+                    "location": "quito",
+                },
+            ).json()["items"]
+        } == ids
+        assert (
+            client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/findings",
+                params={"asset_id": str(asset_id), "record_status": "ARCHIVED"},
+            ).json()["items"]
+            == []
+        )
+        assert client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/findings",
+            params={"asset_id": str(asset_id), "technical_severity": "HIGH"},
+        ).json()["items"]
+
+        for sort in (
+            "last_observed_desc",
+            "severity_desc",
+            "title_asc",
+            "asset_asc",
+            "observation_count_desc",
+            "first_observed_desc",
+        ):
+            ordered = client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/findings",
+                params={"asset_id": str(asset_id), "sort": sort, "limit": 2},
+            )
+            assert ordered.status_code == 200, (sort, ordered.text)
+            ordered_body = ordered.json()
+            assert ordered_body["next_cursor"]
+            continued = client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/findings",
+                params={
+                    "asset_id": str(asset_id),
+                    "sort": sort,
+                    "limit": 2,
+                    "cursor": ordered_body["next_cursor"],
+                },
+            )
+            assert continued.status_code == 200, (sort, continued.text)
+
+        first_page = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/findings",
+            params={"asset_id": str(asset_id), "sort": "title_asc", "limit": 1},
+        ).json()
+        assert first_page["next_cursor"] and "{" not in first_page["next_cursor"]
+        second_page = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/findings",
+            params={
+                "asset_id": str(asset_id),
+                "sort": "title_asc",
+                "limit": 1,
+                "cursor": first_page["next_cursor"],
+            },
+        ).json()
+        assert second_page["items"][0]["id"] != first_page["items"][0]["id"]
+        detail = client.get(f"/api/v1/tenants/{owner.tenant_id}/findings/{primary[1]}").json()
+        assert detail["asset"]["display_name"] == "actionable-read-host"
+        assert detail["source_count"] == 1 and detail["observation_count"] == 2
+        assert (
+            foreign_client.get(
+                f"/api/v1/tenants/{foreign.tenant_id}/findings/{primary[1]}"
+            ).status_code
+            == 404
+        )
+
+        token = client.cookies[SESSION_COOKIE_NAME]
+        query_count = 0
+
+        def count_query(*_args: object) -> None:
+            nonlocal query_count
+            query_count += 1
+
+        with Session(app_engine) as session, session.begin():
+            access = begin_tenant_access(session.connection(), token, owner.tenant_id)
+            assert access
+            event.listen(app_engine, "before_cursor_execute", count_query)
+            try:
+                page = finding_service.list_findings(
+                    session,
+                    access,
+                    finding_type=FindingType.ACTIONABLE,
+                    limit=100,
+                    cursor=None,
+                    asset_id=asset_id,
+                )
+                finding_service.enrich_findings(session, access, tuple(page.items))
+            finally:
+                event.remove(app_engine, "before_cursor_execute", count_query)
+        assert query_count == 7

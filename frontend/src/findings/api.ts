@@ -14,6 +14,16 @@ export type FindingFilters = {
   source_system?: string;
   identity_status?: string;
   technical_severity?: string;
+  unclassified?: boolean;
+  record_status?: string;
+  asset_id?: string;
+  environment?: string;
+  location?: string;
+  received_from?: string;
+  received_to?: string;
+  has_cve?: boolean;
+  include_archived_assets?: boolean;
+  sort?: string;
 };
 
 function collection(kind: FindingKind): string {
@@ -40,9 +50,13 @@ export function getFinding(tenantId: string, kind: FindingKind, findingId: strin
   );
 }
 
-export function getFindingSummary(tenantId: string, signal?: AbortSignal) {
+export function getFindingSummary(
+  tenantId: string,
+  filters: FindingFilters,
+  signal?: AbortSignal,
+) {
   return apiGet<FindingSummary>(
-    `/tenants/${encodeURIComponent(tenantId)}/findings/summary`,
+    `/tenants/${encodeURIComponent(tenantId)}/findings/summary${buildQuery(filters)}`,
     signal,
   );
 }
