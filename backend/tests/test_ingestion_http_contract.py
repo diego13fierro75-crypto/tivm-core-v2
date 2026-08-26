@@ -70,6 +70,39 @@ def _routes(routes: Iterable[Any]) -> Iterator[APIRoute]:
             yield from _routes(nested.routes)
 
 
+def test_quarantine_import_record_contract_is_read_only_and_capability_guarded() -> None:
+    routes = {route.path: route for route in _routes(app.routes)}
+    paths = {
+        f"{PREFIX}/quarantine-import-records",
+        f"{PREFIX}/quarantine-import-records/{{record_id}}",
+        f"{PREFIX}/quarantine-import-records/{{record_id}}/evidence",
+    }
+    assert all(routes[path].methods == {"GET"} for path in paths)
+    parameters = {
+        item.name for item in routes[f"{PREFIX}/quarantine-import-records"].dependant.query_params
+    }
+    assert {
+        "search",
+        "source",
+        "status",
+        "received_from",
+        "received_to",
+        "asset_resolved",
+        "import_id",
+        "reason",
+        "sort",
+        "cursor",
+        "limit",
+    } <= parameters
+    evidence = routes[f"{PREFIX}/quarantine-import-records/{{record_id}}/evidence"]
+    marked = [
+        dep.call.__tivm_capability_code__
+        for dep in evidence.dependant.dependencies
+        if getattr(dep.call, "__tivm_capability_code__", None)
+    ]
+    assert marked == ["vulnerabilities.evidence.read"]
+
+
 def test_i4_routes_are_exactly_tenant_scoped_and_have_publish_only_under_import() -> None:
     routes = {
         (method, route.path): route

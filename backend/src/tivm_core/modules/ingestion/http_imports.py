@@ -1,5 +1,6 @@
 """API tenant-scoped I2/I3/I4 de import, preview, resolución y publicación."""
 
+from datetime import datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 from uuid import UUID
@@ -32,6 +33,7 @@ from tivm_core.modules.ingestion import (
     known_contract_processing,
     profile_service,
     publication_service,
+    quarantine_service,
     scanner_report_service,
     tenant_mapping_service,
 )
@@ -78,6 +80,11 @@ from tivm_core.modules.ingestion.http_models import (
     PublicationRecordResponse,
     PublishImportRequest,
     PublishImportResponse,
+    QuarantineImportOriginResponse,
+    QuarantineImportRecordEvidenceResponse,
+    QuarantineImportRecordListResponse,
+    QuarantineImportRecordResponse,
+    QuarantineImportSourceResponse,
     ResolveAssetsRequest,
     ResolveAssetsResponse,
     ResolveClassificationReviewRequest,
@@ -119,6 +126,9 @@ DatabaseSession = Annotated[Session, Depends(get_db_session, scope="function")]
 SettingsDependency = Annotated[Settings, Depends(get_settings)]
 CorrelationId = Annotated[UUID, Header(alias="X-Correlation-ID")]
 ReadAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.read"))]
+EvidenceAccess = Annotated[
+    TenantAccessContext, Depends(require_capability("vulnerabilities.evidence.read"))
+]
 UploadAccess = Annotated[TenantAccessContext, Depends(require_capability("imports.upload"))]
 MappingAccess = Annotated[
     TenantAccessContext, Depends(require_capability("imports.mapping.manage"))
@@ -133,6 +143,66 @@ SessionCookie = Annotated[str | None, Cookie(alias=SESSION_COOKIE_NAME)]
 
 def _import_act(item: Any) -> ImportActResponse:
     return ImportActResponse.model_validate(item, from_attributes=True)
+
+
+def _present(payload: dict[str, object], name: str) -> object | None:
+    value = payload.get(name)
+    if isinstance(value, dict) and value.get("state") == "PRESENT":
+        return value.get("value")
+    return value if not isinstance(value, dict) else None
+
+
+def _quarantine_import_record(row: Any) -> QuarantineImportRecordResponse:
+    item = row.StagingRecord
+    payload = item.normalized_payload if isinstance(item.normalized_payload, dict) else {}
+    title = _present(payload, "reported_title") or _present(payload, "plugin_name")
+    description = _present(payload, "description") or _present(payload, "reported_description")
+    identifiers: list[str] = []
+    for identifier in payload.get("observed_asset_identifiers", []):
+        if not isinstance(identifier, dict):
+            continue
+        value = identifier.get("value")
+        if isinstance(value, dict) and value.get("state") == "PRESENT":
+            value = value.get("value")
+        if isinstance(value, str) and value.strip():
+            identifiers.append(value.strip())
+    return QuarantineImportRecordResponse(
+        id=item.id,
+        record_sequence=item.record_sequence,
+        raw_locator=item.raw_locator,
+        source_record_id=item.source_record_id,
+        source_occurrence_id=item.source_occurrence_id,
+        title=str(title) if title is not None else None,
+        description=str(description) if description is not None else None,
+        validation_state=item.validation_state,
+        resolution_state=item.resolution_state,
+        publication_state=item.publication_state,
+        final_disposition=item.final_disposition,
+        resolved_asset_id=item.resolved_asset_id,
+        resolved_asset_name=row.asset_display_name,
+        resolved_asset_type=row.asset_type,
+        issue_severity=row.issue_severity,
+        issue_code=row.issue_code,
+        issue_message=row.issue_message,
+        issue_field=row.issue_field,
+        issue_details=row.issue_details or {},
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+        source=QuarantineImportSourceResponse(
+            display_name=row.source_display_name or row.source_code or "Fuente no identificada",
+            code=row.source_code or "NO_IDENTIFICADA",
+            namespace=row.source_namespace or "no-reportado",
+            source_instance_id=row.source_instance_id,
+        ),
+        origin=QuarantineImportOriginResponse(
+            import_id=item.batch_id,
+            artifact_id=row.artifact_id,
+            original_filename=row.original_filename,
+        ),
+        received_asset_identifiers=tuple(identifiers),
+        parser=payload.get("parser") if isinstance(payload.get("parser"), str) else None,
+        mapping=payload.get("mapping") if isinstance(payload.get("mapping"), str) else None,
+    )
 
 
 def _error(exc: Exception) -> HTTPException:
@@ -1521,6 +1591,85 @@ WHERE tenant_id=:tenant_id AND result='NOT_PROCESSABLE'
         ),
         next_cursor=page.next_cursor,
         total=int(total or 0),
+    )
+
+
+@router.get("/quarantine-import-records", response_model=QuarantineImportRecordListResponse)
+def quarantine_import_records(
+    response: Response,
+    db: DatabaseSession,
+    access: ReadAccess,
+    search: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+    source: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+    status: Annotated[str | None, Query(min_length=1, max_length=32)] = None,
+    received_from: datetime | None = None,
+    received_to: datetime | None = None,
+    asset_resolved: bool | None = None,
+    import_id: UUID | None = None,
+    reason: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
+    sort: Literal[
+        "received_desc", "received_asc", "source_asc", "status_asc", "reason_asc"
+    ] = "received_desc",
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=quarantine_service.MAX_PAGE_SIZE)] = 50,
+) -> QuarantineImportRecordListResponse:
+    try:
+        page = quarantine_service.list_records(
+            db,
+            access,
+            search=search,
+            source=source,
+            status=status,
+            received_from=received_from,
+            received_to=received_to,
+            asset_resolved=asset_resolved,
+            import_id=import_id,
+            reason=reason,
+            sort=sort,
+            cursor=cursor,
+            limit=limit,
+        )
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return QuarantineImportRecordListResponse(
+        items=tuple(_quarantine_import_record(row) for row in page.items),
+        next_cursor=page.next_cursor,
+        total=page.total,
+    )
+
+
+@router.get(
+    "/quarantine-import-records/{record_id}",
+    response_model=QuarantineImportRecordResponse,
+)
+def quarantine_import_record_detail(
+    record_id: UUID, response: Response, db: DatabaseSession, access: ReadAccess
+) -> QuarantineImportRecordResponse:
+    try:
+        row = quarantine_service.get_record(db, access, record_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return _quarantine_import_record(row)
+
+
+@router.get(
+    "/quarantine-import-records/{record_id}/evidence",
+    response_model=QuarantineImportRecordEvidenceResponse,
+)
+def quarantine_import_record_evidence(
+    record_id: UUID, response: Response, db: DatabaseSession, access: EvidenceAccess
+) -> QuarantineImportRecordEvidenceResponse:
+    try:
+        row = quarantine_service.get_record(db, access, record_id)
+    except Exception as exc:
+        raise _error(exc) from exc
+    item = row.StagingRecord
+    response.headers.update(NO_STORE_HEADERS)
+    return QuarantineImportRecordEvidenceResponse(
+        normalized_payload=item.normalized_payload,
+        raw_record_sha256=item.raw_record_sha256.hex(),
     )
 
 

@@ -82,41 +82,44 @@ describe("E2E stabilization UI", () => {
 
   it("shows every persisted NOT_PROCESSABLE unit in Cuarentena", async () => {
     const item = (sequence: number) => ({
-      import_id: "00000000-0000-7000-8000-000000000031",
       id: `00000000-0000-7000-8000-00000000003${sequence}`,
       record_sequence: sequence,
+      raw_locator: { row: sequence },
       validation_state: "VALID",
       resolution_state: "UNRESOLVED",
       publication_state: "NOT_PUBLISHABLE",
       final_disposition: "UNRESOLVED_ASSET",
       resolved_asset_id: null,
+      resolved_asset_name: null,
+      resolved_asset_type: null,
       source_record_id: `result-${sequence}`,
       source_occurrence_id: null,
-      comparison_result: "NOT_PROCESSABLE",
-      is_informational: false,
-      safe_issue_severity: "WARNING",
-      safe_issue_code: "ASSET_UNRESOLVED",
-      safe_issue_message: "No confirmed strong asset link exists.",
-      preview: {
-        reported_title: { state: "PRESENT", value: `Finding ${sequence}` },
-        plugin_id: { state: "PRESENT", value: `oid-${sequence}` },
-        observed_asset_identifiers: [],
-      },
+      title: `Finding ${sequence}`,
+      description: null,
+      issue_severity: "WARNING",
+      issue_code: "ASSET_UNRESOLVED",
+      issue_message: "No confirmed strong asset link exists.",
+      issue_field: null,
+      issue_details: {},
       created_at: "2026-08-23T20:00:00Z",
+      updated_at: "2026-08-23T20:00:00Z",
+      source: { display_name: "Scanner E2E", code: "SCANNER", namespace: "scanner-e2e", source_instance_id: null },
+      origin: { import_id: "00000000-0000-7000-8000-000000000031", artifact_id: "00000000-0000-7000-8000-000000000032", original_filename: "scan.xml" },
+      received_asset_identifiers: [],
+      parser: null,
+      mapping: null,
     });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = requestUrl(input);
       if (url.endsWith("/auth/me")) return jsonResponse(platformPrincipal);
       if (url.endsWith("/access")) return jsonResponse({ tenant, capabilities: ["vulnerabilities.evidence.read", "imports.read"] });
-      if (url.includes("/non-published-records")) return jsonResponse({ items: [item(1), item(2)], next_cursor: null, total: 2 });
-      if (url.includes("/observations")) return jsonResponse({ items: [], next_cursor: null });
+      if (url.includes("/quarantine-import-records")) return jsonResponse({ items: [item(1), item(2)], next_cursor: null, total: 2 });
+      if (url.includes("/quarantine-observations/summary")) return jsonResponse({ total: 0, unresolved: 0, quarantined: 0 });
+      if (url.includes("/quarantine-observations")) return jsonResponse({ items: [], next_cursor: null, total: 0 });
       throw new Error(`Unexpected request: ${url}`);
     }));
     renderApp(`/tenants/${tenant.id}/observations`);
-    expect(await screen.findByText((_, element) => Boolean(
-      element?.classList.contains("security-note")
-      && element.textContent?.includes("2 unidades fuente contabilizadas") === true
-    ))).toBeInTheDocument();
+    expect(await screen.findByText("Finding 1")).toBeInTheDocument();
     expect(screen.getByText("result-1")).toBeInTheDocument();
     expect(screen.getByText("result-2")).toBeInTheDocument();
   });

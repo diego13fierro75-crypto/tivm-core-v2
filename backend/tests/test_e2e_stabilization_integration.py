@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, event, text
 
 from tivm_core.admin.bootstrap_tenant import BootstrapArguments, InitialPassword, bootstrap
 from tivm_core.core.config import get_settings
@@ -98,7 +98,7 @@ def _prepare_greenbone(
 
 
 def test_real_flow_stabilization(database_engines: tuple[Engine, Engine], tmp_path: Path) -> None:
-    _, migration_engine = database_engines
+    app_engine, migration_engine = database_engines
     _, admin_home, admin_email = _bootstrap(migration_engine, "platform", platform_admin=True)
     _, normal_tenant, normal_email = _bootstrap(migration_engine, "normal")
     settings = get_settings().model_copy(
@@ -242,10 +242,81 @@ def test_real_flow_stabilization(database_engines: tuple[Engine, Engine], tmp_pa
             )
             assert unresolved_comparison.status_code == 200, unresolved_comparison.text
             expected = unresolved_comparison.json()["counts"]["not_processable"]
-            evidence = admin.get(f"/api/v1/tenants/{target}/non-published-records")
+            evidence = admin.get(f"/api/v1/tenants/{target}/quarantine-import-records")
             assert evidence.status_code == 200, evidence.text
             assert evidence.json()["total"] == expected == 2
             assert len(evidence.json()["items"]) == expected
+            assert all(
+                item["origin"]["import_id"] == str(unresolved_intake["id"])
+                for item in evidence.json()["items"]
+            )
+            assert all(item["origin"]["original_filename"] for item in evidence.json()["items"])
+            record_id = evidence.json()["items"][0]["id"]
+            detail = admin.get(f"/api/v1/tenants/{target}/quarantine-import-records/{record_id}")
+            assert detail.status_code == 200
+            assert detail.json()["raw_locator"]
+            assert "normalized_payload" not in detail.json()
+            protected_evidence = admin.get(
+                f"/api/v1/tenants/{target}/quarantine-import-records/{record_id}/evidence"
+            )
+            assert protected_evidence.status_code == 200
+            assert protected_evidence.headers["cache-control"] == "no-store"
+            assert protected_evidence.json()["normalized_payload"]
+            assert (
+                normal.get(
+                    f"/api/v1/tenants/{normal_tenant}/quarantine-import-records/{record_id}"
+                ).status_code
+                == 404
+            )
+            searched = admin.get(
+                f"/api/v1/tenants/{target}/quarantine-import-records",
+                params={"search": evidence.json()["items"][0]["source_record_id"]},
+            )
+            assert searched.status_code == 200 and searched.json()["total"] >= 1
+            first_page = admin.get(
+                f"/api/v1/tenants/{target}/quarantine-import-records",
+                params={"limit": 1, "sort": "received_desc"},
+            )
+            assert first_page.status_code == 200
+            assert first_page.json()["next_cursor"] is not None
+            second_page = admin.get(
+                f"/api/v1/tenants/{target}/quarantine-import-records",
+                params={
+                    "limit": 1,
+                    "sort": "received_desc",
+                    "cursor": first_page.json()["next_cursor"],
+                },
+            )
+            assert second_page.status_code == 200
+            assert second_page.json()["items"][0]["id"] != first_page.json()["items"][0]["id"]
+            query_counts: list[int] = []
+            for page_limit in (1, 50):
+                count = 0
+
+                def count_query(*_args: object) -> None:
+                    nonlocal count
+                    count += 1
+
+                event.listen(app_engine, "before_cursor_execute", count_query)
+                try:
+                    assert (
+                        admin.get(
+                            f"/api/v1/tenants/{target}/quarantine-import-records",
+                            params={"limit": page_limit},
+                        ).status_code
+                        == 200
+                    )
+                finally:
+                    event.remove(app_engine, "before_cursor_execute", count_query)
+                query_counts.append(count)
+            assert query_counts[0] == query_counts[1]
+            assert (
+                admin.get(
+                    f"/api/v1/tenants/{target}/quarantine-import-records",
+                    params={"cursor": "incompatible"},
+                ).status_code
+                == 422
+            )
 
             candidates = admin.get(
                 f"/api/v1/tenants/{target}/imports/{first_upload.json()['id']}/source-candidates"

@@ -229,6 +229,72 @@ export type ObservationListResponse = {
   next_cursor: string | null;
 };
 
+export type QuarantineSource = {
+  display_name: string;
+  code: string;
+  namespace: string;
+  source_instance_id: string | null;
+};
+
+export type QuarantineOrigin = {
+  import_id: string | null;
+  artifact_id: string | null;
+  original_filename: string | null;
+};
+
+export type QuarantineAsset = {
+  id: string;
+  display_name: string;
+  asset_type: string;
+  identifier: string | null;
+};
+
+export type QuarantineObservation = {
+  id: string;
+  publication_status: "UNRESOLVED" | "QUARANTINED";
+  resolution_reason: string;
+  reported_title: string | null;
+  source_occurrence_id: string | null;
+  source_record_id: string | null;
+  service_protocol: string | null;
+  service_port: number | null;
+  affected_service: string | null;
+  observed_at: string | null;
+  received_at: string;
+  updated_at: string | null;
+  normalized_finding_type: string | null;
+  reported_classification: string | null;
+  plugin_namespace: string | null;
+  plugin_id: string | null;
+  evidence_reference: string | null;
+  evidence_sha256: string;
+  source: QuarantineSource;
+  origin: QuarantineOrigin;
+  asset: QuarantineAsset | null;
+  received_asset_identifiers: string[];
+  parser: string | null;
+  mapping: string | null;
+  rules_version: string | null;
+};
+
+export type QuarantineObservationListResponse = {
+  items: QuarantineObservation[];
+  next_cursor: string | null;
+  total: number;
+};
+
+export type QuarantineObservationSummary = {
+  total: number;
+  unresolved: number;
+  quarantined: number;
+};
+
+export type QuarantineObservationEvidence = {
+  evidence_payload: Record<string, unknown> | null;
+  evidence_reference: string | null;
+  evidence_sha256: string;
+};
+
 export type FieldPresence<T> = {
   state: string;
   value?: T;
@@ -409,6 +475,46 @@ export type ScannerRecordListResponse = {
   items: ScannerStagingRecord[];
   next_cursor: string | null;
   total?: number | null;
+};
+
+export type QuarantineImportRecord = {
+  id: string;
+  record_sequence: number;
+  raw_locator: Record<string, unknown>;
+  source_record_id: string | null;
+  source_occurrence_id: string | null;
+  title: string | null;
+  description: string | null;
+  validation_state: string;
+  resolution_state: string;
+  publication_state: string;
+  final_disposition: string | null;
+  resolved_asset_id: string | null;
+  resolved_asset_name: string | null;
+  resolved_asset_type: string | null;
+  issue_severity: string | null;
+  issue_code: string | null;
+  issue_message: string | null;
+  issue_field: string | null;
+  issue_details: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  source: QuarantineSource;
+  origin: { import_id: string; artifact_id: string; original_filename: string };
+  received_asset_identifiers: string[];
+  parser: string | null;
+  mapping: string | null;
+};
+
+export type QuarantineImportRecordListResponse = {
+  items: QuarantineImportRecord[];
+  next_cursor: string | null;
+  total: number;
+};
+
+export type QuarantineImportRecordEvidence = {
+  normalized_payload: Record<string, unknown>;
+  raw_record_sha256: string;
 };
 
 export type ScannerIssue = {

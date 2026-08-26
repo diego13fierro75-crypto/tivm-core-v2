@@ -228,6 +228,28 @@ details { margin-top: .8rem; }
 summary { cursor: pointer; color: var(--accent); font-weight: 700; }
 .evidence-json { padding: 1rem; border-radius: 8px; background: #050a11; color: #c5e0da; overflow: auto; font-size: .78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .evidence-reference { overflow-wrap: anywhere; color: var(--muted); }
+.quarantine-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; margin-bottom: 1rem; }
+.summary-card { display: grid; gap: .35rem; padding: 1rem; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.summary-card span { color: var(--muted); font-size: .72rem; }
+.summary-card strong { font-size: 1.5rem; }
+.quarantine-filters { padding: 1rem; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.quarantine-filters > .filter-bar { padding: 0; border: 0; margin: 0; }
+.quarantine-filters .secondary-filters { margin-top: 1rem; }
+.quarantine-filters .secondary-filters .filter-bar { margin: .8rem 0 0; padding: 0; border: 0; }
+.form-actions { display: flex; gap: .6rem; margin-top: 1rem; }
+.quarantine-table table { min-width: 1050px; table-layout: fixed; }
+.quarantine-table td { vertical-align: top; overflow-wrap: anywhere; }
+.quarantine-table th { width: 16.66%; }
+.wrap-anywhere { overflow-wrap: anywhere; word-break: break-word; }
+.empty-inline { color: var(--muted); padding: 1rem; border: 1px dashed var(--line); border-radius: var(--radius); }
+.quarantine-detail .content-section { margin: 0; padding: 1rem; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.quarantine-detail .content-section h2 { margin-top: 0; font-size: 1rem; }
+.detail-list { display: grid; gap: .8rem; }
+.detail-list p { display: grid; gap: .2rem; margin: 0; }
+.detail-list p > strong { color: var(--muted); font-size: .75rem; }
+.detail-list p > small { display: block; }
+.button-link { width: fit-content; padding: 0; border: 0; background: transparent; color: var(--accent); cursor: pointer; }
+@media (max-width: 900px) { .quarantine-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .compact-list { list-style: none; padding: 0; margin: 0; }
 .compact-list li { display: flex; justify-content: space-between; gap: 1rem; padding: .7rem 0; border-top: 1px solid var(--line); }
 .compact-list li:first-child { border-top: 0; }

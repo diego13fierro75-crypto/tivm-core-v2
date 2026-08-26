@@ -350,6 +350,59 @@ class StagingRecordListResponse(StrictModel):
     total: int | None = None
 
 
+class QuarantineImportSourceResponse(StrictModel):
+    display_name: str
+    code: str
+    namespace: str
+    source_instance_id: UUID | None
+
+
+class QuarantineImportOriginResponse(StrictModel):
+    import_id: UUID
+    artifact_id: UUID
+    original_filename: str
+
+
+class QuarantineImportRecordResponse(StrictModel):
+    id: UUID
+    record_sequence: int
+    raw_locator: dict[str, object]
+    source_record_id: str | None
+    source_occurrence_id: str | None
+    title: str | None
+    description: str | None
+    validation_state: str
+    resolution_state: str
+    publication_state: str
+    final_disposition: str | None
+    resolved_asset_id: UUID | None
+    resolved_asset_name: str | None
+    resolved_asset_type: str | None
+    issue_severity: str | None
+    issue_code: str | None
+    issue_message: str | None
+    issue_field: str | None
+    issue_details: dict[str, object]
+    created_at: datetime
+    updated_at: datetime
+    source: QuarantineImportSourceResponse
+    origin: QuarantineImportOriginResponse
+    received_asset_identifiers: tuple[str, ...] = ()
+    parser: str | None = None
+    mapping: str | None = None
+
+
+class QuarantineImportRecordListResponse(StrictModel):
+    items: tuple[QuarantineImportRecordResponse, ...]
+    next_cursor: str | None
+    total: int
+
+
+class QuarantineImportRecordEvidenceResponse(StrictModel):
+    normalized_payload: dict[str, object]
+    raw_record_sha256: str
+
+
 class StagingIssueResponse(StrictModel):
     id: UUID
     staging_record_id: UUID | None

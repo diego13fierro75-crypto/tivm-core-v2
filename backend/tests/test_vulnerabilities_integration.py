@@ -207,6 +207,11 @@ def test_publish_actionable_replay_reobserve_and_http_separation(
         assert [row["id"] for row in actionables.json()["items"]] == [str(published[1])]
         assert [row["id"] for row in informationals.json()["items"]] == [str(information[1])]
         assert summary.json()["total"] == 1 and summary.json()["high"] == 1
+        quarantine_summary = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/quarantine-observations/summary"
+        )
+        assert quarantine_summary.status_code == 200
+        assert quarantine_summary.json() == {"total": 0, "unresolved": 0, "quarantined": 0}
         evidence = client.get(
             f"/api/v1/tenants/{owner.tenant_id}/findings/{published[1]}/observations"
         )
@@ -273,6 +278,50 @@ def test_source_record_conflict_provisional_and_archived_quarantine(
         assert any(
             row["resolution_reason"] == "ASSET_ARCHIVED" for row in unresolved.json()["items"]
         )
+        quarantine_summary = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/quarantine-observations/summary"
+        )
+        assert quarantine_summary.json() == {"total": 1, "unresolved": 0, "quarantined": 1}
+        quarantine_list = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/quarantine-observations",
+            params={"search": "archived-1", "sort": "received_desc"},
+        )
+        assert quarantine_list.status_code == 200, quarantine_list.text
+        assert quarantine_list.json()["total"] == 1
+        row = quarantine_list.json()["items"][0]
+        assert row["id"] == str(quarantined[3])
+        assert row["origin"] == {
+            "import_id": None,
+            "artifact_id": None,
+            "original_filename": None,
+        }
+        assert "evidence_payload" not in row and row["asset"] is not None
+        detail = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/quarantine-observations/{quarantined[3]}"
+        )
+        assert detail.status_code == 200
+        assert detail.json()["id"] == str(quarantined[3])
+        assert "finding_id" not in detail.json()
+        evidence = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/quarantine-observations/{quarantined[3]}/evidence"
+        )
+        assert evidence.status_code == 200
+        assert evidence.headers["cache-control"] == "no-store"
+        assert evidence.json()["evidence_payload"]["record"] == "archived-1"
+        assert (
+            client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/quarantine-observations",
+                params={"cursor": "incompatible"},
+            ).status_code
+            == 422
+        )
+        with _client(owners[1]) as foreign_client:
+            assert (
+                foreign_client.get(
+                    f"/api/v1/tenants/{owners[1].tenant_id}/quarantine-observations/{quarantined[3]}"
+                ).status_code
+                == 404
+            )
 
 
 def test_rollback_retry_invalid_reference_and_knowledge_match(
