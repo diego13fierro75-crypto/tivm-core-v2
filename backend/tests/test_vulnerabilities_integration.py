@@ -778,3 +778,298 @@ def test_actionable_read_model_filters_cursor_aggregates_and_fixed_query_count(
             finally:
                 event.remove(app_engine, "before_cursor_execute", count_query)
         assert query_count == 7
+
+
+def test_informational_read_model_filters_detail_and_fixed_query_count(
+    database_engines: tuple[Engine, Engine], owners: tuple[Owner, Owner]
+) -> None:
+    app_engine, migration_engine = database_engines
+    owner, foreign = owners
+    with _client(owner) as client, _client(foreign) as foreign_client:
+        asset_response = client.post(
+            f"/api/v1/tenants/{owner.tenant_id}/assets",
+            json={
+                "display_name": "informational-read-host",
+                "environment": "production",
+                "location": "quito",
+                "identifiers": [
+                    {"identifier_type": "HOSTNAME", "value": "INFO-READ-HOST"},
+                    {"identifier_type": "IP_ADDRESS", "value": "192.0.2.91"},
+                ],
+            },
+            headers={
+                "X-CSRF-Token": client.cookies[CSRF_COOKIE_NAME],
+                "X-Correlation-ID": str(uuid4()),
+            },
+        )
+        assert asset_response.status_code == 201
+        asset_id = UUID(asset_response.json()["id"])
+        first_observed = datetime(2026, 8, 20, 10, 0, tzinfo=UTC)
+        last_observed = datetime(2026, 8, 21, 11, 0, tzinfo=UTC)
+        references = (
+            ReferenceInput(VulnerabilityIdentifierType.ADVISORY, "vendor", "ADV-INFO-1"),
+            ReferenceInput(VulnerabilityIdentifierType.CVE, "CVE", "CVE-2026-99001"),
+        )
+        primary_input = replace(
+            _input(
+                asset_id,
+                kind=FindingType.INFORMATIONAL,
+                record="informational-rich-1",
+                occurrence="informational-rich",
+                severity=None,
+                title="Informational service banner",
+                received_at=datetime(2026, 8, 20, 12, 0, tzinfo=UTC),
+            ),
+            observed_at=first_observed,
+            service_protocol="tcp",
+            service_port=443,
+            affected_service="https",
+            references=references,
+        )
+        primary = _publish(app_engine, client, owner, primary_input, uuid4())
+        _publish(
+            app_engine,
+            client,
+            owner,
+            replace(
+                primary_input,
+                source_record_id="informational-rich-2",
+                source_record_fingerprint=hashlib.sha256(b"informational-rich-2").digest(),
+                observed_at=last_observed,
+                received_at=datetime(2026, 8, 21, 12, 0, tzinfo=UTC),
+            ),
+            uuid4(),
+        )
+        provisional = _publish(
+            app_engine,
+            client,
+            owner,
+            replace(
+                _input(
+                    asset_id,
+                    kind=FindingType.INFORMATIONAL,
+                    record="informational-provisional",
+                    occurrence=None,
+                    severity=None,
+                    title="Provisional informational note",
+                ),
+                source_record_fingerprint=None,
+                plugin_namespace=None,
+                plugin_id=None,
+                service_protocol=None,
+                service_port=None,
+                affected_service=None,
+            ),
+            uuid4(),
+        )
+        actionable = _publish(
+            app_engine,
+            client,
+            owner,
+            _input(
+                asset_id,
+                record="informational-separation-actionable",
+                occurrence="informational-separation-actionable",
+                title="Actionable excluded from informational",
+            ),
+            uuid4(),
+        )
+
+        collection = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/informational-findings",
+            params={"asset_id": str(asset_id), "sort": "title_asc"},
+        )
+        assert collection.status_code == 200, collection.text
+        body = collection.json()
+        assert {row["id"] for row in body["items"]} == {str(primary[1]), str(provisional[1])}
+        assert str(actionable[1]) not in {row["id"] for row in body["items"]}
+        assert all("technical_severity" not in row for row in body["items"])
+        rich = next(row for row in body["items"] if row["id"] == str(primary[1]))
+        assert rich["primary_reference"]["raw_value"] == "CVE-2026-99001"
+        assert rich["observation_count"] == 2 and rich["source_count"] == 1
+        assert rich["exposures"] == [
+            {
+                "protocol": "tcp",
+                "port": 443,
+                "service": "https",
+                "observation_count": 2,
+                "sources": ["TEST_SCANNER:scanner-instance-a"],
+            }
+        ]
+        null_context = next(row for row in body["items"] if row["id"] == str(provisional[1]))
+        assert null_context["exposures"][0]["protocol"] is None
+        assert null_context["exposures"][0]["port"] is None
+        assert null_context["exposures"][0]["service"] is None
+
+        summary = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/informational-findings/summary",
+            params={"asset_id": str(asset_id)},
+        )
+        assert summary.status_code == 200, summary.text
+        assert summary.json() == {"total": 2, "assets": 1, "observations": 3, "sources": 1}
+        for search in (
+            "Informational service banner",
+            "CVE-2026-99001",
+            "1001",
+            "informational-read-host",
+            "192.0.2.91",
+        ):
+            filtered = client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/informational-findings",
+                params={"asset_id": str(asset_id), "search": search},
+            )
+            assert filtered.status_code == 200, (search, filtered.text)
+            assert any(row["id"] == str(primary[1]) for row in filtered.json()["items"])
+            matching_summary = client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/informational-findings/summary",
+                params={"asset_id": str(asset_id), "search": search},
+            ).json()
+            assert matching_summary["total"] == len(filtered.json()["items"])
+        assert client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/informational-findings",
+            params={"asset_id": str(asset_id), "identity_status": "PROVISIONAL"},
+        ).json()["items"][0]["id"] == str(provisional[1])
+        assert client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/informational-findings",
+            params={"asset_id": str(asset_id), "source_system": "TEST_SCANNER"},
+        ).json()["items"]
+        date_filtered = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/informational-findings",
+            params={
+                "asset_id": str(asset_id),
+                "environment": "production",
+                "location": "quito",
+                "received_from": "2026-08-21T00:00:00Z",
+                "received_to": "2026-08-22T00:00:00Z",
+            },
+        ).json()["items"]
+        assert [row["id"] for row in date_filtered] == [str(primary[1])]
+
+        for sort in (
+            "last_observed_desc",
+            "first_observed_desc",
+            "title_asc",
+            "asset_asc",
+            "observation_count_desc",
+        ):
+            first_page = client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/informational-findings",
+                params={"asset_id": str(asset_id), "sort": sort, "limit": 1},
+            )
+            assert first_page.status_code == 200, (sort, first_page.text)
+            cursor = first_page.json()["next_cursor"]
+            assert cursor and "{" not in cursor
+            second_page = client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/informational-findings",
+                params={
+                    "asset_id": str(asset_id),
+                    "sort": sort,
+                    "limit": 1,
+                    "cursor": cursor,
+                },
+            )
+            assert second_page.status_code == 200, (sort, second_page.text)
+            assert second_page.json()["items"][0]["id"] != first_page.json()["items"][0]["id"]
+            incompatible = client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/informational-findings",
+                params={"sort": "title_asc", "cursor": cursor},
+            )
+            if sort != "title_asc":
+                assert incompatible.status_code == 422
+
+        detail = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/informational-findings/{primary[1]}"
+        )
+        assert detail.status_code == 200
+        assert "technical_severity" not in detail.json()
+        assert detail.json()["sources"][0]["observation_count"] == 2
+        evidence = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/informational-findings/{primary[1]}/observations"
+        )
+        assert evidence.status_code == 200
+        assert {row["finding_id"] for row in evidence.json()["items"]} == {str(primary[1])}
+        assert all(row["normalized_technical_severity"] is None for row in evidence.json()["items"])
+        assert (
+            foreign_client.get(
+                f"/api/v1/tenants/{foreign.tenant_id}/informational-findings/{primary[1]}"
+            ).status_code
+            == 404
+        )
+
+        archived_asset_id = _asset(client, owner, "archived informational host")
+        archived_asset_finding = _publish(
+            app_engine,
+            client,
+            owner,
+            _input(
+                archived_asset_id,
+                kind=FindingType.INFORMATIONAL,
+                record="archived-asset-information",
+                occurrence="archived-asset-information",
+                severity=None,
+            ),
+            uuid4(),
+        )
+        archived = client.post(
+            f"/api/v1/tenants/{owner.tenant_id}/assets/{archived_asset_id}/archive",
+            json={"expected_version": 1, "reason": "integration fixture"},
+            headers={
+                "X-CSRF-Token": client.cookies[CSRF_COOKIE_NAME],
+                "X-Correlation-ID": str(uuid4()),
+            },
+        )
+        assert archived.status_code == 200
+        assert not client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/informational-findings",
+            params={"asset_id": str(archived_asset_id)},
+        ).json()["items"]
+        included = client.get(
+            f"/api/v1/tenants/{owner.tenant_id}/informational-findings",
+            params={"asset_id": str(archived_asset_id), "include_archived_assets": True},
+        ).json()["items"]
+        assert included[0]["id"] == str(archived_asset_finding[1])
+
+        with migration_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    UPDATE finding.findings
+                    SET record_status='ARCHIVED', archived_at=CURRENT_TIMESTAMP,
+                        archive_reason='integration fixture', version_no=version_no+1
+                    WHERE tenant_id=:tenant_id AND id=:finding_id
+                    """
+                ),
+                {"tenant_id": owner.tenant_id, "finding_id": provisional[1]},
+            )
+        assert (
+            client.get(
+                f"/api/v1/tenants/{owner.tenant_id}/informational-findings",
+                params={"asset_id": str(asset_id), "record_status": "ARCHIVED"},
+            ).json()["items"][0]["record_status"]
+            == "ARCHIVED"
+        )
+
+        token = client.cookies[SESSION_COOKIE_NAME]
+        query_count = 0
+
+        def count_query(*_args: object) -> None:
+            nonlocal query_count
+            query_count += 1
+
+        with Session(app_engine) as session, session.begin():
+            access = begin_tenant_access(session.connection(), token, owner.tenant_id)
+            assert access
+            event.listen(app_engine, "before_cursor_execute", count_query)
+            try:
+                page = finding_service.list_findings(
+                    session,
+                    access,
+                    finding_type=FindingType.INFORMATIONAL,
+                    limit=100,
+                    cursor=None,
+                    asset_id=asset_id,
+                )
+                finding_service.enrich_findings(session, access, tuple(page.items))
+            finally:
+                event.remove(app_engine, "before_cursor_execute", count_query)
+        assert query_count == 7

@@ -185,6 +185,13 @@ dd { margin: 0; color: var(--text); }
 .finding-table th:nth-child(5) { width: 17%; }
 .finding-table th:nth-child(6) { width: 9%; }
 .finding-table th:nth-child(7) { width: 7%; }
+.informational-finding-table table { min-width: 760px; }
+.informational-finding-table th:nth-child(1) { width: 23%; }
+.informational-finding-table th:nth-child(2) { width: 16%; }
+.informational-finding-table th:nth-child(3) { width: 19%; }
+.informational-finding-table th:nth-child(4) { width: 14%; }
+.informational-finding-table th:nth-child(5) { width: 19%; }
+.informational-finding-table th:nth-child(6) { width: 9%; }
 .secondary-filters { flex: 1 0 100%; margin: 0; padding: .7rem .8rem; border: 1px solid var(--line); border-radius: 9px; }
 .secondary-filters > div { display: grid; grid-template-columns: repeat(4, minmax(160px, 1fr)); gap: .75rem; margin-top: .8rem; }
 .finding-header-status { display: flex; align-items: center; gap: .6rem; }

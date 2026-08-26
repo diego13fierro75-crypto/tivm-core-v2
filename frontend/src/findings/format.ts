@@ -6,7 +6,7 @@ export function formatDate(value: string | null, missing = "No reportado") {
     : missing;
 }
 
-export function severityLabel(value: string | null) {
+export function severityLabel(value: string | null | undefined) {
   return ({ LOW: "Baja", MEDIUM: "Media", HIGH: "Alta", CRITICAL: "Crítica" } as Record<string, string>)[value ?? ""] ?? "Sin clasificar";
 }
 

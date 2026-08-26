@@ -185,15 +185,21 @@ describe("finding separation and evidence", () => {
   });
 
   it("renders the tenant-wide informational summary without severity metrics", async () => {
+    const informationalFinding = Object.fromEntries(
+      Object.entries(finding).filter(([key]) => key !== "technical_severity"),
+    );
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = requestUrl(input);
       if (url.endsWith("/auth/me")) return jsonResponse(principal);
       if (url.endsWith("/access")) return jsonResponse(access);
       if (url.includes("/informational-findings/summary")) {
-        return jsonResponse({ total: 291, assets: 3, sources: 1 });
+        return jsonResponse({ total: 291, assets: 3, observations: 294, sources: 1 });
       }
       if (url.includes("/informational-findings?")) {
-        return jsonResponse({ items: [], next_cursor: null });
+        return jsonResponse({
+          items: [{ ...informationalFinding, finding_type: "INFORMATIONAL" }],
+          next_cursor: null,
+        });
       }
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -202,8 +208,29 @@ describe("finding separation and evidence", () => {
     renderApp(`/tenants/${tenant.id}/informational-findings`);
 
     expect(await screen.findByLabelText("Resumen informativos")).toHaveTextContent(
-      "Total informativos291Activos3Fuentes1",
+      "Total informativos291Activos canónicos3Observaciones publicadas294Fuentes observadoras1",
     );
+    expect(screen.getByText("Evidencia técnica y contexto conservados que no requieren una acción de remediación.")).toBeInTheDocument();
+    const table = screen.getByRole("table");
+    expect(within(table).getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
+      "Hallazgo",
+      "Referencia",
+      "Activo",
+      "Exposición",
+      "Actividad",
+      "Estado",
+    ]);
+    expect(within(table).getByText("100")).toBeInTheDocument();
+    expect(within(table).getByText("Identificador fuente")).toBeInTheDocument();
+    expect(within(table).getByRole("link", { name: "web-01.example.test" })).toHaveAttribute(
+      "href",
+      `/tenants/${tenant.id}/assets/${finding.asset.id}`,
+    );
+    expect(screen.getByLabelText("Estado de identidad")).toBeInTheDocument();
+    expect(screen.getByLabelText("Estado del registro")).toBeInTheDocument();
+    expect(screen.getByLabelText("Orden")).toHaveValue("last_observed_desc");
+    expect(screen.getByText("Filtros secundarios")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Severidad")).not.toBeInTheDocument();
     expect(screen.queryByText("Crítica")).not.toBeInTheDocument();
     expect(screen.queryByText("Alta")).not.toBeInTheDocument();
     expect(screen.queryByText("Media")).not.toBeInTheDocument();
@@ -211,13 +238,52 @@ describe("finding separation and evidence", () => {
     expect(screen.queryByText(/CVSS/i)).not.toBeInTheDocument();
   });
 
+  it("applies the same informational filters to list and summary", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = requestUrl(input);
+      if (url.endsWith("/auth/me")) return jsonResponse(principal);
+      if (url.endsWith("/access")) return jsonResponse(access);
+      if (url.includes("/informational-findings/summary")) {
+        return jsonResponse({ total: 0, assets: 0, observations: 0, sources: 0 });
+      }
+      if (url.includes("/informational-findings?")) {
+        return jsonResponse({ items: [], next_cursor: null });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderApp(`/tenants/${tenant.id}/informational-findings`);
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: "Hallazgos informativos" });
+    await user.type(screen.getByLabelText("Buscar"), "banner");
+    await user.type(screen.getByLabelText("Fuente"), "TEST_SCANNER");
+    await user.selectOptions(screen.getByLabelText("Estado de identidad"), "PROVISIONAL");
+    await user.selectOptions(screen.getByLabelText("Estado del registro"), "ARCHIVED");
+    await user.selectOptions(screen.getByLabelText("Orden"), "observation_count_desc");
+    await user.click(screen.getByText("Filtros secundarios"));
+    await user.type(screen.getByLabelText("Ambiente"), "production");
+    await user.type(screen.getByLabelText("Ubicación"), "quito");
+    await user.click(screen.getByLabelText("Incluir activos archivados"));
+    await user.click(screen.getByRole("button", { name: "Aplicar" }));
+    await waitFor(() => {
+      const filtered = fetchMock.mock.calls
+        .map(([input]) => requestUrl(input))
+        .filter((url) => url.includes("informational-findings"));
+      expect(filtered.some((url) => url.includes("search=banner") && url.includes("source_system=TEST_SCANNER") && url.includes("identity_status=PROVISIONAL") && url.includes("record_status=ARCHIVED") && url.includes("sort=observation_count_desc") && url.includes("environment=production") && url.includes("location=quito") && url.includes("include_archived_assets=true"))).toBe(true);
+      expect(filtered.some((url) => url.includes("/summary?") && url.includes("search=banner") && url.includes("record_status=ARCHIVED"))).toBe(true);
+    });
+  });
+
   it("keeps informational detail free of actionable severity presentation", async () => {
+    const baseFinding = Object.fromEntries(
+      Object.entries(finding).filter(([key]) => key !== "technical_severity"),
+    );
     const informationalFinding = {
-      ...finding,
+      ...baseFinding,
       finding_type: "INFORMATIONAL" as const,
-      technical_severity: null,
-      references: [],
-      plugin_references: [],
+      asset: { ...finding.asset, criticality: null },
+      sources: [{ ...finding.sources[0], source_system: "TENABLE_NESSUS_CSV", source_namespace: "tenable-final" }],
+      exposures: [{ ...finding.exposures[0], sources: ["TENABLE_NESSUS_CSV:tenable-final"] }],
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = requestUrl(input);
@@ -235,11 +301,17 @@ describe("finding separation and evidence", () => {
     renderApp(`/tenants/${tenant.id}/informational-findings/${finding.id}`);
     const user = userEvent.setup();
 
-    expect(await screen.findByText("INFORMATIVO")).toBeInTheDocument();
-    expect(screen.queryByText("Sin clasificar")).not.toBeInTheDocument();
+    expect((await screen.findAllByText("Informativo")).length).toBeGreaterThan(0);
+    expect(screen.getByRole("heading", { name: "Activo relacionado" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Resumen temporal" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Contexto técnico observado" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Fuente y trazabilidad" })).toBeInTheDocument();
+    expect(screen.getByText("Sin clasificar")).toBeInTheDocument();
+    expect(screen.getAllByText("Tenable / Nessus CSV").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Asset UUID/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/CVSS/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cargar evidencia" }));
     expect(await screen.findByText("TENABLE_NESSUS_CSV")).toBeInTheDocument();
-    expect(screen.queryByText("Tenable / Nessus CSV")).not.toBeInTheDocument();
   });
 
   it("does not request or expose evidence without the evidence capability", async () => {

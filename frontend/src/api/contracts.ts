@@ -152,7 +152,7 @@ export type Finding = {
   deduplication_version: number;
   technical_key: string | null;
   title: string | null;
-  technical_severity: string | null;
+  technical_severity?: string | null;
   record_status: string;
   first_observed_at: string | null;
   last_observed_at: string | null;
@@ -183,6 +183,7 @@ export type FindingSummary = {
 export type InformationalFindingSummary = {
   total: number;
   assets: number;
+  observations: number;
   sources: number;
 };
 
