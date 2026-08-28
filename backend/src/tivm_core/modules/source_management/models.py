@@ -14,6 +14,31 @@ from tivm_core.db.base import Base
 
 class SourceKind(StrEnum):
     FILE = "FILE"
+    HTTP_DATASET = "HTTP_DATASET"
+    HTTP_API = "HTTP_API"
+    HYBRID = "HYBRID"
+
+
+class IntelligenceSourceMode(StrEnum):
+    DATASET = "DATASET"
+    API = "API"
+    HYBRID = "HYBRID"
+
+
+class IntelligenceSourceHealth(StrEnum):
+    UNKNOWN = "UNKNOWN"
+    HEALTHY = "HEALTHY"
+    DEGRADED = "DEGRADED"
+    FAILED = "FAILED"
+    DISABLED = "DISABLED"
+
+
+class CredentialStatus(StrEnum):
+    NOT_REQUIRED = "NOT_REQUIRED"
+    NOT_CONFIGURED = "NOT_CONFIGURED"
+    CONFIGURED_UNVERIFIED = "CONFIGURED_UNVERIFIED"
+    VALID = "VALID"
+    INVALID = "INVALID"
 
 
 class SourceSystemStatus(StrEnum):
@@ -176,6 +201,132 @@ class SourceContract(Base):
         if current is not None and current != value:
             raise ValueError("source contract identity is immutable")
         return value
+
+
+class IntelligenceSourceConfig(Base):
+    """Configuración global, inactiva por defecto y sin secretos ni URLs libres."""
+
+    __tablename__ = "intelligence_source_configs"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint("id", name="pk_intelligence_source_configs"),
+        sa.ForeignKeyConstraint(
+            ["source_system_id"],
+            ["source.source_systems.id"],
+            name="fk_intel_source_configs_source_system",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["active_contract_id", "source_system_id"],
+            ["source.source_contracts.id", "source.source_contracts.source_system_id"],
+            name="fk_intel_source_configs_contract_system",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["current_error_id"],
+            ["ingestion.intelligence_errors.id"],
+            name="fk_intel_source_configs_current_error",
+            ondelete="RESTRICT",
+            use_alter=True,
+        ),
+        sa.UniqueConstraint("connector_code", name="uq_intelligence_source_configs_connector"),
+        sa.CheckConstraint(
+            "char_length(connector_code) BETWEEN 1 AND 64 AND connector_code=upper(connector_code) "
+            "AND connector_code ~ '^[A-Z][A-Z0-9_]*$'",
+            name="connector",
+        ),
+        sa.CheckConstraint(f"mode IN ({_quoted(IntelligenceSourceMode)})", name="mode"),
+        sa.CheckConstraint(
+            "schedule_interval>interval '0 seconds' AND next_due_at>=schedule_anchor_at",
+            name="schedule",
+        ),
+        sa.CheckConstraint(
+            f"health_status IN ({_quoted(IntelligenceSourceHealth)})", name="health"
+        ),
+        sa.CheckConstraint("enabled OR health_status='DISABLED'", name="enabled_health"),
+        sa.CheckConstraint(
+            "credential_ref IS NULL OR (char_length(credential_ref) BETWEEN 3 AND 255 "
+            "AND credential_ref ~ '^[A-Z][A-Z0-9_.:-]*$')",
+            name="credential_ref",
+        ),
+        sa.CheckConstraint(
+            f"credential_status IN ({_quoted(CredentialStatus)})", name="credential_status"
+        ),
+        sa.CheckConstraint(
+            "(credential_ref IS NULL AND credential_status IN ('NOT_REQUIRED','NOT_CONFIGURED') "
+            "AND credential_validated_at IS NULL) OR (credential_ref IS NOT NULL AND "
+            "credential_status='CONFIGURED_UNVERIFIED' AND credential_validated_at IS NULL) OR "
+            "(credential_ref IS NOT NULL AND credential_status IN ('VALID','INVALID') "
+            "AND credential_validated_at IS NOT NULL)",
+            name="credential_shape",
+        ),
+        sa.CheckConstraint(
+            "allowlist_policy_code ~ '^[A-Z][A-Z0-9_.:-]{0,63}$' AND "
+            "limits_policy_code ~ '^[A-Z][A-Z0-9_.:-]{0,63}$' AND "
+            "freshness_policy_code ~ '^[A-Z][A-Z0-9_.:-]{0,63}$'",
+            name="policy_codes",
+        ),
+        sa.CheckConstraint(
+            "checkpoint_schema_version>=1 AND (checkpoint IS NULL OR "
+            "(jsonb_typeof(checkpoint)='object' AND pg_column_size(checkpoint)<=65536))",
+            name="checkpoint",
+        ),
+        sa.CheckConstraint(
+            "updated_at>=created_at AND (last_checked_at IS NULL OR last_checked_at>=created_at) "
+            "AND (last_success_at IS NULL OR (last_checked_at IS NOT NULL "
+            "AND last_success_at<=last_checked_at))",
+            name="timestamps",
+        ),
+        sa.CheckConstraint("version_no>=1", name="version"),
+        sa.Index(
+            "ix_intel_source_configs_due",
+            "next_due_at",
+            "id",
+            postgresql_where=sa.text("enabled"),
+        ),
+        sa.Index("ix_intel_source_configs_health", "health_status", "last_checked_at", "id"),
+        {"schema": "source"},
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
+    )
+    source_system_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    active_contract_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    connector_code: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    mode: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        sa.Boolean, server_default=sa.text("false"), nullable=False
+    )
+    schedule_interval: Mapped[object] = mapped_column(sa.Interval, nullable=False)
+    schedule_anchor_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    next_due_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    last_checked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    last_success_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    health_status: Mapped[str] = mapped_column(
+        sa.String(16), server_default=sa.text("'DISABLED'"), nullable=False
+    )
+    current_error_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    credential_ref: Mapped[str | None] = mapped_column(sa.String(255))
+    credential_status: Mapped[str] = mapped_column(
+        sa.String(32), server_default=sa.text("'NOT_CONFIGURED'"), nullable=False
+    )
+    credential_validated_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    allowlist_policy_code: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    limits_policy_code: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    freshness_policy_code: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    checkpoint_schema_version: Mapped[int] = mapped_column(
+        sa.SmallInteger, server_default=sa.text("1"), nullable=False
+    )
+    checkpoint: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    version_no: Mapped[int] = mapped_column(
+        sa.BigInteger, server_default=sa.text("1"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
+    )
 
 
 class SourceInstance(Base):

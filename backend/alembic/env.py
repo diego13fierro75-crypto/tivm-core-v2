@@ -30,6 +30,15 @@ from tivm_core.modules.iam.role_models import (
 )
 from tivm_core.modules.iam.security_event_models import SecurityEvent
 from tivm_core.modules.iam.session_models import AuthSession
+from tivm_core.modules.ingestion.intelligence_models import (
+    IntelligenceArtifactBlob,
+    IntelligenceArtifactManifest,
+    IntelligenceBatch,
+    IntelligenceError,
+    IntelligenceExecution,
+    IntelligencePublication,
+    IntelligenceTechnicalEvent,
+)
 from tivm_core.modules.ingestion.models import (
     CommandReceipt as IngestionCommandReceipt,
 )
@@ -49,7 +58,13 @@ from tivm_core.modules.ingestion.models import (
     StagingRecord,
     TechnicalSnapshot,
 )
+from tivm_core.modules.ops.models import (
+    IntelligenceJob,
+    IntelligenceJobTarget,
+    IntelligenceWorkerNode,
+)
 from tivm_core.modules.source_management.models import (
+    IntelligenceSourceConfig,
     MappingVersion,
     SourceContract,
     SourceInstance,
@@ -100,6 +115,7 @@ MODELS = (
     SourceContract,
     SourceInstance,
     MappingVersion,
+    IntelligenceSourceConfig,
     IngestionArtifact,
     ImportBatch,
     StagingRecord,
@@ -115,6 +131,16 @@ MODELS = (
     ImportApproval,
     ImportReconciliation,
     ImportAct,
+    IntelligenceJob,
+    IntelligenceJobTarget,
+    IntelligenceWorkerNode,
+    IntelligenceExecution,
+    IntelligenceBatch,
+    IntelligenceArtifactBlob,
+    IntelligenceArtifactManifest,
+    IntelligenceError,
+    IntelligencePublication,
+    IntelligenceTechnicalEvent,
 )
 target_metadata = Base.metadata
 

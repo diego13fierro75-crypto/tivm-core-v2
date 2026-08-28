@@ -41,9 +41,12 @@ def _offline(*arguments: str) -> str:
     ).stdout
 
 
-def test_ingestion_i0_revision_is_ancestor_of_i1_head() -> None:
+def test_ingestion_i0_revision_is_ancestor_of_current_head() -> None:
     scripts = ScriptDirectory.from_config(Config(ROOT / "alembic.ini"))
-    assert scripts.get_heads() == ["20260817_0021"]
+    current_head = scripts.get_current_head()
+    assert current_head is not None
+    revisions = {item.revision for item in scripts.walk_revisions(base="base", head=current_head)}
+    assert "20260811_0015" in revisions
     assert scripts.get_revision("20260811_0015").down_revision == "20260810_0014"
 
 
