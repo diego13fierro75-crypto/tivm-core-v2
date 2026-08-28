@@ -7,9 +7,11 @@ from unittest.mock import Mock
 from uuid import UUID, uuid5
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 from tivm_core.admin.bootstrap_tenant import (
-    REQUIRED_DATABASE_REVISION,
+    ALEMBIC_CONFIG_PATH,
     BootstrapArguments,
     BootstrapConflict,
     InitialPassword,
@@ -17,6 +19,7 @@ from tivm_core.admin.bootstrap_tenant import (
     _parser,
     _read_initial_password,
     _require_database_contract,
+    _required_database_revision,
     _subcorrelation,
     _validated_arguments,
 )
@@ -183,8 +186,10 @@ def test_command_uses_one_migrator_transaction_and_no_endpoint() -> None:
     source = COMMAND_FILE.read_text(encoding="utf-8")
     assert source.count("with engine.begin() as connection") == 1
     assert "create_migration_engine" in source
-    assert REQUIRED_DATABASE_REVISION == "20260824_0029"
-    assert "REQUIRED_DATABASE_REVISION" in source
+    assert "REQUIRED_DATABASE_REVISION" not in source
+    assert "ScriptDirectory.from_config" in source
+    assert "get_heads()" in source
+    assert "command.upgrade" not in source
     assert "tivm_core_migrator" in source
     assert "commit(" not in source
     assert "FastAPI" not in source
@@ -196,10 +201,17 @@ def test_command_uses_one_migrator_transaction_and_no_endpoint() -> None:
     assert "must_change_password" in source
 
 
+def test_required_database_revision_uses_the_official_single_alembic_head() -> None:
+    scripts = ScriptDirectory.from_config(Config(ALEMBIC_CONFIG_PATH))
+
+    assert scripts.get_heads() == ["20260828_0030"]
+    assert _required_database_revision() == scripts.get_heads()[0]
+
+
 def test_database_contract_accepts_current_head_with_migrator() -> None:
     connection = Mock()
     connection.execute.return_value.one.return_value = (
-        REQUIRED_DATABASE_REVISION,
+        _required_database_revision(),
         "tivm_core_migrator",
     )
 
@@ -209,16 +221,36 @@ def test_database_contract_accepts_current_head_with_migrator() -> None:
 @pytest.mark.parametrize(
     ("revision", "user"),
     [
-        ("20260801_0010", "tivm_core_migrator"),
-        (REQUIRED_DATABASE_REVISION, "tivm_core_app"),
+        ("20260824_0029", "tivm_core_migrator"),
+        ("unknown_revision", "tivm_core_migrator"),
+        (_required_database_revision(), "tivm_core_app"),
     ],
 )
-def test_database_contract_rejects_stale_head_or_non_migrator(revision: str, user: str) -> None:
+def test_database_contract_rejects_incompatible_revision_or_user(revision: str, user: str) -> None:
     connection = Mock()
     connection.execute.return_value.one.return_value = (revision, user)
 
     with pytest.raises(BootstrapConflict, match="database contract mismatch"):
         _require_database_contract(connection)
+
+    connection.execute.assert_called_once()
+
+
+def test_database_contract_rejects_multiple_configured_heads_before_database_access(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scripts = Mock()
+    scripts.get_heads.return_value = ["head_a", "head_b"]
+    monkeypatch.setattr(
+        "tivm_core.admin.bootstrap_tenant.ScriptDirectory.from_config",
+        Mock(return_value=scripts),
+    )
+    connection = Mock()
+
+    with pytest.raises(BootstrapConflict, match="database contract mismatch"):
+        _require_database_contract(connection)
+
+    connection.execute.assert_not_called()
 
 
 def test_command_reuses_lifecycle_functions_in_required_order() -> None:

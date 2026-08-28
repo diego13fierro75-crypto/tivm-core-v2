@@ -7,10 +7,13 @@ import getpass
 import json
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, TextIO
 from uuid import UUID, uuid5
 
 import sqlalchemy as sa
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
@@ -21,7 +24,7 @@ from tivm_core.modules.iam.passwords import hash_password, validate_password, ve
 
 SOURCE = "BOOTSTRAP"
 ALLOWED_SUCCESS_RESULTS = {"APPLIED", "NO_CHANGE"}
-REQUIRED_DATABASE_REVISION = "20260824_0029"
+ALEMBIC_CONFIG_PATH = Path(__file__).resolve().parents[3] / "alembic.ini"
 
 
 class BootstrapConflict(RuntimeError):
@@ -158,11 +161,20 @@ def _read_initial_password(
     return InitialPassword(password)
 
 
+def _required_database_revision() -> str:
+    scripts = ScriptDirectory.from_config(Config(ALEMBIC_CONFIG_PATH))
+    heads = scripts.get_heads()
+    if len(heads) != 1:
+        raise BootstrapConflict("database contract mismatch")
+    return heads[0]
+
+
 def _require_database_contract(connection: Connection) -> None:
+    required_revision = _required_database_revision()
     revision, user = connection.execute(
         sa.text("SELECT (SELECT version_num FROM alembic_version), current_user")
     ).one()
-    if revision != REQUIRED_DATABASE_REVISION or user != "tivm_core_migrator":
+    if revision != required_revision or user != "tivm_core_migrator":
         raise BootstrapConflict("database contract mismatch")
 
 
