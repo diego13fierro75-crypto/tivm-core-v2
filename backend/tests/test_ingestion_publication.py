@@ -109,6 +109,35 @@ def test_mapper_informational_and_unsupported_advisory_are_conservative() -> Non
     assert informational.item.normalized_finding_type is FindingType.INFORMATIONAL
     assert informational.item.normalized_technical_severity is None
 
+    reviewed = _record()
+    reviewed.normalized_payload.update(
+        {
+            "source_system": "PERSISTENT_PENTEST_OCCURRENCE_CSV",
+            "source_namespace": "persistent-pentest-test",
+            "parser_key": "persistent-pentest-occurrence-csv",
+            "reported_severity": _presence("Bajo"),
+            "finding_type_candidate": None,
+            "normalized_technical_severity_candidate": None,
+        }
+    )
+    reviewed_authority = _authority()
+    reviewed_authority.source_code = "PERSISTENT_PENTEST_OCCURRENCE_CSV"
+    reviewed_authority.instance.namespace = "persistent-pentest-test"
+    actionable = staging_record_to_observation_input(
+        reviewed,
+        authority=reviewed_authority,
+        classification_override="ACTIONABLE",
+    )
+    assert actionable.item.normalized_finding_type is FindingType.ACTIONABLE
+    assert actionable.item.normalized_technical_severity is TechnicalSeverity.LOW
+    informational_review = staging_record_to_observation_input(
+        reviewed,
+        authority=reviewed_authority,
+        classification_override="INFORMATIONAL",
+    )
+    assert informational_review.item.normalized_finding_type is FindingType.INFORMATIONAL
+    assert informational_review.item.normalized_technical_severity is None
+
     advisory = staging_record_to_observation_input(
         _record(
             references=[

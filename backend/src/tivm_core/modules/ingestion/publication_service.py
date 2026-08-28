@@ -26,6 +26,9 @@ from tivm_core.modules.ingestion.models import (
     StagingRecord,
     TechnicalSnapshot,
 )
+from tivm_core.modules.ingestion.persistent_pentest_severity import (
+    persistent_pentest_technical_severity,
+)
 from tivm_core.modules.ingestion.service import (
     CorrelationConflict,
     IngestionNotFound,
@@ -291,6 +294,13 @@ def staging_record_to_observation_input(
 
     finding_type_raw = classification_override or payload.get("finding_type_candidate")
     severity_raw = payload.get("normalized_technical_severity_candidate")
+    if classification_override is not None and payload.get("parser_key") == (
+        "persistent-pentest-occurrence-csv"
+    ):
+        normalized = persistent_pentest_technical_severity(
+            _present_text(payload, "reported_severity"), classification_override
+        )
+        severity_raw = normalized.value if normalized is not None else None
     try:
         finding_type = FindingType(finding_type_raw) if finding_type_raw is not None else None
         severity = TechnicalSeverity(severity_raw) if severity_raw is not None else None

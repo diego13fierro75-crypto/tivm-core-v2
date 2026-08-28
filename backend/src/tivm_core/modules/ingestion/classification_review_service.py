@@ -20,6 +20,10 @@ from tivm_core.modules.ingestion.models import (
     StagingRecord,
     TechnicalSnapshot,
 )
+from tivm_core.modules.ingestion.persistent_pentest_severity import (
+    normalize_persistent_pentest_reported_severity,
+    persistent_pentest_technical_severity,
+)
 from tivm_core.modules.ingestion.service import (
     IngestionNotFound,
     IngestionVersionConflict,
@@ -252,6 +256,34 @@ def classification_for_record(record: StagingRecord, decisions: dict[str, str]) 
     return decisions.get(definition[0]) if definition is not None else None
 
 
+def _validate_final_classification(
+    records: tuple[StagingRecord, ...],
+    *,
+    source_definition_key: str,
+    final_classification: str,
+) -> int:
+    matched = 0
+    for record in records:
+        definition = _source_definition(record)
+        if definition is None or definition[0] != source_definition_key:
+            continue
+        payload = record.normalized_payload
+        reported = _present_text(payload, "reported_severity")
+        normalized = normalize_persistent_pentest_reported_severity(reported)
+        final_severity = persistent_pentest_technical_severity(reported, final_classification)
+        candidate = payload.get("normalized_technical_severity_candidate")
+        expected_candidate = normalized.value if normalized is not None else None
+        if candidate not in {None, expected_candidate}:
+            raise InvalidBatchTransition("reported severity normalization is inconsistent")
+        if (
+            final_classification == "ACTIONABLE"
+            and (final_severity.value if final_severity is not None else None) != expected_candidate
+        ):
+            raise InvalidBatchTransition("final technical severity is inconsistent")
+        matched += 1
+    return matched
+
+
 def _finalize_snapshot(
     session: Session,
     access: TenantAccessContext,
@@ -390,13 +422,12 @@ def resolve_classification_review(
         raise InvalidBatchTransition("classification review is already resolved")
 
     records = _records(session, access, import_id)
-    matched = 0
     now = datetime.now(UTC)
-    for record in records:
-        definition = _source_definition(record)
-        if definition is None or definition[0] != review.source_definition_key:
-            continue
-        matched += 1
+    matched = _validate_final_classification(
+        records,
+        source_definition_key=review.source_definition_key,
+        final_classification=decision,
+    )
     if matched == 0:
         raise InvalidBatchTransition("classification review has no staging records")
     review.final_classification = decision
@@ -416,7 +447,7 @@ def resolve_classification_review(
         batch_id=batch.id,
         result_type="CLASSIFICATION_REVIEW",
         result_status="RESOLVED",
-        result_id=review.id,
+        result_id=batch.id,
     )
     session.flush()
     pending = pending_review_count(session, access, import_id)
