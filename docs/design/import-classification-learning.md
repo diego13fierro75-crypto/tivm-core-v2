@@ -2,15 +2,18 @@
 
 | Campo | Valor |
 | --- | --- |
-| Versión | `0.3` |
+| Versión | `0.6` |
 | Fecha | `2026-08-29` |
 | Estado | `BORRADOR PARA REVISIÓN` |
 | Proyecto | `TIVM Core v2` |
 
 Este es el contrato canónico y revisable del aprendizaje de clasificación de
-Importaciones. Cierra el diseño físico conceptual de reglas universales
-exactas, pero no autoriza migraciones, código, endpoints, UI, jobs, datasets,
-entrenamiento ni Machine Learning.
+Importaciones. Depende normativamente de
+[`universal-ingestion-contract.md`](universal-ingestion-contract.md): ninguna
+regla se evalúa antes de producir y validar `CanonicalSecurityObservationV1`.
+Cierra el diseño físico conceptual de reglas universales exactas, pero no
+autoriza migraciones, código, endpoints, UI, jobs, datasets, entrenamiento ni
+Machine Learning.
 
 ## 1. Propósito y límites
 
@@ -30,6 +33,11 @@ Fuera de alcance:
 - publicación autónoma;
 - LLM externo, embeddings, búsqueda vectorial y entrenamiento online.
 
+Este documento no redefine asset, exposición, definición, finding,
+observation, occurrence, replay, deduplicación ni enriquecimiento. Esas
+fronteras pertenecen al contrato universal. Clasificación consume una
+proyección semántica inmutable y nunca modifica dichas identidades.
+
 ## 2. Estado confirmado de dependencias
 
 `20260828_0031` implementó la infraestructura IAM global. Existen:
@@ -46,8 +54,10 @@ Fuera de alcance:
 funciones nuevas. Ninguna capability global concede acceso tenant.
 
 No existen todavía reglas universales, semantic fingerprint, resolver exacto,
-endpoints, worker, UI, dataset ni ML. La siguiente revisión disponible sería
-conceptualmente `20260829_0032`; este documento no la crea ni autoriza. El
+endpoints, worker, UI, dataset ni ML. `20260829_0032` se reserva
+conceptualmente para el fundamento del contrato universal; las reglas
+pertenecen a una migración posterior, conceptualmente `0033` y sujeta al número
+que entonces corresponda. Este documento no crea ni autoriza ninguna. El
 diseño IAM normativo sigue siendo
 `docs/design/platform-global-authorization.md`.
 
@@ -56,7 +66,9 @@ diseño IAM normativo sigue siendo
 ```mermaid
 flowchart TD
     A[Fuente y artifact] --> B[Parser, mapping y contrato]
-    B --> C{Clasificación explícita válida?}
+    B --> U[CanonicalSecurityObservationV1 validada]
+    U --> ST[Staging mutable]
+    ST --> C{Clasificación explícita válida?}
     C -->|Sí| Z[Conservar resultado y continuar]
     C -->|No| D[Decisión determinista del contrato]
     D --> E{Resultado definitivo?}
@@ -71,7 +83,7 @@ flowchart TD
     Q --> R[Resultado compuesto de orquestación]
     R --> S{ML futuro disponible?}
     S -->|No| K[REVIEW_REQUIRED]
-    S -->|Sí, Fases C-D| L[Propuesta, confianza y novedad]
+    S -->|Sí, Fases D-E| L[Propuesta, confianza y novedad]
     L --> K
     K --> M[Decisión humana operativa]
     M --> N{Promoción global explícita?}
@@ -79,20 +91,28 @@ flowchart TD
     N -->|Sí| O[DRAFT sanitizado]
     O --> P[Aprobación y activación global]
     P -.-> G
+    Z --> V[Materializar resultado evaluado]
+    K --> V
+    V --> W[Construir manifests]
+    W --> X[Finalizar Snapshot V2 una vez]
+    X --> Y[Comparación histórica y publicación]
 ```
 
 Precedencia obligatoria:
 
-1. clasificación explícita válida de la fuente;
-2. decisión definitiva del contrato/parser;
-3. regla universal exacta `ACTIVE`, solo si lo anterior sería
+1. producción y validación del contrato universal;
+2. clasificación explícita válida de la fuente;
+3. decisión definitiva del contrato/parser;
+4. regla universal exacta `ACTIVE`, solo si lo anterior sería
    `REVIEW_REQUIRED`;
-4. inferencia ML asistida futura;
-5. revisión humana.
+5. inferencia ML asistida futura;
+6. revisión humana.
 
 Reglas y ML nunca sobrescriben resultados definitivos, no deciden identidad,
 comparación histórica, severidad, evidencia ni publicación y se abstienen ante
-incompatibilidad, ausencia o drift.
+incompatibilidad, ausencia o drift. Tampoco ejecutan enriquecimiento, fusionan
+definiciones entre scanners ni contienen lógica por cliente. La herramienta de
+origen solo acota interpretación, compatibilidad y alcance de identificadores.
 
 ## 4. Sujeto y resultado
 
@@ -121,17 +141,34 @@ almacena ni inventa severidad.
 
 ## 5. Canonical payload `SOURCE_DEFINITION`
 
-### 5.1 Campos vigentes inspeccionados
+### 5.1 Proyección desde el contrato universal
 
-El contrato normalizado V2 y el parser vigente separan título, nombre de
-definición, descripción sanitizada, recomendación sanitizada y
-familia/categoría. También conservan identificador externo, severidad, CVSS,
-referencias, recurso, asset y ocurrencia.
+El payload se construye exclusivamente desde `definition` de una
+`CanonicalSecurityObservationV1` validada. No lee directamente una fila, CSV,
+artifact, parser-specific payload ni evidencia. Título, descripción,
+recomendación, categoría y tipo solo entran cuando el manifest de fuente los
+declara semántica de definición y no contenido de ocurrencia.
 
-Solo los primeros campos semánticos sanitizados entran al payload. Severidad,
-CVSS, referencias, identificador externo, recurso, asset, fechas y ocurrencia
-se excluyen porque pertenecen a otras decisiones o pueden provocar fuga y
-memorización.
+Severidad, CVSS, CVE, identificador externo, exposición, asset, fechas,
+ocurrencia y evidencia se excluyen porque pertenecen a otras decisiones. Para
+registros con CVE, la convergencia ocurre mediante el catálogo Knowledge de
+TIVM; CVE es una asociación many-to-many ortogonal, no reemplaza
+`definition_identity_v1`, no constituye finding identity y no fusiona
+definiciones o findings. La regla no crea ni sustituye esa relación. Para
+registros sin CVE se conservan la definición fuente y su semantic fingerprint
+hasta que exista una definición interna aprobada.
+
+`definition.source_definition_id` es la única ubicación autoritativa de ese ID
+en el contrato universal. Provenance solo aporta validación y no guarda otra
+copia. Source instance y namespace son contexto tenant de procedencia/drift;
+no participan en el semantic fingerprint universal.
+
+Este documento consume sin redefinir las fórmulas normativas del contrato
+universal: con ID estable, `definition_identity_v1` hashea domain separator,
+versión, authority e ID normalizado; sin ID estable, hashea domain separator,
+versión, authority, definition kind, versión de semantic fingerprint y
+semantic fingerprint. Tool y contrato autorizan el transporte mediante el
+registry, pero no fragmentan una identidad con ID estable.
 
 ### 5.2 Esquema exacto V1
 
@@ -144,8 +181,10 @@ memorización.
   "definition_kind": "<tipo semántico estable>",
   "title": {"state": "PRESENT", "value": "<texto>"},
   "description": {"state": "PRESENT", "value": "<texto>"},
+  "impact": {"state": "PRESENT", "value": "<texto>"},
   "recommendation": {"state": "PRESENT", "value": "<texto>"},
   "category": {"state": "PRESENT", "value": "<texto>"},
+  "source_type": {"state": "PRESENT", "value": "<texto>"},
   "subcategory": {"state": "ABSENT"},
   "classification_attributes": {}
 }
@@ -155,30 +194,60 @@ Contrato de campos:
 
 - `contract_family` procede del contrato global, nunca de una instancia;
 - `definition_authority_key` identifica el catálogo global que define el
-  significado de una definición. Procede exclusivamente de una allowlist
-  versionada del contrato global, es estable e independiente del tenant y de
-  cualquier source instance;
-- ejemplos abstractos válidos son `SCANNER_PLUGIN_CATALOG` y
-  `ASSESSMENT_RULE_CATALOG`; no son valores derivados de clientes;
+  significado de una definición. Es el namespace global, único, estable e
+  inmutable declarado por el authority registry versionado; es independiente
+  del tenant y de cualquier source instance;
+- el registry declara authority key, definition kind, normalizador del ID,
+  tools y contratos autorizados, garantía de unicidad/estabilidad y versión;
+- para Qualys la allowlist fija `QUALYS_QID_CATALOG`, con
+  `source_tool_key=QUALYS`; un QID normalizado pertenece a esa authority aunque
+  después lo transporte CSV, API u otro contrato aprobado;
+- ejemplos abstractos adicionales son `SCANNER_PLUGIN_CATALOG` y
+  `ASSESSMENT_RULE_CATALOG`; nunca son valores derivados de clientes;
 - no representa autoridad IAM, actor, principal, capability, tenant, identidad
   del cliente, source instance, namespace ni quién creó o aprobó la regla;
+- tampoco representa automáticamente la plataforma de consolidación o
+  exportación: cuando la definición pertenece a un scanner, la clave debe
+  identificar el catálogo de ese scanner. El exportador solo es authority si
+  el contrato demuestra que es autor de la definición;
+- si un export no conserva la herramienta original, su manifest declara una
+  authority propia de catálogo normalizado que realmente crea y mantiene sus
+  definiciones, o se abstiene; nunca la infiere;
 - evita colisiones semánticas legítimas cuando dos catálogos distintos publican
   textos normalizados iguales pero definen sujetos con significado distinto;
 - `definition_kind` expresa clase semántica, no código externo;
 - título y fallbacks deben estar declarados por el contrato;
-- descripción y recomendación usan solo resúmenes sanitizados;
+- descripción, impacto y recomendación usan solo proyecciones sanitizadas;
 - categoría/subcategoría son campos clasificatorios declarados;
 - `classification_attributes` es un objeto cerrado por allowlist; V1 usa `{}`
   si no existe una allowlist adicional aprobada;
-- cada opcional usa exactamente `ABSENT`, `EMPTY` o `PRESENT`; `PRESENT` exige
-  `value` y los demás estados lo prohíben.
+- cada opcional conserva exactamente uno de `ABSENT`, `EMPTY`, `PRESENT`,
+  `INVALID` o `NOT_APPLICABLE`; `PRESENT` exige `value` y los demás estados lo
+  prohíben;
+- `NOT_APPLICABLE` solo se admite para un campo autorizado expresamente por el
+  manifest y nunca se colapsa a `ABSENT`;
+- `INVALID` nunca entra al fingerprint ni al resolver: si afecta identidad o
+  procesabilidad obligatoria, la observación es `NOT_PROCESSABLE`; si afecta
+  solo un campo opcional de clasificación, la observación se conserva pero su
+  proyección es `NOT_EVALUABLE`, crea issue y se abstiene.
 
 No se aceptan claves libres. Cada combinación permitida de `contract_family`,
-`definition_authority_key` y `definition_kind` debe existir en el manifest
-global del contrato antes de canonicalizar. Agregar campos o claves exige otra
+`definition_authority_key` y `definition_kind` debe existir en el manifest y
+el authority registry global antes de canonicalizar. Tool, contrato, parser y
+mapping validan que el transporte pueda representar la authority; no forman la
+`definition_identity_v1` con ID estable ni se aceptan desde un payload tenant.
+Si esa autorización no puede probarse, el resultado es
+`UNSUPPORTED_SOURCE_CONTRACT` y abstención. Agregar campos o claves exige otra
 versión semántica o una allowlist contractual versionada. El valor nunca se
 obtiene del request tenant. `external_definition_id` está excluido del payload
-y de la identidad universal.
+y del semantic fingerprint global; permanece en la definición canónica de
+origen y puede servir únicamente como señal tenant de drift.
+
+Para `QUALYS_SCAN_REPORT_CSV_V1`, la proyección incluye title, description,
+impact, recommendation, category y source type confirmados estables por QID.
+Aplica el sanitizer contractual, incluido reemplazo de URLs por `[URL]`, y
+excluye QID, CVE, severidad y `Results`. Si quedan identificadores de ocurrencia
+o evidencia no saneable, no se crea fingerprint global.
 
 ### 5.3 Canonicalización y fingerprint
 
@@ -192,12 +261,14 @@ independientes en ninguna frontera de servicio.
 Algoritmo V1 del helper:
 
 1. seleccionar solo campos permitidos;
-2. distinguir `ABSENT`, `EMPTY` y `PRESENT`;
+2. serializar de forma distinta `ABSENT`, `EMPTY`, `PRESENT` y el
+   `NOT_APPLICABLE` autorizado; rechazar `INVALID` antes de producir bytes;
 3. aplicar Unicode `NFKC`;
 4. convertir `CRLF` y `CR` a `LF`;
 5. recortar extremos y colapsar whitespace interno a un espacio ASCII;
 6. aplicar `casefold` solo a campos contractualmente case-insensitive; en V1
-   lo son título, descripción, recomendación, categoría y subcategoría;
+   lo son título, descripción, impacto, recomendación, categoría, source type y
+   subcategoría;
 7. preservar identificadores contractuales case-sensitive;
 8. ordenar claves lexicográficamente;
 9. serializar JSON estable, sin whitespace adicional ni NaN, Unicode sin
@@ -207,6 +278,11 @@ Algoritmo V1 del helper:
 
 El fingerprint es identidad exacta, no predicción, similitud ni distancia. Un
 cambio de algoritmo crea otra versión; nunca reinterpreta hashes anteriores.
+Este fingerprint identifica la proyección exacta consumida por el resolver de
+clasificación y puede conservar `contract_family` para compatibilidad
+conservadora. No reemplaza `definition_identity_v1`: con ID estable, cambiar
+solo entre transports autorizados por el authority registry no fragmenta la
+identidad universal de la definición.
 
 El servicio de Ingestion y el comando de creación de drafts usan el mismo
 helper; ninguno acepta payload y fingerprint independientes. Ingestion:
@@ -222,13 +298,20 @@ helper; ninguno acepta payload y fingerprint independientes. Ingestion:
 Pruebas golden fijan bytes y hashes por versión; pruebas de propiedades cubren
 estabilidad, orden de claves, Unicode, estados de presencia y rechazo de claves
 no permitidas. PostgreSQL no reimplementa canonicalización ni serializa JSON
-para recalcular el hash. `0032` no recibe estos datos desde un endpoint global.
+para recalcular el hash. La primera migración de reglas no recibe estos datos
+desde un endpoint global.
 
 Canonical payload, semantic fingerprint y features ML son capas distintas.
 `external_definition_id` no será feature ML inicial. Tenant, instancia,
 namespace, asset, URL, IP, puerto y occurrence ID están prohibidos. Features
 futuras candidatas: título, descripción, recomendación, categoría,
 subcategoría, familia semántica e idioma controlado.
+
+Una regla exacta representa clasificación, no equivalencia de definiciones.
+Dos scanners pueden producir payloads parecidos o compartir CVE sin que las
+reglas exactas los fusionen. Cualquier equivalencia cross-scanner requiere una
+definición interna aprobada o, en fases posteriores, una sugerencia ML con
+abstención y revisión humana.
 
 ## 6. Compatibilidad contractual
 
@@ -249,6 +332,15 @@ incompatible produce abstención; no hay conversiones silenciosas ni match por
 identificador externo. Compatibilidades explícitas entre versiones se difieren
 y nunca se presumen.
 
+`QUALYS_SCAN_REPORT_CSV_V1` queda cerrado por el contrato universal con
+`QUALYS` y `QUALYS_QID_CATALOG`. No existen manifests universales aprobados para
+Tenable o Greenbone y no se inventan sin artifacts/golden vectors. Persistent
+Pentest conserva su contrato histórico, pero no habilita reglas universales
+hasta resolver la ubicación de descripción/recomendación, la discrepancia
+entre sus dos claves de identity policy y la authority de definición. Manifest
+ausente o desconocido produce `UNSUPPORTED_SOURCE_CONTRACT` y abstención, nunca
+un mapping heurístico o aprendido.
+
 ## 7. Modelo físico conceptual
 
 Las estructuras pertenecen al schema existente `ingestion`, son globales y no
@@ -259,7 +351,7 @@ tienen `tenant_id`.
 | Columna conceptual | Contrato |
 | --- | --- |
 | `id` | UUIDv7, PK |
-| `subject_type` | Solo `SOURCE_DEFINITION` en `0032` |
+| `subject_type` | Solo `SOURCE_DEFINITION` en la primera migración de reglas |
 | `canonical_payload` | JSONB cerrado, sanitizado y validado |
 | `semantic_fingerprint` | `bytea`, 32 bytes |
 | `fingerprint_version` | entero positivo, inicialmente `1` |
@@ -270,7 +362,7 @@ tienen `tenant_id`.
 | `mapping_descriptor_sha256` | `bytea`, 32 bytes |
 | `normalized_schema_version` | entero positivo |
 | `final_classification` | `ACTIONABLE` o `INFORMATIONAL` |
-| `label_provenance` | solo `HUMAN_APPROVED` en `0032` |
+| `label_provenance` | solo `HUMAN_APPROVED` en la primera migración de reglas |
 | `status` | `DRAFT`, `ACTIVE`, `SUSPENDED`, `SUPERSEDED` |
 | `version_no` | optimistic locking desde `1` |
 | `created_by_principal_id`, `created_at`, `creation_reason` | creación humana global |
@@ -279,12 +371,13 @@ tienen `tenant_id`.
 | `status_changed_by_principal_id`, `status_changed_at`, `status_reason` | última transición |
 | `supersedes_rule_id` | self-FK nullable, `RESTRICT` |
 
-En `0032`, solo `HUMAN_APPROVED` puede crear una regla y alcanzar `ACTIVE`.
+En la primera migración de reglas, solo `HUMAN_APPROVED` puede crear una regla
+y alcanzar `ACTIVE`.
 `MODEL_PREDICTED` queda reservado para fases futuras y no puede crear ni activar
 reglas. `TRUSTED_SOURCE` y `DETERMINISTIC_CONTRACT` son decisiones anteriores
 de la precedencia; materializarlas como reglas duplicaría una verdad que ya
 gobierna el contrato. Esos nombres podrán evaluarse después como procedencias
-de datasets o manifests de etiquetas, nunca como reglas activas de `0032`.
+de datasets o manifests de etiquetas, nunca como reglas activas de esa fase.
 
 Constraints e índices mínimos:
 
@@ -325,8 +418,9 @@ eventos globales: permanecen en staging/snapshot/issues tenant. No se introduce
 `iam.platform_audit_events` sigue siendo verdad de grants/revokes IAM; IAM
 autoriza y este dominio registra la mutación de la regla.
 
-La PK es `event_id`; `rule_id` y el actor humano son FKs `RESTRICT`. En `0032`
-solo se admiten mutaciones con actor humano autenticado; no existe una autoridad
+La PK es `event_id`; `rule_id` y el actor humano son FKs `RESTRICT`. En la
+primera migración de reglas solo se admiten mutaciones con actor humano
+autenticado; no existe una autoridad
 `SYSTEM` capaz de alterar el lifecycle. Checks cierran event types, transiciones,
 versiones, motivo y tamaño del payload. Índices mínimos: `(rule_id,
 occurred_at, event_id)` y correlation ID. Triggers/ACL impiden `UPDATE` y
@@ -400,8 +494,14 @@ unicidad parcial garantizan que al confirmar nunca existan dos reglas `ACTIVE`
 equivalentes. Una anterior `SUSPENDED` que pasa a `SUPERSEDED` queda terminal y
 no puede reactivarse.
 
-No se exige todavía creador y aprobador distintos; la política de cuatro ojos
-queda pendiente. Siempre son actos separados y auditados.
+Política MVP de cuatro ojos cerrada: el mismo principal puede crear, aprobar y
+activar, incluso cuando exista un solo Administrador de la Plataforma, pero
+siempre mediante tres comandos separados y correlation IDs distintos. La
+aprobación queda ligada a `rule_id + version_no`; editar el DRAFT incrementa la
+versión e invalida esa aprobación. Cada comando exige optimistic lock y crea
+receipt/evento append-only. No existe auto-approve. Las columnas separadas de
+creator, approver y activator, junto con una versión de política, permiten
+exigir aprobador distinto en una fase futura sin reinterpretar reglas previas.
 
 ## 9. Resolver exacto read-only
 
@@ -434,7 +534,9 @@ no permite al resolver inferir drift.
 
 ## 10. Aplicación y reproducibilidad
 
-No se crea otra tabla tenant. `0032` ampliaría `ingestion.staging_records` con:
+No se crea otra tabla tenant. El fundamento `0032` incorpora el contrato
+universal y Snapshot V2; la migración posterior de reglas ampliará
+`ingestion.staging_records` con:
 
 - rule ID y rule version;
 - semantic fingerprint y fingerprint version;
@@ -444,16 +546,55 @@ No se crea otra tabla tenant. `0032` ampliaría `ingestion.staging_records` con:
 - contexto y resultado tenant del detector de drift;
 - timestamp/fase de resolución.
 
-Los inputs del resolver proceden del mismo `CanonicalizedSourceDefinition` y se
-materializan antes del snapshot sin permitir sustitución manual. Los campos de
-aplicación son nullable si la precedencia terminó antes o no hubo match; todos
-entran en manifests/hashes. Staging no almacena payload global, motivos ni
-actores.
+Los inputs del resolver proceden del mismo `CanonicalizedSourceDefinition`, que
+a su vez solo procede de `CanonicalSecurityObservationV1`, y se materializan
+en staging antes de finalizar el snapshot sin permitir sustitución manual. Los
+campos de aplicación son nullable solo según el estado explícito de la
+precedencia; todos entran en manifests/hashes. Staging no almacena payload
+global, motivos ni actores.
 
-Suspender una regla no cambia filas materializadas. El mismo snapshot reproduce
-la decisión. Reevaluar con reglas nuevas será explícito y auditado. Ninguna
-fila desaparece. Replay y duplicación siguen bajo comparación histórica, no
-bajo las reglas.
+Snapshot V1 permanece histórico e intacto. `0032` crea Snapshot V2 con versión
+y hash del canonical observation manifest. Staging no equivale a Snapshot
+finalizado: durante `0032`, antes de congelarlo, se materializa un submanifest
+de clasificación explícito con `NOT_EVALUATED`. La migración de reglas amplía
+ese submanifest únicamente para imports nuevos y materializa la resolución
+antes de finalizar el snapshot. `NO_MATCH`, `INCOMPATIBLE`,
+`REVIEW_REQUIRED` y otras abstenciones son resultados evaluados distintos de
+`NOT_EVALUATED`. No existe backfill automático.
+
+El orden normativo es:
+
+```text
+Artifact
+→ parse contractual
+→ validación canónica
+→ staging
+→ clasificación contractual/reglas/revisión cuando corresponda
+→ materialización de resultado o NOT_EVALUATED
+→ construcción de manifests
+→ finalización inmutable de Snapshot V2
+→ comparación histórica
+→ publicación
+```
+
+Snapshot V2 se congela exactamente una vez. Ningún campo incluido en sus
+manifests se modifica después y no existe mutación post-snapshot.
+Suspender una regla no cambia filas materializadas; el replay usa los valores
+materializados del mismo snapshot. Versiones incompatibles producen abstención
+o revisión, nunca reinterpretación. Los campos de clasificación o Snapshot no
+recalculan artifact hash, raw record hash, source record fingerprint ni
+occurrence identity ya materializados bajo su versión contractual.
+Reevaluar con reglas nuevas será explícito y auditado. Ninguna fila desaparece.
+Replay, `NEW`, `REOBSERVED` y `DUPLICATE` siguen bajo comparación histórica,
+no bajo las reglas.
+
+Antes de esa integración, `0032` debe separar el fingerprint de validación del
+`source_record_fingerprint` contractual: hoy ambos son el hash del payload
+normalizado, que contiene clasificación y severidad. También debe versionar
+`historical_identity_key`, `uq_findings_dedup` y `_finding_for_identity` para
+retirar `finding_type`; el fingerprint de publicación puede seguir siendo un
+digest del comando, pero no una identidad semántica ni de replay. Ninguna
+versión histórica se reescribe.
 
 ## 11. Promoción desde revisión humana
 
@@ -475,6 +616,10 @@ visibles globalmente.
 Las ocurrencias con el mismo fingerprint se agrupan como un sujeto, pero sus
 filas y evidencia permanecen separadas. No hay backfill ni promoción
 silenciosa.
+
+Una resolución tenant nunca se convierte automáticamente en regla global, aun
+cuando se repita en varios tenants. Promoción, sanitización, aprobación y
+activación siguen siendo actos explícitos y separados.
 
 ## 12. Detector tenant de drift
 
@@ -528,12 +673,13 @@ Administrar reglas requiere exactamente
 - resolver recibe lectura técnica mínima de `ACTIVE`, nunca `manage`.
 
 El catálogo no contiene evidencia tenant. Predicciones futuras de clientes sí
-serán tenant-aware y con RLS, fuera de `0032`.
+serán tenant-aware y con RLS, fuera de la primera migración de reglas.
 
 No-match, incompatibilidad y drift se conservan en `ingestion.staging_records`,
 el snapshot reproducible y los issues de importación del tenant. Métricas
 sanitizadas y no inferibles solo podrán agregarse en una fase futura con
-aprobación explícita; `0032` no crea telemetría global de actividad tenant.
+aprobación explícita; ninguna de estas migraciones crea telemetría global de
+actividad tenant.
 
 ## 14. Funcionamiento degradado
 
@@ -544,20 +690,35 @@ aprobación explícita; `0032` no crea telemetría global de actividad tenant.
 - ningún fallo descarta evidencia o publica;
 - Importaciones funciona de forma segura sin ML.
 
-## 15. Alcance conceptual de `20260829_0032`
+## 15. Alcance y secuencia de migraciones
 
-Incluye solo reglas `HUMAN_APPROVED`, eventos de mutación, receipts propios,
-fingerprint/compatibilidad, lifecycle, optimistic locking, resolver read-only,
-detector tenant de drift, ACL, ampliación mínima de staging/snapshot y downgrade
-seguro. Usa IAM `0031` sin rediseñarlo.
+### 15.1 `20260829_0032` — fundamento universal
 
-Excluye reglas seeded, datos de clientes, backfill, ML, dataset, entrenamiento,
-predicciones, jobs, embeddings, búsqueda vectorial, autoactivación, endpoints,
-UI, frontend, worker/service principal y compatibilidad automática.
+Implementará exclusivamente representación canónica, estados de presencia,
+timestamps sin zona, múltiples CVE y relación Observation–referencia, campos
+tipados mínimos, separación definición/evidencia, Snapshot V2, trazabilidad,
+inmutabilidad, compatibilidad/manifests, identidades sin clasificación o
+severidad y downgrade seguro. No crea reglas, resolver, eventos/receipts de
+reglas, drift ni IAM nuevo.
 
-Downgrade solo sin reglas, receipts, eventos o aplicaciones incompatibles;
-verifica antes de alterar, no usa `CASCADE`, no borra historial y restaura el
-contrato previo y único head.
+### 15.2 Migración posterior, conceptualmente `0033` — reglas exactas
+
+El número definitivo será la siguiente revisión disponible. Implementará solo
+reglas `HUMAN_APPROVED`, semantic fingerprints, lifecycle, optimistic locking,
+resolver read-only, receipts/eventos, IAM ya disponible, materialización tenant,
+detector de drift, ACL, concurrencia, locks y supersedencia. Recibirá únicamente
+definiciones proyectadas desde un contrato universal ya validado.
+
+No hay razón técnica demostrada para conservar ambas fronteras en `0032`.
+Separarlas evita fijar reglas sobre identidades, timestamps, multi-CVE o
+Snapshot V2 aún no validados físicamente.
+
+Ambas excluyen reglas seeded, datos de clientes, backfill, ML, dataset,
+entrenamiento, predicciones, jobs, embeddings, búsqueda vectorial,
+autoactivación, endpoints, UI, frontend, worker/service principal,
+compatibilidad automática y equivalencias entre scanners. Cada downgrade
+verifica ausencia de sus propios datos/dependencias antes de alterar, no usa
+`CASCADE` ni borra historial.
 
 ## 16. Matriz futura de aceptación
 
@@ -577,6 +738,8 @@ contrato previo y único head.
 | External ID nuevo | Drift `NOT_EVALUABLE` |
 | Drift tenant observado | Issue/staging/snapshot; ningún evento global |
 | Payload y fingerprint contradictorios | Rechazo antes del resolver |
+| Los cinco estados | `ABSENT`, `EMPTY`, `PRESENT` y `NOT_APPLICABLE` autorizado producen bytes distintos; `INVALID` no llega al resolver |
+| Campo opcional de reglas inválido | `NOT_EVALUABLE`, issue y abstención sin perder la observación |
 | Replay del mismo archivo | Sin crecimiento indebido |
 | `ACTIONABLE` con severidad `Bajo` | `LOW` |
 | `INFORMATIONAL` | Severidad técnica `NULL` |
@@ -586,6 +749,9 @@ contrato previo y único head.
 | Tenant admin sin capability global | Mutación denegada |
 | Solo `platform.authorization.manage` | Mutación de reglas denegada |
 | `PLATFORM_ADMIN` sin capability | Mutación de reglas denegada |
+| Mismo principal crea, aprueba y activa | Permitido mediante tres comandos y correlations distintas |
+| DRAFT cambia tras aprobación | Aprobación invalidada; activación rechazada hasta nueva aprobación |
+| Auto-approve o comando combinado | Rechazado |
 | Misma correlación/payload | Replay sin duplicar eventos |
 | Misma correlación, payload distinto | Conflicto |
 | Activaciones equivalentes concurrentes | Máximo una `ACTIVE` |
@@ -594,12 +760,23 @@ contrato previo y único head.
 | `SUPERSEDE` de regla `SUSPENDED` | Anterior `SUPERSEDED`; reemplazo `ACTIVE` |
 | Reactivar regla `SUPERSEDED` | Rechazado |
 | Cualquier estado confirmado | Máximo una regla equivalente `ACTIVE` |
-| Regla no `HUMAN_APPROVED` en `0032` | Creación/activación rechazada |
+| Regla no `HUMAN_APPROVED` en la primera fase | Creación/activación rechazada |
 | Catálogo no disponible | Fila conservada y revisión |
+| Tenable, Qualys, Greenbone o pentesting | Regla consume la misma proyección universal |
+| ID externo igual en authorities de scanners distintas | Sin colisión ni match por ID |
+| Registro con varios CVE | Una observación; reglas no clonan evidencia |
+| Mismo CVE en scanners distintos | Convergencia Knowledge; sin equivalencia de finding automática |
+| Registro sin CVE | Definición fuente y semantic fingerprint conservados |
+| Host-level sin puerto/protocolo | Regla no inventa exposición |
+| Fecha sin zona | Regla no inventa UTC ni usa la fecha como identidad |
+| Datos o nombre de cliente | Prohibidos en payload, regla y branch de negocio |
+| Snapshot V1 | Sin modificación o reevaluación |
+| Snapshot V2 en `0032` | Fija contrato universal y `NOT_EVALUATED` antes de congelarse |
+| Snapshot V2 con reglas | Fija resultado evaluado antes de congelarse; no admite mutación posterior |
 
 ## 17. Dataset y ML futuros
 
-Procedencias reservadas para etiquetas futuras, no para reglas de `0032`:
+Procedencias reservadas para etiquetas futuras, no para reglas iniciales:
 
 - `HUMAN_APPROVED`: regla aprobada; máxima confianza;
 - `TRUSTED_SOURCE`: fuente validada, incorporación no automática;
@@ -607,7 +784,7 @@ Procedencias reservadas para etiquetas futuras, no para reglas de `0032`:
   copiar reglas existentes;
 - `MODEL_PREDICTED`: nunca etiqueta sin aprobación posterior.
 
-Las reglas de `0032` usan exclusivamente `HUMAN_APPROVED`. Las otras
+Las reglas iniciales usan exclusivamente `HUMAN_APPROVED`. Las otras
 procedencias solo podrán aparecer en futuros datasets o manifests tras aprobar
 su política; `MODEL_PREDICTED` nunca crea una etiqueta sin aprobación humana
 posterior. Ejemplos futuros serán
@@ -618,14 +795,16 @@ inmutable permanecen separados.
 Para splits cross-tenant podrá usarse un pseudónimo no reversible solo en un
 manifest restringido, nunca como feature, dataset o artifact.
 
-Todavía no existe dataset suficiente. Moderna no demuestra generalización;
-solo permite probar memoria exacta, drift y aislamiento. El baseline futuro
-continúa siendo TF-IDF + clasificador lineal local en CPU, artifact fuera de
-PostgreSQL y metadatos/hashes en PostgreSQL.
+Todavía no existe dataset suficiente. Una sola fuente o tenant no demuestra
+generalización; solo permite probar memoria exacta, drift y aislamiento. El
+baseline futuro continúa siendo TF-IDF + clasificador lineal local en CPU,
+artifact fuera de PostgreSQL y metadatos/hashes en PostgreSQL.
 
 ML deberá medir calibración, cobertura, abstención, OOD, precisión/recall y
-falsos por clase. Fases C-D solo proponen y siempre pasan por revisión. El
-modelo se abstiene, no se autoentrena ni sobrescribe resultados definitivos.
+falsos por clase. Fases D-E podrán sugerir clasificación, mappings o
+equivalencias entre definiciones de scanners, pero solo proponen y siempre
+pasan por revisión. El modelo se abstiene, no se autoentrena, no sobrescribe
+resultados definitivos ni convierte resoluciones tenant en conocimiento global.
 Automatización se difiere a evaluación y aprobación futuras.
 
 ## 18. Observabilidad
@@ -634,29 +813,34 @@ El catálogo global solo observa reglas por estado/versión, mutaciones, replay 
 conflictos de comandos. Matches, incompatibilidades, drift, abstenciones,
 revisiones y aplicaciones permanecen como métricas tenant. Cualquier agregado
 sanitizado futuro requerirá aprobación y deberá impedir inferir actividad de un
-cliente. Predicciones, acuerdos, cobertura y fallos ML están fuera de `0032`.
+cliente. Predicciones, acuerdos, cobertura y fallos ML están fuera de ambas
+migraciones iniciales.
 
 ## 19. Fases
 
 ### Fase A — futura `20260829_0032`
 
-Reglas exactas solo `HUMAN_APPROVED`, eventos de mutación, receipts, fingerprint,
-compatibilidad, resolver, detector tenant de drift, trazabilidad, ACL y
-concurrencia; sin ML, telemetría global tenant ni reglas seeded.
+Fundamento del contrato universal y Snapshot V2 descrito en 15.1; sin reglas.
 
-### Fase B — etiquetas
+### Fase B — migración posterior de reglas exactas
+
+Reglas solo `HUMAN_APPROVED`, eventos, receipts, fingerprint, compatibilidad,
+resolver, detector tenant de drift, materialización, ACL y concurrencia; sin ML,
+telemetría global tenant ni reglas seeded.
+
+### Fase C — etiquetas
 
 Promoción sanitizada, ejemplos, snapshots y métricas; sin ML automático.
 
-### Fase C — benchmark ML
+### Fase D — benchmark ML
 
 TF-IDF/lineal, evaluación sin fuga, calibración, registry e inferencia asistida.
 
-### Fase D — producción asistida
+### Fase E — producción asistida
 
 Sugerencias explicables, abstención, revisión y active learning gobernado.
 
-### Fase E — automatización condicionada
+### Fase F — automatización condicionada
 
 Solo si volumen, privacidad, calibración, drift, rollback y riesgo por clase
 justifican aprobación expresa.
@@ -664,11 +848,18 @@ justifican aprobación expresa.
 ## 20. Decisiones aprobadas
 
 - IAM global `0031` está implementado;
+- `universal-ingestion-contract.md` es dependencia normativa previa;
+- reglas solo después de `CanonicalSecurityObservationV1` validada;
 - reglas globales sin `tenant_id`;
 - `subject_type = SOURCE_DEFINITION`;
-- external ID fuera de identidad/payload;
-- `definition_authority_key` desde allowlist contractual global, independiente
-  de IAM, actor, tenant, cliente, instancia y namespace;
+- external ID fuera de la identidad y payload de la regla; permanece en la
+  identidad de definición universal según el authority registry;
+- `definition_authority_key` como namespace único, estable e inmutable del
+  authority registry global, independiente de IAM, actor, tenant, cliente,
+  instancia y namespace, y asociado al catálogo dueño real, no automáticamente
+  al exportador;
+- tool/contrato validan autorización de transporte y no fragmentan una
+  definición con ID estable;
 - canonical payload V1 cerrado y SHA-256 versionado;
 - `CanonicalizedSourceDefinition` como única salida autoritativa de payload,
   bytes y fingerprint;
@@ -684,8 +875,19 @@ justifican aprobación expresa.
 - resolver exacto separado del detector tenant de drift;
 - lifecycle cerrado, supersedencia `ACTIVE`/`SUSPENDED` por DRAFT aprobado con
   la misma identidad y `SUPERSEDED` terminal;
-- solo reglas `HUMAN_APPROVED` en `0032`;
+- política MVP permite mismo creator/approver/activator mediante comandos y
+  correlation IDs distintos, aprobación por versión y sin auto-approve;
+- solo reglas `HUMAN_APPROVED` en la primera migración de reglas;
 - aplicación en staging/snapshot, sin otra tabla tenant;
+- Snapshot V1 intacto; Snapshot V2 finalizado una sola vez después de
+  materializar un resultado evaluado o `NOT_EVALUATED`;
+- `0032` implementa el fundamento universal; las reglas usan una migración
+  posterior;
+- clasificación fuera de identidad, deduplicación y enriquecimiento;
+- las reglas exactas no resuelven equivalencias cross-scanner;
+- CVE es asociación many-to-many ortogonal: converge mediante Knowledge, no
+  reemplaza identidad ni fusiona definiciones/findings; no-CVE conserva
+  definición fuente;
 - sin promoción, backfill o reevaluación automáticos;
 - funcionamiento seguro sin ML.
 
@@ -702,8 +904,10 @@ Recomendaciones listas para revisión:
 
 Pendientes reales:
 
-- aprobar si creador y aprobador deben ser distintos;
-- cerrar manifests allowlist por contrato soportado;
+- implementar el manifest Qualys V1 cerrado y cerrar con evidencia propia los
+  manifests Tenable, Greenbone y Persistent Pentest universal;
+- aprobar y materializar el contrato universal V1 antes de activar reglas;
+- resolver parsers que mezclan definición y evidencia;
 - capability humana `imports.classification_rules.read`;
 - política de auditor global y retención;
 - políticas futuras de datasets/manifests para
@@ -715,17 +919,29 @@ Pendientes reales:
 
 ## 22. Criterio de avance
 
-**GO CONDICIONADO** para una futura `20260829_0032`.
+Veredictos separados:
 
-Condiciones:
+- **GO** para aprobar el diseño universal del que depende este documento;
+- **GO CONDICIONADO** para implementar el fundamento `20260829_0032`, sujeto a
+  revisar físicamente timestamps, relación Observation–referencia, nueva
+  identidad/fingerprint, Snapshot V2, ACL/RLS y downgrade;
+- **NO-GO** para implementar reglas universales hasta que `0032` confirme esas
+  propiedades y sus golden vectors; después se revisará la migración siguiente;
+- **NO-GO** para Machine Learning mientras falten datasets, manifests
+  multi-scanner, promoción sanitizada y benchmark.
 
-1. aprobar formalmente 0.3;
-2. aprobar manifests de canonicalización de contratos habilitados;
-3. revisar threat model de mutaciones y resolver read-only;
-4. confirmar constraints, ACL, downgrade y append-only contra esquema real;
-5. implementar la matriz de pruebas de replay, supersedencia, rollback,
-   concurrencia, IDOR, canonicalización, drift y fuga;
-6. confirmar ampliación de staging/snapshot sin alterar evidencia ni
-   comparación histórica.
+Condiciones posteriores para reglas:
 
-Hasta entonces no se crea `0032`, no se activa regla y no se entrena modelo.
+1. aprobar formalmente este documento 0.6 y el contrato universal 0.3;
+2. habilitar solo manifests aprobados, con authority del catálogo dueño real;
+3. demostrar que cada regla recibe una proyección universal validada y nunca
+   evidencia o payload específico del scanner;
+4. revisar threat model de mutaciones y resolver read-only;
+5. confirmar constraints, ACL, downgrade y append-only contra esquema real;
+6. implementar pruebas de replay, supersedencia, rollback, concurrencia, IDOR,
+   canonicalización, drift y fuga;
+7. probar que IDs iguales de authorities distintas no colisionan, que transports
+   autorizados de una misma authority no fragmentan definición y que ninguna
+   regla decide equivalencia cross-scanner.
+
+Este documento no crea `0032`, no activa reglas y no entrena modelos.
