@@ -1,16 +1,21 @@
 # Autorización global de plataforma
 
-**Proyecto:** TIVM Core v2  
-**Versión:** 0.3  
-**Fecha:** 2026-08-28  
-**Estado:** BORRADOR PARA REVISIÓN
+**Proyecto:** TIVM Core v2
+
+**Versión:** 0.4
+
+**Fecha:** 2026-08-29
+
+**Estado:** IMPLEMENTADO EN CÓDIGO Y VALIDADO EN POSTGRESQL DISPOSABLE
 
 ## Propósito y límites
 
-Este documento diseña la extensión mínima de IAM necesaria para representar al
-**Administrador de la Plataforma** mediante capabilities globales explícitas.
-Es un diseño revisable: no crea DDL, migraciones, modelos, servicios,
-comandos, endpoints, UI ni Machine Learning.
+Este documento registra la extensión mínima de IAM implementada para
+representar al **Administrador de la Plataforma** mediante capabilities
+globales explícitas.
+La revisión `20260828_0031` materializó el diseño en código y fue validada en
+PostgreSQL disposable. Este estado no afirma ni presupone que `0031` haya sido
+aplicada a PostgreSQL real.
 
 Los seeds iniciales de infraestructura son `platform.authorization.manage` e
 `imports.classification_rules.manage`. Son independientes: poseer uno no
@@ -18,13 +23,13 @@ implica poseer el otro. La capability `imports.classification_rules.read` queda
 pendiente de aprobación. Una capability global no concede por sí sola acceso a
 activos, findings, observations, imports o evidencia tenant.
 
-`PLATFORM_ADMIN` describe únicamente el mecanismo vigente de transición. No es
+`PLATFORM_ADMIN` describe únicamente un mecanismo heredado de transición. No es
 el modelo objetivo y ninguna operación de negocio nueva debe autorizarse por
 ese flag, por un nombre de rol o por una etiqueta visible.
 
-## Estado vigente confirmado
+## Baseline histórico anterior a `0031`
 
-La auditoría IAM confirmó:
+Antes de `20260828_0031`, la auditoría IAM confirmó:
 
 * `CapabilityScope` solo admite `TENANT`.
 * `iam.capabilities` exige `scope = 'TENANT'`, catálogo cerrado, `ACTIVE` y
@@ -40,7 +45,34 @@ La auditoría IAM confirmó:
   no cubre grants/revocaciones de capabilities globales.
 * No existe señal física IAM para distinguir single-tenant de multi-tenant.
 
-Estos hechos describen deuda de transición, no decisiones futuras.
+Estos hechos se conservan como evidencia histórica del problema resuelto por
+`0031`; no describen el estado implementado actual ni ordenan volver a crear la
+infraestructura.
+
+## Estado implementado posterior a `0031`
+
+`20260828_0031` implementó y validó en PostgreSQL disposable:
+
+- catálogo unificado `TENANT`/`PLATFORM`, preservando capabilities tenant;
+- capabilities `platform.authorization.manage` e
+  `imports.classification_rules.manage` con scope `PLATFORM`;
+- assignments globales directos principal–capability, sin `tenant_id`;
+- `GlobalAccessContext` y resolución global por sesión/request, separados de
+  `TenantAccessContext`;
+- receipts IAM globales append-only e idempotencia por correlation ID;
+- auditoría global append-only con actores `HUMAN`/`SYSTEM`;
+- bootstrap y recuperación local migrator-only, auditables y sin exposición
+  HTTP;
+- guardrail transaccional del último administrador efectivo;
+- ACL sin escritura directa de la aplicación y separación global/tenant;
+- ausencia de fallback `PLATFORM_ADMIN` en autorización global nueva;
+- downgrade seguro condicionado a ausencia de dependencias e historial.
+
+La validación disposable cubrió upgrade/downgrade, catálogo y scopes,
+assignments, resolución, grant/revoke, replay, concurrencia, bootstrap,
+recuperación, guardrail, auditoría y ACL. PostgreSQL real puede no haber
+recibido la migración; su estado operativo debe comprobarse por separado antes
+de un despliegue y no se infiere de este documento.
 
 ## Principios
 
@@ -56,12 +88,12 @@ Estos hechos describen deuda de transición, no decisiones futuras.
 * sesiones coherentes y fail-closed;
 * mismo modelo para single-tenant y multi-tenant.
 
-## Modelo recomendado
+## Modelo implementado
 
 ### Catálogo unificado
 
-Ampliar conceptualmente `iam.capabilities` para admitir los scopes `TENANT` y
-`PLATFORM`, manteniendo un catálogo único. El catálogo debe conservar:
+`0031` amplió `iam.capabilities` para admitir los scopes `TENANT` y
+`PLATFORM`, manteniendo un catálogo único. El catálogo conserva:
 
 * código único y cerrado;
 * validación de código compatible con su scope;
@@ -85,8 +117,7 @@ puede conceder ni revocar capabilities.
 
 ### Asignaciones globales directas
 
-El MVP debe evaluar una tabla conceptual como
-`iam.principal_platform_capabilities`:
+El MVP implementado usa `iam.principal_platform_capabilities`:
 
 | Campo | Regla |
 |---|---|
@@ -158,7 +189,8 @@ participar en la autorización.
 
 ## Contextos de acceso
 
-Se propone un `GlobalAccessContext` independiente de `TenantAccessContext`:
+Se implementó un `GlobalAccessContext` independiente de
+`TenantAccessContext`:
 
 ```mermaid
 flowchart TD
@@ -171,7 +203,7 @@ flowchart TD
     TC --> E[require_capability]
 ```
 
-El contexto global contiene como mínimo:
+El contexto global contiene:
 
 * `principal_id`;
 * identidad de sesión;
@@ -179,13 +211,13 @@ El contexto global contiene como mínimo:
 * `security_epoch` o mecanismo equivalente;
 * correlation ID.
 
-Debe validar sesión activa y principal `ACTIVE`, consultar asignaciones no
-revocadas y fallar cerrado. Puede existir solo, junto al contexto tenant, o
-ninguno. Tener contexto global no selecciona un tenant ni amplía su acceso.
+Valida sesión activa y principal `ACTIVE`, consulta asignaciones no revocadas y
+falla cerrado. Puede existir solo, junto al contexto tenant, o ninguno. Tener
+contexto global no selecciona un tenant ni amplía su acceso.
 
 ## Dependencias HTTP
 
-La futura `require_global_capability(code)` debe:
+La dependencia implementada `require_global_capability(code)`:
 
 * aceptar únicamente capabilities `PLATFORM`;
 * validar sesión y principal;
@@ -242,13 +274,13 @@ misma semántica es replay; una semántica distinta produce conflicto. Sin
 embargo, las tablas tienen FKs y resultados propios de sus dominios, correlation
 ID único solo dentro del tenant y no representan actor global ni subject IAM.
 
-Decisión: crear receipts IAM globales separados, conceptualmente
+Decisión implementada: receipts IAM globales separados en
 `iam.platform_command_receipts`. No es un ledger de auditoría paralelo: es el
 registro idempotente de comandos IAM y referencia los eventos de
 `platform_audit_events`. Hacer nullable el tenant de los receipts existentes o
 extender Ingestion mezclaría dominios y debilitaría sus invariantes.
 
-El receipt global, sin `tenant_id`, debe contener command type cerrado, actor
+El receipt global, sin `tenant_id`, contiene command type cerrado, actor
 kind, actor principal nullable según el tipo, autoridad de sistema controlada,
 principal objetivo, capability, fingerprint SHA-256 y versión, correlation ID
 globalmente único, resultado, `assignment_id` y timestamp. Los comandos
@@ -280,13 +312,13 @@ El bootstrap inicial debe separar:
 5. autorización efectiva;
 6. revocación posterior.
 
-La opción recomendada es un comando administrativo explícito, idempotente y
+La opción implementada es un comando administrativo explícito, idempotente y
 auditable, coordinado con el bootstrap. No se recomienda un backfill silencioso
 de todos los `PLATFORM_ADMIN`: convertiría un bypass amplio en privilegios
 futuros sin una decisión explícita.
 
 Antes del primer grant no existe todavía un principal autorizado por el modelo
-futuro. El mecanismo de transición recomendado es un comando local explícito,
+global. El mecanismo de transición implementado es un comando local explícito,
 ejecutado con autoridad de migración durante el despliegue, únicamente mientras
 no exista una asignación activa y efectiva de
 `platform.authorization.manage`. El objetivo debe ser un principal existente,
@@ -304,13 +336,14 @@ de `EXECUTE` excluye a `PUBLIC` y al rol normal de aplicación, y la función
 valida la identidad original mediante `session_user` o un mecanismo equivalente
 verificado. Su owner es un rol controlado, preferentemente sin login. Actor,
 autoridad e identidad PostgreSQL no se aceptan desde payload, argumento CLI o
-header. Assignment, receipt y evento registran el origen bootstrap. El modelo
-de `platform_audit_events` deberá admitir actor `SYSTEM` de forma condicional,
-pues hoy exige `actor_principal_id` no nulo.
+header. Assignment, receipt y evento registran el origen bootstrap.
+`platform_audit_events` admite actor `SYSTEM` de forma condicional y conserva
+actor principal obligatorio para `HUMAN`.
 
-Si se implementa sin `SECURITY DEFINER`, el comando conserva las mismas
-garantías mediante conexión migrator-only, ACL mínima y transacción completa.
-Bootstrap y recuperación local nunca se exponen por HTTP.
+La implementación seleccionada usa fronteras `SECURITY DEFINER` endurecidas;
+bootstrap y recuperación local nunca se exponen por HTTP. Una alternativa
+futura sin `SECURITY DEFINER` solo sería compatible si preserva conexión
+migrator-only, ACL mínima y transacción completa.
 
 Una vez creada la primera asignación, el modo bootstrap queda cerrado y los
 grants posteriores requieren la capability global. El comando debe ser
@@ -334,10 +367,10 @@ Durante la transición:
 * las rutas existentes migran gradualmente;
 * el flag se retira únicamente cuando ninguna ruta dependa de él.
 
-Los seeds canónicos de la migración son `platform.authorization.manage`, para
+Los seeds canónicos de `0031` son `platform.authorization.manage`, para
 administrar IAM global, e `imports.classification_rules.manage`, ligado al
 siguiente caso de uso aprobado. Ninguno concede automáticamente privilegios a
-principals `PLATFORM_ADMIN`. La migración añade soporte para `PLATFORM`, pero no
+principals `PLATFORM_ADMIN`. `0031` añade soporte para `PLATFORM`, pero no
 realiza asignaciones silenciosas. Cualquier otra capability global queda fuera.
 
 ### Invariante del último administrador
@@ -369,8 +402,8 @@ evadir el servicio y evita depender de que Python recuerde la comprobación.
 La ruta vigente `iam.disable_principal` es `SECURITY DEFINER`, migrator-owned y
 no concede `EXECUTE` a `PUBLIC` ni al rol de aplicación; este tampoco puede
 escribir directamente `iam.principals`. No existe una ruta HTTP vigente que la
-exponga. La migración debe incorporar el lock y guardrail a esa frontera, no
-crear una segunda ruta de disable.
+exponga. `0031` incorporó el lock y guardrail a esa frontera sin crear una
+segunda ruta de disable.
 
 La recuperación migrator-only usa el mismo lock y solo procede si el conteo
 efectivo ya es cero; se rechaza cuando existe al menos un administrador
@@ -396,7 +429,7 @@ suspender y reemplazar reglas universales. No recibe acceso tenant implícito.
 ### Auditor global
 
 Requerirá una capability read-only global explícita cuando se apruebe. No tendrá
-`manage` ni evidencia tenant por defecto. La primera migración IAM solo prepara
+`manage` ni evidencia tenant por defecto. `0031` solo prepara
 la infraestructura; no crea todavía un auditor global funcional.
 
 ### Worker
@@ -405,7 +438,7 @@ No es Administrador de la Plataforma. Debe tener acceso técnico mínimo para
 leer reglas `ACTIVE`, registrar aplicación, incompatibilidad y drift. El MVP
 debe preferir una interfaz de dominio o función controlada; un service
 principal dedicado se difiere hasta demostrar necesidad. El worker queda fuera
-del alcance de la primera migración IAM, nunca recibe `manage` ni la capability
+del alcance de `0031`, nunca recibe `manage` ni la capability
 humana `read`; su mecanismo read-only se decidirá con el diseño de reglas
 universales.
 
@@ -414,7 +447,7 @@ universales.
 Las estructuras globales no deben usar RLS tenant como mecanismo de aislamiento;
 su separación es global y debe estar protegida por ACL y funciones controladas.
 
-Requisitos preliminares:
+Controles implementados y requisitos que deben preservarse:
 
 * revocar acceso de `PUBLIC`;
 * migrador separado del rol de aplicación;
@@ -441,8 +474,8 @@ proyecciones: estos últimos deben concederse por firma explícita y mínima.
 
 ## Auditoría global
 
-Se reutilizará preferentemente `iam.platform_audit_events`, ampliando de forma
-mínima y explícita su catálogo para:
+`0031` reutilizó `iam.platform_audit_events` y amplió de forma mínima y
+explícita su catálogo para:
 
 * `PLATFORM_CAPABILITY_GRANTED`;
 * `PLATFORM_CAPABILITY_REVOKED`;
@@ -493,9 +526,9 @@ Resultados conceptuales:
 * correlation ID reutilizado con payload distinto: conflicto;
 * replay no genera auditoría duplicada ni cambia el estado operativo.
 
-## Alcance de la futura migración IAM
+## Alcance implementado por `20260828_0031`
 
-La migración independiente deberá incluir únicamente:
+La migración independiente incluyó únicamente:
 
 * scope `PLATFORM` en el catálogo unificado;
 * seeds canónicos `platform.authorization.manage` e
@@ -503,7 +536,7 @@ La migración independiente deberá incluir únicamente:
 * asignaciones globales;
 * `iam.platform_command_receipts` global y append-only;
 * constraints, FKs, índices y estados;
-* funciones de resolución necesarias;
+* funciones de resolución necesarias y `GlobalAccessContext` en aplicación;
 * advisory lock transaccional común, constraint triggers diferidos y guardrail
   del último administrador en revoke/disable;
 * protocolo local del primer grant y recuperación;
@@ -511,9 +544,10 @@ La migración independiente deberá incluir únicamente:
 * ampliación mínima de auditoría para grant/revoke y actor `SYSTEM`;
 * downgrade seguro.
 
-No debe incluir reglas universales, fingerprints, ML, predicciones, jobs, UI ni
-endpoints de reglas. El nombre y fecha de la revisión quedan pendientes hasta
-cerrar el diseño IAM y sus pruebas.
+No incluyó reglas universales, fingerprints, ML, predicciones, jobs, UI ni
+endpoints de reglas. Esta frontera queda cerrada: `0032` implementará primero
+el fundamento del contrato universal y una migración posterior podrá consumir
+la capability de reglas ya existente.
 
 ## Downgrade
 
@@ -529,7 +563,7 @@ ninguna capability `PLATFORM` y se restauran exactamente el catálogo y checks
 `TENANT` anteriores. No se borra historial, no se usa `CASCADE` y cualquier
 desviación detiene el downgrade.
 
-## Matriz de autorización futura
+## Matriz de autorización vigente y extensiones diferidas
 
 | Actor | Administrar IAM global | Leer catálogo global | Administrar reglas | Resolver batch tenant | Aplicar automáticamente | Ver evidencia de otros tenants |
 |---|---:|---:|---:|---:|---:|---:|
@@ -540,7 +574,7 @@ desviación detiene el downgrade.
 | Worker | No | Interfaz técnica futura | No | No decide revisiones humanas | Solo en fase futura separada | No |
 | Principal sin tenant | Solo con asignación explícita | Solo con capability futura explícita | Solo con asignación explícita | No | No | No |
 
-## Pruebas futuras
+## Cobertura validada y pruebas de regresión
 
 ### Migración
 
@@ -611,35 +645,37 @@ desviación detiene el downgrade.
 * resolución de capabilities por request;
 * `security_epoch` reservado para invalidación de seguridad;
 * `imports.classification_rules.read` pendiente;
-* worker fuera de la primera migración IAM;
+* worker fuera de `0031`;
 * transición temporal desde `PLATFORM_ADMIN`;
 * ninguna función nueva autorizada por el flag vigente;
-* migración IAM independiente antes de reglas universales.
+* migración IAM independiente `0031` completada antes del fundamento universal
+  y de las reglas universales.
 
-### Recomendaciones
+### Controles implementados que deben preservarse
 
 * `GlobalAccessContext` y `require_global_capability`;
 * reutilizar `platform_audit_events`;
 * FK compuesta para enforcement de scope;
 * UUIDv7 y ciclo `ACTIVE -> REVOKED`;
 * hardening de `SECURITY DEFINER`;
-* proyección segura para usuarios tenant.
+* proyección segura para usuarios tenant como extensión controlada.
 
 ### Pendientes
 
 * aprobación de `imports.classification_rules.read`;
 * estrategia técnica definitiva del worker;
 * momento de retirar `PLATFORM_ADMIN`;
-* política de auditor global;
-* nombre y fecha de la revisión IAM.
+* política de auditor global.
 
 ## Criterio de avance
 
-**GO:** el diseño físico está listo para implementar una migración IAM
-independiente dentro del alcance cerrado de este documento. La implementación
-deberá demostrar las pruebas de bootstrap, replay, último administrador,
-concurrencia, ACL y seguridad negativa antes de habilitar operaciones.
+**GO:** la infraestructura IAM de `20260828_0031` está implementada en código y
+validada en PostgreSQL disposable, incluidas las pruebas de bootstrap, replay,
+último administrador, concurrencia, ACL y seguridad negativa. Este veredicto no
+afirma despliegue en PostgreSQL real.
 
-Continúa **NO-GO** para reglas universales y Machine Learning hasta completar y
-validar esa migración IAM. Los pendientes de read-only, auditor y worker no
-bloquean la infraestructura inicial porque quedan expresamente fuera de alcance.
+Las reglas universales ya no esperan otra migración IAM, pero continúan
+**NO-GO** hasta implementar y validar primero el fundamento universal `0032` y
+sus identidades, timestamps, multi-CVE y Snapshot V2. Machine Learning continúa
+**NO-GO** y fuera de ambas migraciones. Los pendientes de read-only, auditor y
+worker no reabren `0031` porque permanecen expresamente fuera de su alcance.
