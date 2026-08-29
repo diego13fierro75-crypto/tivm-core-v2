@@ -4,6 +4,7 @@ from tivm_core.modules.iam.authentication_models import (
     AuthenticationAttempt,
     AuthenticationOutcome,
 )
+from tivm_core.modules.iam.global_access import GlobalAccessContext
 from tivm_core.modules.iam.membership_models import (
     AuthorizationEvent,
     AuthorizationEventSource,
@@ -17,6 +18,10 @@ from tivm_core.modules.iam.models import (
     PrincipalStatus,
     Tenant,
     TenantStatus,
+)
+from tivm_core.modules.iam.platform_authorization_models import (
+    PlatformCommandReceipt,
+    PrincipalPlatformCapability,
 )
 from tivm_core.modules.iam.role_models import (
     AuthorizationRoleEvent,
@@ -52,14 +57,17 @@ __all__ = [
     "Capability",
     "CapabilityScope",
     "CapabilityStatus",
+    "GlobalAccessContext",
     "Membership",
     "MembershipStatus",
     "MembershipRole",
     "MembershipRoleStatus",
     "PasswordCredential",
     "Principal",
+    "PrincipalPlatformCapability",
     "PrincipalStatus",
     "SessionRevokeReason",
+    "PlatformCommandReceipt",
     "SessionKind",
     "SecurityEvent",
     "SecurityEventSource",

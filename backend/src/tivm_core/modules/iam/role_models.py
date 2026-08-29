@@ -13,6 +13,7 @@ from tivm_core.db.base import Base
 
 class CapabilityScope(StrEnum):
     TENANT = "TENANT"
+    PLATFORM = "PLATFORM"
 
 
 class CapabilityStatus(StrEnum):
@@ -41,7 +42,7 @@ class AuthorizationRoleEventType(StrEnum):
     ROLE_REASSIGNED = "ROLE_REASSIGNED"
 
 
-CAPABILITY_CODES = (
+TENANT_CAPABILITY_CODES = (
     "tenant.memberships.read",
     "tenant.memberships.invite",
     "tenant.memberships.activate",
@@ -66,6 +67,15 @@ CAPABILITY_CODES = (
     "imports.reconcile",
 )
 
+PLATFORM_CAPABILITY_CODES = (
+    "platform.authorization.manage",
+    "imports.classification_rules.manage",
+)
+
+# Compatibilidad: este nombre sigue representando exclusivamente capabilities tenant.
+CAPABILITY_CODES = TENANT_CAPABILITY_CODES
+ALL_CAPABILITY_CODES = TENANT_CAPABILITY_CODES + PLATFORM_CAPABILITY_CODES
+
 
 def _quoted(values: tuple[str, ...]) -> str:
     return ", ".join(f"'{value}'" for value in values)
@@ -76,8 +86,9 @@ class Capability(Base):
     __table_args__ = (
         sa.PrimaryKeyConstraint("id", name="pk_capabilities"),
         sa.UniqueConstraint("code", name="uq_capabilities_code"),
+        sa.UniqueConstraint("id", "scope", name="uq_capabilities_id_scope"),
         sa.CheckConstraint(
-            f"(code IN ({_quoted(CAPABILITY_CODES)})) IS TRUE",
+            f"(code IN ({_quoted(ALL_CAPABILITY_CODES)})) IS TRUE",
             name="code_catalog",
         ),
         sa.CheckConstraint(
@@ -89,7 +100,7 @@ class Capability(Base):
             "(char_length(btrim(description)) BETWEEN 1 AND 500) IS TRUE",
             name="description",
         ),
-        sa.CheckConstraint("(scope = 'TENANT') IS TRUE", name="scope"),
+        sa.CheckConstraint("(scope IN ('TENANT','PLATFORM')) IS TRUE", name="scope"),
         sa.CheckConstraint("(is_system IS TRUE) IS TRUE", name="is_system"),
         sa.CheckConstraint("(status = 'ACTIVE') IS TRUE", name="status"),
         sa.CheckConstraint("(version_no = 1) IS TRUE", name="version_no"),
@@ -135,7 +146,7 @@ class Capability(Base):
 
     @validates("code")
     def validate_code(self, _key: str, value: str) -> str:
-        if value not in CAPABILITY_CODES:
+        if value not in ALL_CAPABILITY_CODES:
             raise ValueError("invalid capability code")
         current = getattr(self, "code", None)
         if current is not None and current != value:
@@ -150,7 +161,7 @@ class Capability(Base):
 
     @validates("scope")
     def validate_scope(self, _key: str, value: str) -> str:
-        if value != CapabilityScope.TENANT:
+        if value not in CapabilityScope:
             raise ValueError("invalid capability scope")
         return value
 
@@ -287,11 +298,12 @@ class TenantRoleCapability(Base):
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
-            ["capability_id"],
-            ["iam.capabilities.id"],
+            ["capability_id", "capability_scope"],
+            ["iam.capabilities.id", "iam.capabilities.scope"],
             name="fk_tenant_role_caps_capability_capabilities",
             ondelete="RESTRICT",
         ),
+        sa.CheckConstraint("capability_scope = 'TENANT'", name="capability_scope"),
         sa.ForeignKeyConstraint(
             ["created_by_principal_id"],
             ["iam.principals.id"],
@@ -305,6 +317,9 @@ class TenantRoleCapability(Base):
     tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     role_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     capability_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    capability_scope: Mapped[str] = mapped_column(
+        sa.String(16), default="TENANT", server_default=sa.text("'TENANT'"), nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
     )

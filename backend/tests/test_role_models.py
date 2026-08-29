@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from tivm_core.db.base import Base
 from tivm_core.modules.iam.role_models import (
     CAPABILITY_CODES,
+    PLATFORM_CAPABILITY_CODES,
     AuthorizationRoleEvent,
     AuthorizationRoleEventType,
     Capability,
@@ -68,7 +69,7 @@ def test_role_models_register_exact_authorized_metadata() -> None:
 
 
 def test_role_enums_and_capability_catalog_are_closed() -> None:
-    assert {member.value for member in CapabilityScope} == {"TENANT"}
+    assert {member.value for member in CapabilityScope} == {"TENANT", "PLATFORM"}
     assert {member.value for member in CapabilityStatus} == {"ACTIVE"}
     assert {member.value for member in TenantRoleCode} == {
         "OWNER",
@@ -92,6 +93,10 @@ def test_role_enums_and_capability_catalog_are_closed() -> None:
     )
     assert "imports.original.download" in CAPABILITY_CODES
     assert "imports.mapping.manage" in CAPABILITY_CODES
+    assert PLATFORM_CAPABILITY_CODES == (
+        "platform.authorization.manage",
+        "imports.classification_rules.manage",
+    )
 
 
 @pytest.mark.parametrize(
@@ -102,6 +107,7 @@ def test_role_enums_and_capability_catalog_are_closed() -> None:
             {
                 "pk_capabilities",
                 "uq_capabilities_code",
+                "uq_capabilities_id_scope",
                 "ck_capabilities_code_catalog",
                 "ck_capabilities_code_format",
                 "ck_capabilities_description",
@@ -137,6 +143,7 @@ def test_role_enums_and_capability_catalog_are_closed() -> None:
                 "fk_tenant_role_caps_role_tenant_roles",
                 "fk_tenant_role_caps_capability_capabilities",
                 "fk_tenant_role_caps_created_by_principals",
+                "ck_tenant_role_capabilities_capability_scope",
             },
             {"ix_tenant_role_caps_capability_id"},
         ),

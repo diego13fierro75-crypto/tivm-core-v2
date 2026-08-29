@@ -274,7 +274,7 @@ class Principal(Base):
 
 
 class PlatformAuditEvent(Base):
-    """Ledger global append-only de acciones PLATFORM_ADMIN."""
+    """Ledger global/tenant de acciones administrativas auditables."""
 
     __tablename__ = "platform_audit_events"
     __table_args__ = (
@@ -291,11 +291,24 @@ class PlatformAuditEvent(Base):
             name="fk_platform_audit_events_tenant_id_tenants",
             ondelete="RESTRICT",
         ),
+        sa.ForeignKeyConstraint(
+            ["capability_id"],
+            ["iam.capabilities.id"],
+            name="fk_platform_audit_capability",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["assignment_id"],
+            ["iam.principal_platform_capabilities.id"],
+            name="fk_platform_audit_assignment",
+            ondelete="RESTRICT",
+        ),
         sa.UniqueConstraint("correlation_id", name="uq_platform_audit_events_correlation_id"),
         sa.CheckConstraint(
             "event_type IN ('PLATFORM_ADMIN_GRANTED','TENANT_ACCESSED','TENANT_CREATED',"
             "'TENANT_STATUS_CHANGED',"
-            "'SOURCE_INSTANCE_CREATED','SOURCE_INSTANCE_STATUS_CHANGED','TENANT_DELETED')",
+            "'SOURCE_INSTANCE_CREATED','SOURCE_INSTANCE_STATUS_CHANGED','TENANT_DELETED',"
+            "'PLATFORM_CAPABILITY_GRANTED','PLATFORM_CAPABILITY_REVOKED')",
             name="event_type",
         ),
         sa.CheckConstraint(
@@ -307,8 +320,11 @@ class PlatformAuditEvent(Base):
             name="new_status",
         ),
         sa.CheckConstraint(
-            "(event_type IN ('PLATFORM_ADMIN_GRANTED','TENANT_DELETED') AND tenant_id IS NULL) OR "
-            "(event_type NOT IN ('PLATFORM_ADMIN_GRANTED','TENANT_DELETED') "
+            "(event_type IN ('PLATFORM_ADMIN_GRANTED','TENANT_DELETED',"
+            "'PLATFORM_CAPABILITY_GRANTED','PLATFORM_CAPABILITY_REVOKED') "
+            "AND tenant_id IS NULL) OR "
+            "(event_type NOT IN ('PLATFORM_ADMIN_GRANTED','TENANT_DELETED',"
+            "'PLATFORM_CAPABILITY_GRANTED','PLATFORM_CAPABILITY_REVOKED') "
             "AND tenant_id IS NOT NULL)",
             name="scope_matches_event_type",
         ),
@@ -318,6 +334,21 @@ class PlatformAuditEvent(Base):
             "AND jsonb_typeof(details)='object' AND octet_length(details::text)<=65536) OR "
             "(event_type<>'TENANT_DELETED' AND details IS NULL)",
             name="details",
+        ),
+        sa.CheckConstraint(
+            "(actor_kind='HUMAN' AND actor_principal_id IS NOT NULL "
+            "AND system_authority IS NULL) OR "
+            "(actor_kind='SYSTEM' AND actor_principal_id IS NULL "
+            "AND system_authority='DEPLOYMENT_MIGRATOR')",
+            name="actor",
+        ),
+        sa.CheckConstraint(
+            "(event_type IN ('PLATFORM_CAPABILITY_GRANTED','PLATFORM_CAPABILITY_REVOKED') "
+            "AND capability_id IS NOT NULL AND assignment_id IS NOT NULL "
+            "AND reason IS NOT NULL AND subject_id IS NOT NULL) OR "
+            "(event_type NOT IN ('PLATFORM_CAPABILITY_GRANTED','PLATFORM_CAPABILITY_REVOKED') "
+            "AND capability_id IS NULL AND assignment_id IS NULL AND reason IS NULL)",
+            name="capability_shape",
         ),
         sa.Index(
             "ix_platform_audit_events_actor_occurred",
@@ -331,13 +362,20 @@ class PlatformAuditEvent(Base):
     event_id: Mapped[UUID] = mapped_column(
         PostgreSQLUUID(as_uuid=True), server_default=sa.text("uuidv7()"), nullable=False
     )
-    actor_principal_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    actor_principal_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     tenant_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=True)
     subject_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     event_type: Mapped[str] = mapped_column(sa.String(48), nullable=False)
     previous_status: Mapped[str | None] = mapped_column(sa.String(32))
     new_status: Mapped[str | None] = mapped_column(sa.String(32))
     details: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    actor_kind: Mapped[str] = mapped_column(
+        sa.String(16), default="HUMAN", server_default=sa.text("'HUMAN'"), nullable=False
+    )
+    system_authority: Mapped[str | None] = mapped_column(sa.String(32))
+    capability_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    assignment_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    reason: Mapped[str | None] = mapped_column(sa.Text)
     correlation_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     occurred_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False
