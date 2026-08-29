@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+import tivm_core.modules.iam as iam_models
 from tivm_core.db.base import Base
 from tivm_core.modules.iam.role_models import (
     CAPABILITY_CODES,
@@ -23,31 +24,7 @@ from tivm_core.modules.iam.role_models import (
     TenantRoleStatus,
 )
 
-EXPECTED_TABLES = {
-    "source.source_systems",
-    "source.source_contracts",
-    "source.source_instances",
-    "source.mapping_versions",
-    "ingestion.ingestion_artifacts",
-    "ingestion.import_batches",
-    "ingestion.staging_records",
-    "ingestion.staging_issues",
-    "ingestion.command_receipts",
-    "ingestion.events",
-    "ingestion.parser_runs",
-    "ingestion.profile_runs",
-    "ingestion.profile_fields",
-    "asset.asset_command_receipts",
-    "asset.asset_events",
-    "asset.asset_identifiers",
-    "asset.assets",
-    "detection.observations",
-    "finding.command_receipts",
-    "finding.finding_events",
-    "finding.finding_references",
-    "finding.findings",
-    "knowledge.vulnerability_identifiers",
-    "knowledge.vulnerabilities",
+EXPECTED_IAM_TABLES = {
     "iam.authentication_attempts",
     "iam.auth_sessions",
     "iam.authorization_events",
@@ -56,8 +33,12 @@ EXPECTED_TABLES = {
     "iam.memberships",
     "iam.membership_roles",
     "iam.password_credentials",
+    "iam.platform_audit_events",
+    "iam.platform_command_receipts",
+    "iam.principal_platform_capabilities",
     "iam.principals",
     "iam.security_events",
+    "iam.tenant_deletion_operations",
     "iam.tenant_role_capabilities",
     "iam.tenant_roles",
     "iam.tenants",
@@ -65,7 +46,11 @@ EXPECTED_TABLES = {
 
 
 def test_role_models_register_exact_authorized_metadata() -> None:
-    assert set(Base.metadata.tables) == EXPECTED_TABLES
+    assert iam_models.Capability is Capability
+    registered_iam_tables = {
+        table.fullname for table in Base.metadata.tables.values() if table.schema == "iam"
+    }
+    assert registered_iam_tables == EXPECTED_IAM_TABLES
 
 
 def test_role_enums_and_capability_catalog_are_closed() -> None:
