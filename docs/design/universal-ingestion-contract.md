@@ -2,9 +2,9 @@
 
 | Campo | Valor |
 | --- | --- |
-| Versión | `0.3` |
-| Fecha | `2026-08-29` |
-| Estado | `BORRADOR PARA REVISIÓN` |
+| Versión | `0.4` |
+| Fecha | `2026-09-01` |
+| Estado | `BORRADOR PARA REVISIÓN EXTERNA` |
 | Proyecto | `TIVM Core v2` |
 
 Este documento define el contrato canónico al que debe convertir cada adaptador
@@ -114,75 +114,56 @@ satisficiera. No invalidan los datos ni snapshots existentes.
 
 ## 3. Envelope canónico V1
 
+Esta sección es únicamente una introducción conceptual. La especificación
+serializable única y autoritativa de `CanonicalSecurityObservationV1` está en
+§21; §20 define exclusivamente cómo serializar ese objeto. No existe otro
+schema V1. Ante cualquier discrepancia descriptiva, prevalece §21 y la entrada
+se rechaza si contiene una clave o ruta que §21 no permita.
+
+El envelope contiene exactamente los trece miembros top-level de §21 —once
+objetos, el array `issues` y el enum `assessment_type`—, sin claves adicionales:
+
 ```text
 CanonicalSecurityObservationV1
-├── schema_version
 ├── assessment_type
-├── provenance
-├── asset_identifiers[]
-├── exposure
+├── asset
+├── classification
 ├── definition
+├── evidence
+├── exposure
+├── integrity
+├── issues
 ├── occurrence
-└── evidence
+├── processability
+├── provenance
+├── schema
+└── tenant_scope
 ```
 
-Es inmutable una vez validado. El objeto tipado autoritativo y su serialización
-canónica se producen juntos; ninguna frontera acepta payload y fingerprint
-independientes.
+Es inmutable una vez validado. El objeto tipado de §21 y sus bytes
+`TIVM_CANONICAL_JSON_V1` se producen juntos; ninguna frontera acepta payload y
+fingerprint independientes.
 
-### 3.1 Tabla completa
+### 3.1 Mapa conceptual no alternativo
 
-| Ruta canónica | Tipo conceptual | Obligación V1 | Participa en | Regla |
-| --- | --- | --- | --- | --- |
-| `schema_version` | literal `1` | Siempre | Compatibilidad | No mutable |
-| `assessment_type` | enum cerrado | Siempre | Compatibilidad y políticas | No se deriva del tenant |
-| `provenance.source_tool_key` | clave global | Siempre | Scope de IDs y auditoría | Herramienta real, no cliente |
-| `provenance.source_tool_version` | `FieldValue[str]` | Según fuente | Reproducibilidad | No inventar |
-| `provenance.source_contract_family` | clave global | Siempre | Compatibilidad | Contrato, no instancia |
-| `provenance.source_contract_version` | entero positivo | Siempre | Compatibilidad | Igualdad exacta V1 |
-| `provenance.source_contract_descriptor_sha256` | 32 bytes | Siempre | Compatibilidad | Descriptor exacto aprobado |
-| `provenance.parser_key` | texto acotado | Siempre | Reproducibilidad | Allowlist contractual |
-| `provenance.parser_version` | texto acotado | Siempre | Reproducibilidad | Igualdad exacta V1 |
-| `provenance.mapping_version` | entero positivo | Siempre | Reproducibilidad | Descriptor hasheado |
-| `provenance.mapping_descriptor_sha256` | 32 bytes | Siempre | Reproducibilidad | Mapping exacto aprobado |
-| `provenance.normalized_schema_version` | entero positivo | Siempre | Compatibilidad | No reinterpretar |
-| `provenance.definition_authority_registry_version` | entero positivo | Siempre | Compatibilidad | Registry exacto que autorizó authority/tool/contrato |
-| `provenance.source_occurrence_id` | `FieldValue[str]` | Si existe | Replay/ocurrencia | Acotado por contrato/instancia |
-| `provenance.artifact_sha256` | 32 bytes | Siempre | Integridad | Hash del artifact original |
-| `provenance.raw_record_sha256` | 32 bytes | Siempre | Integridad | Unidad lógica declarada |
-| `provenance.source_record_fingerprint` | 32 bytes versionados | Condicional | Replay | No es identidad de finding |
-| `provenance.source_record_fingerprint_version` | entero positivo | Con fingerprint | Replay | Algoritmo explícito |
-| `provenance.record_sequence` | entero ≥ 1 | Siempre | Trazabilidad | No es identidad semántica |
-| `provenance.locator` | objeto cerrado/acotado | Siempre | Trazabilidad | No es identidad semántica |
-| `asset_identifiers[]` | colección tipada | ≥ 1 válido | Resolución de asset | No elegir uno destructivamente |
-| `exposure.port` | `FieldValue[int]` | Opcional | Identidad de exposición | 0–65535 si `PRESENT` |
-| `exposure.transport_protocol` | `FieldValue[str]` | Opcional | Identidad de exposición | Solo valor explícito |
-| `exposure.application_service` | `FieldValue[str]` | Opcional | Contexto/exposición | No inferir desde puerto |
-| `exposure.url` | `FieldValue[str]` | Opcional | Exposición | Solo campo estructurado |
-| `exposure.transport_security` | `FieldValue[SourceTransportSecurityV1]` | Opcional | Exposición | Indicador raw y semántica normalizada separada |
-| `definition.definition_authority_key` | clave del authority registry | Siempre | Identidad de definición | Namespace global dueño real |
-| `definition.source_definition_id` | `FieldValue[str]` | Condicional | Identidad de definición | No universal sin authority |
-| `definition.title` | `FieldValue[str]` | Condicional | Semántica/presentación | Requerido sin CVE |
-| `definition.cve_ids` | `FieldValue[list[str]]` | Opcional | Knowledge | Ordenado y sin duplicados |
-| `definition.source_description` | `FieldValue[str]` | Opcional | Semántica | Separado de evidencia |
-| `definition.source_impact` | `FieldValue[str]` | Opcional | Semántica | Separado de resultados |
-| `definition.source_recommendation` | `FieldValue[str]` | Opcional | Semántica | No es enriquecimiento TIVM |
-| `definition.source_category` | `FieldValue[str]` | Opcional | Semántica | Taxonomía de origen |
-| `definition.source_type` | `FieldValue[str]` | Opcional | Semántica | Tipo reportado |
-| `definition.reported_severity` | `FieldValue[str/int]` | Opcional | Procedencia | Valor original conservado |
-| `definition.normalized_technical_severity` | `FieldValue[enum]` | Condicional | Clasificación técnica | Mapping contractual |
-| `occurrence.observed_at` | `FieldValue[SourceTimestampV1]` | Opcional | Cronología | Sin UTC inventado |
-| `occurrence.first_seen_at` | `FieldValue[SourceTimestampV1]` | Opcional | Cronología | Fuente reportada |
-| `occurrence.last_seen_at` | `FieldValue[SourceTimestampV1]` | Opcional | Cronología | Fuente reportada |
-| `occurrence.last_fixed_at` | `FieldValue[SourceTimestampV1]` | Opcional | Cronología fuente | No demuestra cierre TIVM |
-| `occurrence.times_detected` | `FieldValue[int]` | Opcional | Evidencia de recurrencia | No crea ocurrencias |
-| `occurrence.source_status` | `FieldValue[str]` | Opcional | Procedencia | No es lifecycle TIVM |
-| `occurrence.source_occurrence_id` | `FieldValue[str]` | Opcional | Identidad de ocurrencia | Igual a provenance |
-| `evidence.summary_sanitized` | `FieldValue[str]` | Opcional | Evidencia | No identidad/clasificación automática |
-| `evidence.payload_sanitized` | objeto cerrado/acotado | Opcional | Evidencia | Sin relaciones críticas |
-| `evidence.reference` | `FieldValue[str]` | Condicional | Custodia | Referencia no pública |
-| `evidence.evidence_sha256` | 32 bytes | Siempre | Integridad | Hash versionado |
-| `evidence.sensitivity_flags` | objeto cerrado | Siempre | Política de acceso | No es feature ML |
+Esta tabla repite únicamente los miembros top-level de §21 y no define rutas
+internas, aliases ni cardinalidades distintas:
+
+| Miembro top-level exacto | Tipo/cardinalidad conceptual | Regla autoritativa |
+| --- | --- | --- |
+| `assessment_type` | exactamente un enum | §21 y allowlist siguiente |
+| `asset` | exactamente un objeto cerrado | §21; `identifiers` y `source_asset_selectors` están anidados aquí |
+| `classification` | exactamente un objeto cerrado | §21; `NOT_EVALUATED` en `0032` |
+| `definition` | exactamente un objeto cerrado | §21 y §§7/11.3 |
+| `evidence` | exactamente un objeto cerrado | §21 y §21.3 |
+| `exposure` | exactamente un objeto cerrado | §21 y §6 |
+| `integrity` | exactamente un objeto cerrado | §21; artifact/raw hash, secuencia y locator viven aquí |
+| `issues` | exactamente un array ordenado, 0..64 | §21.3; conjunto completo, nunca truncado |
+| `occurrence` | exactamente un objeto cerrado | §21 y §§8/11.6–11.7 |
+| `processability` | exactamente un objeto cerrado | §21.1 y §21.3 |
+| `provenance` | exactamente un objeto cerrado | §21 y §4 |
+| `schema` | exactamente un objeto cerrado | §21; no existe `schema_version` top-level |
+| `tenant_scope` | exactamente un objeto cerrado | §21 |
 
 `assessment_type` V1 admite únicamente:
 
@@ -197,9 +178,13 @@ allowlisted que preserve todas las invariantes.
 `definition.source_definition_id` es la única ubicación autoritativa y física
 del ID de definición dentro del envelope. Provenance conserva su scope mediante
 tool, contrato y authority, pero referencia ese valor; no lo copia. Del mismo
-modo, `occurrence.source_occurrence_id` es el único valor autoritativo de
-ocurrencia y la vista de provenance solo lo referencia. La serialización
-canónica rechaza cualquier alias o copia contradictoria.
+modo, `occurrence.source_occurrence_id` es la única ruta serializada y
+autoritativa de ocurrencia; cualquier vista derivada de provenance queda fuera
+del envelope. La serialización rechaza cualquier alias o copia.
+`definition.reported_severity` se normaliza siempre a
+texto mediante la allowlist del manifest (`3` y `"3"` producen el mismo valor
+canónico permitido); el token fuente exacto se conserva en evidencia privada y,
+si es seguro, en la evidencia sanitizada inline.
 
 ## 4. Procedencia e integridad
 
@@ -258,9 +243,10 @@ authority registry versionado
 El artifact SHA-256 cubre el archivo recibido. `raw_record_sha256` cubre la
 unidad lógica de fuente según un algoritmo versionado en el contrato: por
 ejemplo, el objeto lógico canónico de una fila CSV multilínea. No se presupone
-que una fila lógica sea una línea física. `source_record_fingerprint` sirve
-para replay cuando no existe occurrence ID fuerte; no sustituye la identidad
-semántica de definición o finding.
+que una fila lógica sea una línea física. El
+`source_occurrence_fingerprint` sirve para replay cuando no existe occurrence
+ID fuerte. `source_record_fingerprint` queda reservado, separado y `NULL` en
+`0032`; ninguno sustituye identidad semántica de definición o finding.
 
 Locator, secuencia, batch, artifact ID y nombre de archivo son trazabilidad. No
 participan en identidad de asset, exposición, definición o finding.
@@ -330,13 +316,19 @@ source instance ni namespace.
 | Clase | Requisitos mínimos | Tratamiento |
 | --- | --- | --- |
 | Con uno o más CVE | Asset válido; `cve_ids=PRESENT`; al menos source definition ID o título; conservar ambos si existen; procedencia e integridad | Relacionar cada CVE con Knowledge |
-| Sin CVE | Asset válido; título `PRESENT`; source definition ID estable o semantic fingerprint provisional seguro | No fusionar cross-scanner por texto |
+| Sin CVE | En `0032`: Asset válido, título `PRESENT` y source definition ID estable; la rama semantic queda diferida | No fusionar cross-scanner por texto |
 | Informativo | Asset válido y definición identificable; clasificación informativa | Severidad técnica `ABSENT`; sin riesgo/SLA |
 | Host-level | Igual que su clase; exposición puede estar ausente | No inventar puerto/protocolo |
 | Incompleto | Procedencia e integridad suficientes para conservarlo | `NOT_PROCESSABLE`, issue o cuarentena |
 | Pentesting | Asset válido; título; definición de origen cuando exista; occurrence ID cuando exista | Revisión si la clasificación no es definitiva |
 
-Un registro publicable necesita una definición identificable. Esto significa:
+Un registro publicable necesita una definición identificable. En `0032` esto
+significa exclusivamente un source definition ID estable y válido bajo
+`definition_authority_key`. Una definición sin ID estable se conserva como
+`NOT_PROCESSABLE`, con título, descripción, evidencia e issues, y no recibe un
+semantic fingerprint inventado. La rama semantic queda reservada para la
+migración futura que la implemente y apruebe. Fuera de `0032`, una revisión
+posterior podrá habilitar una de estas bases:
 
 - source definition ID válido bajo `definition_authority_key`; o
 - con o sin CVE, título y semantic fingerprint de definición seguros y
@@ -347,17 +339,19 @@ si el contrato prueba que son texto de definición, no output de la ocurrencia.
 Si la fuente mezcla semántica y evidencia, el campo queda `INVALID` o fuera de
 la proyección semántica; no se extrae un fragmento silenciosamente.
 
-El semantic fingerprint no es un input independiente del envelope. El helper
-versionado proyecta estos campos a `CanonicalizedSourceDefinition` y produce en
-un solo objeto payload, bytes y fingerprint. Para no-CVE, staging y Snapshot V2
-conservan esa salida junto con la definición fuente; el caller no puede
-sustituir manualmente el hash.
+Cuando la migración futura apruebe la rama semantic, el semantic fingerprint no
+será un input independiente del envelope: el helper versionado proyectará esos
+campos a `CanonicalizedSourceDefinition` y producirá en un solo objeto payload,
+bytes y fingerprint; el caller no podrá sustituir manualmente el hash. En
+`0032`, staging y Snapshot V2 conservan la definición fuente, dejan las columnas
+semantic en `NULL` y registran el issue/basis correspondiente.
 
 ### 7.2 Múltiples CVE
 
 Decisión cerrada:
 
-- `cve_ids` es una colección normalizada, ordenada y sin duplicados;
+- `cve_ids` es una colección normalizada, ordenada ascendentemente por los
+  bytes UTF-8 de cada valor uppercase y sin duplicados;
 - normalización: uppercase y patrón CVE canónico;
 - una fila fuente sigue siendo una sola observación;
 - una observación puede relacionarse con varios CVE;
@@ -433,21 +427,28 @@ componentes. Comparaciones que requieran un instante global devuelven
 versión posterior del reporte o contrato aporta zona confiable, la conversión
 es determinista, versionada y no reinterpreta snapshots anteriores.
 
-Brecha física exacta: los validadores vigentes rechazan `datetime` sin
-timezone y `detection.observations` solo ofrece columnas `timestamptz` para
-`observed_at`, `source_first_seen_at` y `source_last_seen_at`; además no existe
-`last_fixed_at`. `0032` debe representar en staging/Snapshot V2 el objeto
-`SourceTimestampV1` y, al publicar, persistir por cada fecha el
-`local_datetime` como `timestamp without time zone`, `zone_basis`, offset/zona
-opcionales e `instant_utc` nullable. Las columnas `timestamptz` vigentes solo
-pueden recibir `instant_utc`; nunca reciben el valor local fingiendo UTC.
+Fuente publicada autoritativa para `0032`: los timestamps permanecen en la
+canonical row inmutable. `Observation` V2 mantiene lineage obligatorio hacia
+esa canonical row mediante Snapshot V2 y staging record; API y UI obtienen
+`local_datetime`, `zone_basis`, offset/zona e `instant_utc` por esa relación.
+No es obligatorio duplicar todas las fechas en `detection.observations`. Sus
+columnas `timestamptz` vigentes solo pueden recibir `instant_utc`; nunca reciben
+el valor local fingiendo UTC. La canonical row y sus timestamps usan FK
+`RESTRICT` y no pueden eliminarse mientras una Observation los referencie. Si
+la cadena de lineage física no permite demostrar de forma inequívoca
+Observation → canonical row, el cambio físico mínimo obligatorio es añadir una
+FK tenant-aware directa al staging record canónico; no se permite publicar
+hasta que esa FK exista.
 
 Fechas sin instante comparable no se usan para ordenar globalmente. Solo una
 representación local explícitamente seleccionada y versionada por un manifest
 puede actuar como ancla de occurrence/replay dentro de su source instance; no
 se convierte por ello en instante UTC ni participa en finding identity. Las
-inconsistencias cronológicas producen issue y abstención, no corrección
-automática.
+inconsistencias cronológicas producen el issue exacto
+`SOURCE_TIMESTAMP_INCONSISTENT`, no corrección automática. Si afectan el ancla
+de occurrence o un orden obligatorio, la fila queda
+`OBSERVATION_NOT_PROCESSABLE`; si solo afectan una fecha opcional, la fila se
+conserva, la proyección queda `NOT_EVALUABLE` y la clasificación se abstiene.
 
 ## 9. Evidencia
 
@@ -534,14 +535,25 @@ abstiene.
 ### 11.2 Identidad de exposición
 
 Se calcula dentro del asset sobre los estados y valores explícitos de puerto,
-protocolo, servicio, URL y transport security. Ausencia forma parte de la
-identidad exacta; no se rellena. El algoritmo y normalizador son versionados.
+protocolo, servicio, URL y la semántica normalizada de transport security:
+`tls_enabled`, `protocol_name` y `protocol_version`. `source_indicator` se
+conserva como evidencia de origen y no participa. `INVALID` nunca participa.
+`EMPTY` y `ABSENT` son distintos por defecto; un manifest puede declarar por
+campo una equivalencia de transporte `EMPTY_EQ_ABSENT` solo para identidad.
+Esa proyección no altera raw, envelope ni estado de presencia. Qualys CSV V1
+declara `EMPTY_EQ_ABSENT` para `port`, `transport_protocol`,
+`application_service`, `url`, `tls_enabled`, `protocol_name` y
+`protocol_version`. El algoritmo y normalizador son versionados.
 
 ### 11.3 Identidad de definición
 
 La identidad se calcula con un helper puro y versionado. Usa bytes canónicos,
 campos length-prefixed y un domain separator propio; no concatena textos de
 forma ambigua.
+
+La preimagen y su codificación binaria normativa única son las de D3 §6.1 bajo
+`TIVM_IDENTITY_BINARY_V1` de D3 §25.6. Las fórmulas de esta sección son solo la
+vista lógica de sus componentes y no definen otra serialización.
 
 Con un ID estable autorizado por el authority registry:
 
@@ -561,7 +573,7 @@ procedencia/compatibilidad. No fragmentan esta identidad cuando cambia
 únicamente un transporte aprobado. No se aceptan desde un payload tenant no
 validado.
 
-Sin un ID estable:
+La fórmula reservada para una migración futura, y no habilitada por `0032`, es:
 
 ```text
 definition_identity_v1 =
@@ -575,10 +587,12 @@ SHA-256(
 )
 ```
 
-Este semantic fingerprint es la proyección semántica transport-neutral
-autorizada por la authority, no un fingerprint de validación ni el fingerprint
-del resolver de clasificación cuando este incluye compatibilidad contractual.
-Definiciones de authorities diferentes nunca se fusionan.
+Si esa rama se aprueba, el semantic fingerprint será la proyección semántica
+transport-neutral autorizada por la authority, no un fingerprint de validación
+ni el fingerprint del resolver de clasificación cuando este incluye
+compatibilidad contractual. Definiciones de authorities diferentes nunca se
+fusionan. En `0032`, una definición sin ID estable no ejecuta esta fórmula:
+queda `NOT_PROCESSABLE`, con identity hash `NULL`.
 
 CVE es una relación many-to-many ortogonal. No reemplaza
 `definition_identity_v1`, no constituye finding identity y no fusiona
@@ -587,13 +601,15 @@ borrar la definición fuente.
 
 ### 11.4 Identidad de finding
 
-Dentro del tenant:
+La preimagen lógica, cuya codificación exacta está en D3 §6.4/§27.2, es:
 
 ```text
-asset UUID
-+ exposure identity
-+ internal definition identity aprobada
-+ identity algorithm version
+domain "TIVM/FINDING_IDENTITY"
++ identity version 2
++ tenant UUID
++ asset UUID resuelto
++ definition identity V1
++ exposure identity V1
 ```
 
 Mientras no exista equivalencia cross-scanner aprobada, la internal definition
@@ -617,10 +633,11 @@ identity, definition identity, finding identity, source occurrence identity,
 replay identity y historical comparison identity excluyen clasificación y
 severidad. El fingerprint de validación puede cubrir el payload completo y el
 receipt de un comando puede cubrir el resultado solicitado, pero ninguno se
-reutiliza como identidad de replay o finding. La migración debe introducir un
-`source_record_fingerprint` contractual dedicado y una nueva versión de
-identidad/índice de Finding sin `finding_type`, preservando intactas las
-versiones históricas.
+reutiliza como identidad de replay o finding. En `0032`,
+`source_record_fingerprint` queda bloqueado en `NULL`; una finalidad
+source-record futura deberá definir su propio contrato. `0032` sí introduce la
+nueva versión de identidad/índice de Finding sin `finding_type`, preservando
+intactas las versiones históricas.
 
 ### 11.5 Identidad de Observation
 
@@ -634,13 +651,12 @@ solo replay, reobservación o finding identity.
 
 La source occurrence identity es la clave funcional usada para determinar si
 dos registros representan la misma ocurrencia declarada por la fuente. Cuando
-existe `source_occurrence_id` fuerte, su scope es:
+existe `source_occurrence_id` fuerte, su preimagen domain-separated incluye:
 
 ```text
-tenant
-+ source instance/namespace
-+ source contract
-+ source_occurrence_id
+source instance UUID y namespace
++ manifest key y manifest version
++ source occurrence ID normalizado
 ```
 
 No se fabrica un occurrence ID. Esta clave funcional no es el UUID de
@@ -656,11 +672,11 @@ fingerprint son finalidades distintas y nunca se reutiliza uno como otro.
 
 | Resultado | Condición conceptual |
 | --- | --- |
-| Replay/`DUPLICATE` | Misma identidad fuerte de ocurrencia, o mismo fingerprint autorizado, sin conflicto de evidencia |
-| Conflicto | Misma identidad fuerte con evidencia incompatible |
+| Replay/`DUPLICATE` | Misma identidad fuerte/fallback y mismo hash de evidencia, o ambas filas sin evidencia |
+| Conflicto | Misma identidad fuerte/fallback con metadata de custodia incompatible o evidencia que no puede asociarse de forma segura |
 | `REOBSERVED` | Nueva ocurrencia que resuelve al mismo finding identity |
 | `NEW` | No existe finding con esa identidad exacta |
-| `EVIDENCE_VARIANT` | Evidencia adicional contractualmente agregable al mismo finding, sin crear definición |
+| `EVIDENCE_VARIANT` | Misma identidad fuerte/fallback y hash de evidencia distinto, con asociación append-only de evidencia adicional verificable |
 
 Archivo, hash completo del artifact, batch, fila, secuencia y locator nunca
 deciden `NEW` o `REOBSERVED`; solo participan en integridad y trazabilidad.
@@ -670,7 +686,7 @@ deciden `NEW` o `REOBSERVED`; solo participan en integridad y trazabilidad.
 | Capa | Contenido |
 | --- | --- |
 | Importado | Asset identifiers, exposición explícita, CVE, definición fuente, severidad reportada, fechas, IDs, procedencia y evidencia |
-| Derivado determinísticamente | Normalización de IP/DNS/protocolo/puerto/URL/CVE/fechas, technical severity contractual, fingerprints y clasificación contractual definitiva |
+| Derivado determinísticamente | Normalización de IP/DNS/protocolo/puerto/URL/CVE/fechas, technical severity contractual e identidades/fingerprints permitidos por la fase; en `0032`, clasificación exclusivamente `NOT_EVALUATED` |
 | Enriquecido por TIVM | Descripción oficial CVE, CVSS oficial/versionado, EPSS, KEV, CWE, exploits/PoC, referencias, inteligencia, riesgo y prioridad |
 
 La fuente puede reportar CVSS u otras métricas, pero en V1 permanecen como
@@ -721,7 +737,12 @@ pero esas URLs no se promueven a `exposure.url` y la proyección global de
 fingerprint las sustituye por el token estable `[URL]`. El texto completo sigue
 bajo custodia tenant/origen.
 
-### 13.2 Descriptor cerrado
+### 13.2 Descriptor candidato cerrado
+
+Esta tabla especifica el descriptor que deberá revisar la futura revisión del
+adapter; no constituye un manifest sembrado ni efectivo en `0032`. Esa revisión
+solo podrá crearlo junto con mapping, normalizadores, golden vectors y suite de
+conformidad completos.
 
 | Clave | Valor V1 |
 | --- | --- |
@@ -759,16 +780,18 @@ otro número de preámbulos o una codificación no declarada no cae en un mappin
 aproximado: produce `UNSUPPORTED_SOURCE_CONTRACT` y abstención. Una nueva firma
 Qualys exige otro manifest versionado.
 
-Límites estructurales y semánticos V1: artifact ≤ 64 MiB, ≤ 1.000.000 registros
-lógicos, 33 columnas, celda no-evidencia ≤ 65.536 caracteres, título ≤ 500,
-cada texto semántico ≤ 16.384 y ≤ 64 CVE normalizados. Rebasar un límite
+Los únicos límites normativos son los de la tabla única D3 §24. Para el futuro
+manifest Qualys V1, su configuración propuesta es: artifact ≤ 64 MiB,
+≤ 1.000.000 registros lógicos, 33 columnas, celda no-evidencia ≤ 65.536
+caracteres, título ≤ 500 caracteres, cada texto semántico ≤ 16.384 bytes UTF-8
+y ≤ 64 CVE normalizados. Rebasar un límite
 estructural que impida parsear/verificar la unidad o un límite semántico
 requerido produce `NOT_PROCESSABLE`; no se trunca semántica para fabricar un
 fingerprint. Una celda declarada exclusivamente como evidencia no se somete al
 límite semántico y usa los límites de seguridad del artifact/registro definidos
 por el parser contractual.
 
-El límite independiente de evidencia inline sanitizada es 4.096 caracteres y
+El límite independiente de evidencia inline sanitizada es 4.096 bytes UTF-8 y
 solo decide el modo de custodia. Superarlo no vuelve automáticamente
 `NOT_PROCESSABLE` la observación: la evidencia completa se conserva mediante
 artifact privado, locator, hash, sensitivity flags y referencia opaca. Si se
@@ -812,29 +835,25 @@ participa en el occurrence/replay fingerprint sin inventar UTC. Si falta o es
 inválido, el adapter no fabrica una ocurrencia fuerte y el registro se conserva
 con issue/abstención según la frontera de publicación.
 
-El helper separado calcula conceptualmente:
+La fórmula normativa única es la de D3 §27.1. En resumen:
 
 ```text
 qualys_source_occurrence_fingerprint_v1 =
 SHA-256(
-  domain_separator
-  + fingerprint_version
+  domain + version + manifest key/version
   + source instance/namespace
-  + definition_identity_v1
-  + source asset identity
-  + exposure states/values
-  + last_detected.local_datetime
-  + zone_basis
+  + definition identity + source asset identity + exposure identity
+  + last_detected.local_datetime + zone_basis efectivo
 )
 ```
 
 En esta fórmula, `fingerprint_version` corresponde a
 `occurrence_fingerprint_version` del manifest.
 
-Su resultado se materializa como el
-`provenance.source_record_fingerprint` contractual de Qualys V1 junto con
-`source_record_fingerprint_version=1`; el nombre físico futuro puede precisar
-su finalidad sin cambiar esta separación conceptual.
+Su resultado se materializa exclusivamente como
+`source_occurrence_fingerprint_version/sha256`. El par
+`source_record_fingerprint_version/sha256` permanece `NULL` y bloqueado en
+`0032`.
 
 El scope tenant/source instance puede imponerse externamente en el modelo
 físico, pero queda siempre cubierto por la unicidad funcional. Repetir el mismo
@@ -1009,7 +1028,7 @@ manifests/compatibilidad, trazabilidad, inmutabilidad, identidades sin
 clasificación o severidad y downgrade seguro. No incluye reglas globales,
 resolver, drift ni IAM adicional.
 
-### Migración posterior, conceptualmente `0033` — reglas exactas
+### Migración posterior — reglas exactas
 
 Usará la siguiente revisión disponible según la convención Alembic. Incluye
 lifecycle, semantic fingerprints, resolver, receipts, eventos, IAM
@@ -1084,7 +1103,7 @@ historial.
 | Snapshot V1 | Permanece byte-for-byte bajo su contrato histórico |
 | Snapshot V2 replay | Reproduce canonical manifest y submanifest de clasificación materializado |
 
-## 18. Decisiones aprobadas
+## 18. Decisiones conceptuales congeladas para revisión
 
 - un registro lógico fuente produce como máximo una observación canónica;
 - contrato universal único, adapters contractuales múltiples;
@@ -1120,7 +1139,7 @@ historial.
 
 Pendientes físicos, no arquitectónicos:
 
-1. aprobar formalmente este documento 0.3;
+1. someter este documento 0.4 a nueva auditoría externa read-only;
 2. traducir el contrato conceptual a tipos Python y validadores versionados;
 3. ampliar tipos persistibles de asset y exposición;
 4. incorporar representación física de timestamps sin zona;
@@ -1134,14 +1153,261 @@ Pendientes físicos, no arquitectónicos:
 
 Veredictos separados:
 
-- **GO** para aprobación del contrato universal 0.3: las decisiones
-  arquitectónicas están cerradas y la evidencia Qualys está confirmada;
-- **GO CONDICIONADO** para implementar el fundamento `20260829_0032`: exige
-  revisión física de la relación Observation–referencia, columnas de tiempo,
-  nueva versión de identidades/fingerprints, Snapshot V2, ACL/RLS y downgrade;
-- **NO-GO** para implementar reglas universales hasta confirmar `0032` y sus
-  golden vectors; después se diseña la migración siguiente;
+- **PENDIENTE DE REVISIÓN EXTERNA** para el contrato universal 0.4;
+- **NO AUTORIZADO** reanudar la implementación de `20260829_0032` desde este
+  documento;
+- **NO-GO** para reglas universales hasta aprobar el fundamento y sus gates;
 - **NO-GO** para Machine Learning: faltan datasets, manifests multi-scanner,
   política de promoción y benchmark.
 
 No se implementa ni activa `0032` desde este documento.
+
+## 20. Anexo normativo `TIVM_CANONICAL_JSON_V1`
+
+Este anexo define la única serialización utilizada por el envelope, los
+miembros y los headers de Snapshot V2. Se basa en RFC 8785, JSON
+Canonicalization Scheme (JCS), y añade restricciones TIVM más estrictas. La
+etiqueta y versión exactas son `TIVM_CANONICAL_JSON_V1`; cualquier cambio crea
+otro nombre/versionado y no reinterpreta bytes históricos.
+
+### 20.1 Entrada y Unicode
+
+La entrada lógica es un valor ya validado contra un schema cerrado. Si se
+recibe JSON textual, antes de construir el objeto se exige UTF-8 estricto, sin
+BOM, sin secuencias overlong, sin bytes inválidos y sin claves duplicadas. Solo
+se admiten Unicode scalar values; un surrogate aislado se rechaza. El
+canonicalizer nunca aplica normalización Unicode. NFKC, casefold, trim o
+normalización de whitespace solo ocurren antes, en el normalizador semántico
+versionado que el manifest autorice para ese campo.
+
+Los bytes originales del artifact y del raw record no se reserializan ni se
+normalizan. Permanecen en custodia privada, ligados por `artifact_sha256`,
+`raw_record_sha256`, locator y política de retención. La evidencia sanitizada
+inline es otra representación declarada; nunca reemplaza la evidencia privada.
+
+### 20.2 Tipos y serialización
+
+| Construcción | Regla cerrada |
+| --- | --- |
+| Objeto | Claves únicas; schema cerrado; claves ordenadas por unidades UTF-16 como exige JCS |
+| Array ordenado | Conserva el orden semántico declarado; no se reordena |
+| Colección-set | Canonicalizar cada elemento, ordenar ascendentemente por sus bytes completos y rechazar duplicados byte a byte |
+| String | Comillas dobles; escaping JCS: `\b`, `\t`, `\n`, `\f`, `\r`, `\"`, `\\`; controles restantes como `\u00xx` lowercase; `/` y Unicode no ASCII no se escapan |
+| Whitespace JSON | Ningún byte fuera de strings: sin espacios, tabs ni saltos de línea entre tokens |
+| Boolean | Únicamente `true` o `false` ASCII lowercase |
+| Entero | Decimal mínimo, sin `+`, sin ceros iniciales; cero es `0`; rango `-9007199254740991..9007199254740991` y además límite específico del campo |
+| Float/decimal | Prohibido, incluidos `NaN`, infinitos, exponentes y `-0`; una magnitud decimal se representa como string bajo un normalizador aprobado o se rechaza |
+| `null` | Prohibido en todo documento TIVM V1 |
+| Campo opcional | La clave existe como `FieldValueV1`; ausencia semántica usa `ABSENT`, no omisión ni `null` |
+| Clave condicional del schema | Se omite únicamente cuando la tabla de schema lo dice expresamente; nunca se emite con `null` |
+
+`FieldValueV1<T>` tiene exactamente una de estas cinco formas:
+
+```json
+{"state":"ABSENT"}
+{"state":"EMPTY"}
+{"state":"PRESENT","value":0}
+{"state":"INVALID"}
+{"state":"NOT_APPLICABLE"}
+```
+
+`PRESENT` exige `value`; los otros cuatro estados lo prohíben. El ejemplo con
+cero demuestra que cero no equivale a ausencia. Raw inválido se conserva fuera
+del `FieldValueV1`, en evidencia privada/sanitizada. Un set vacío se representa
+según el campo: para CVE es `ABSENT`; nunca como `PRESENT` con array vacío.
+
+### 20.3 Tipos de dominio
+
+- UUID: string ASCII lowercase en forma canónica
+  `8-4-4-4-12`; en preimágenes binarias `uuid_bytes` son exactamente los 16
+  bytes RFC 9562 en network order.
+- SHA-256 dentro de JSON: 64 caracteres hex lowercase. En preimágenes binarias
+  se usan los 32 bytes del digest, nunca el texto hex.
+- timestamps locales: `YYYY-MM-DDTHH:MM:SS` o fracción de 1 a 6 dígitos solo
+  si `precision=MICROSECOND`; sin sufijo `Z` ni offset.
+- `zone_basis`: exactamente `EXPLICIT_OFFSET`, `EXPLICIT_ZONE`,
+  `CONTRACT_DECLARED` o `UNSPECIFIED`.
+- offset: string `+HH:MM` o `-HH:MM`; no existe con `UNSPECIFIED`.
+- enums: token ASCII uppercase de la allowlist del campo; no hay aliases ni
+  comparación case-insensitive durante serialización.
+- `lp_utf8(x)`: `uint32` big-endian de la cantidad de bytes UTF-8, seguido por
+  esos bytes. `uint16`, `uint32` y `uint64` son unsigned big-endian.
+
+El resultado es la concatenación exacta de los tokens JSON JCS y se codifica
+una sola vez como UTF-8. La longitud se mide en bytes del resultado. SHA-256 se
+calcula sobre esos bytes, no sobre una relectura `jsonb`.
+
+### 20.4 Separación de representaciones
+
+| Representación | Contenido y mutabilidad | Hash |
+| --- | --- | --- |
+| Artifact original | Bytes recibidos, privados e inmutables | `artifact_sha256` |
+| Raw record | Unidad lógica exacta definida por el parser; puede atravesar líneas físicas | `raw_record_sha256` |
+| Evidencia privada | Raw/evidencia completa bajo custodia, no inline por defecto | `evidence_sha256` solo si existe |
+| Evidencia inline | Extracto sanitizado completo hasta su límite; nunca truncado silenciosamente | incluida en envelope |
+| Valores normalizados | Salida tipada de normalizadores versionados; no reemplazan raw | incluida en envelope |
+| Envelope | Schema cerrado serializado con `TIVM_CANONICAL_JSON_V1` | `canonical_envelope_sha256` |
+| Bytes de identidad | Preimágenes domain-separated definidas en D3; no JSON salvo referencia expresa | hash de identidad correspondiente |
+| Bytes de Snapshot | Miembros y cuatro headers serializados con `TIVM_CANONICAL_JSON_V1`; cadena binaria V1 | roots y `snapshot_sha256` |
+
+### 20.5 Límites del canonicalizer
+
+Antes de reservar memoria se verifican profundidad máxima 16, máximo 256
+claves por objeto, máximo 64 elementos en cualquier colección salvo una regla
+más estricta o las colecciones de miembros que se transmiten en streaming, y
+máximo 16.384 bytes UTF-8 por string semántico. Los límites físicos completos
+están en la tabla única de D3 §24. Excederlos falla cerrado; no se trunca ni se
+divide un valor para alterar sus bytes.
+
+## 21. Schema cerrado `CanonicalSecurityObservationV1`
+
+El envelope contiene exactamente once objetos, un array y un enum top-level,
+trece miembros en total, en el siguiente schema. No admite claves adicionales. Las
+identidades, fingerprints y hashes
+derivados de la canonical row no se serializan dentro del envelope para evitar
+ciclos y dobles autoridades; se proyectan desde estos mismos datos y aparecen
+en `canonical_member_bytes`.
+
+| Objeto | Claves exactas |
+| --- | --- |
+| `assessment_type` | enum top-level cerrado del §3.1 |
+| `schema` | `name="CanonicalSecurityObservationV1"`, `version=1`, `canonicalization="TIVM_CANONICAL_JSON_V1"` |
+| `tenant_scope` | `tenant_id` técnico; participa en scope y auditoría, no crea semántica global |
+| `provenance` | `source_tool_key`, `source_tool_version`, `source_contract`, `source_instance_id`, `source_namespace`, `parser`, `mapping`, `normalized_schema_version`, `definition_authority_registry_version` |
+| `integrity` | `artifact_sha256`, `raw_record_sha256`, `record_sequence`, `locator` |
+| `definition` | `definition_authority_key`, `authority_registry_version`, `definition_kind`, `source_definition_id`, `title`, `source_description`, `source_impact`, `source_recommendation`, `source_category`, `source_subcategory`, `source_type`, `reported_severity`, `normalized_technical_severity`, `cve_ids` |
+| `asset` | `identifiers`, `source_asset_selectors` |
+| `exposure` | `port`, `transport_protocol`, `application_service`, `url`, `transport_security` |
+| `occurrence` | `source_occurrence_id`, `observed_at`, `first_seen_at`, `last_seen_at`, `last_fixed_at`, `times_detected`, `source_status` |
+| `evidence` | `summary_sanitized`, `payload_sanitized`, `private_reference`, `size_bytes`, `evidence_sha256`, `sensitivity_flags` como set cerrado de §21.3.2 |
+| `processability` | `state`, `basis_codes` como set cerrado de §21.3.1 |
+| `classification` | `projection_state`, `evaluation_result="NOT_EVALUATED"`, `result_contract_version=1` |
+| `issues` | array completo de issues de la observación, secuenciado según §21.3.3 |
+
+Tipos compuestos cerrados:
+
+- `source_contract` contiene `family`, `version` y `descriptor_sha256`;
+- `parser` contiene `key` y `version`; `mapping` contiene `key`, `version` y
+  `descriptor_sha256`;
+- `locator` contiene `kind` y `value`, ambos strings acotados, y nunca es
+  identidad;
+- cada identifier contiene `identifier_type`, `identifier_namespace` como
+  `FieldValueV1<string>`, `presence_state`, `normalized_value` solo cuando
+  `PRESENT`, `normalizer_key`, `normalizer_version` e `identity_strength`;
+- cada source asset selector contiene `selector_key`, `selector_sequence`,
+  `identifier_type`, `identity_presence_state` y `selected_values`; el array
+  usa `selector_sequence` del manifest y cada `selected_values` es set por
+  bytes canónicos; hay como máximo 64 selectors y, en total, 64 valores
+  seleccionados, cada uno referenciando un identifier canónico sin duplicar su
+  raw privado;
+- `transport_security` contiene exactamente `source_indicator`,
+  `tls_enabled`, `protocol_name` y `protocol_version`, todos `FieldValueV1`;
+- cada timestamp es `FieldValueV1<SourceTimestampV1>`; su value contiene
+  `local_datetime`, `precision`, `zone_basis`, `offset`, `zone_name`,
+  `instant_utc` y `source_text_sha256`, donde los cuatro últimos son
+  `FieldValueV1` y deben concordar con `zone_basis`;
+- `payload_sanitized` es `FieldValueV1<object>` con schema declarado por el
+  manifest; no admite claves libres fuera de ese descriptor;
+- cada issue contiene `issue_sequence`, `phase`, `severity`, `code`,
+  `field_path` como `FieldValueV1<string>` y `disposition_effect`.
+
+`cve_ids` es `ABSENT` para cero CVE o `PRESENT` con 1..64 strings normalizados,
+deduplicados y ordenados por bytes UTF-8. `identifiers` contiene 1..64 items en
+orden `(identifier_type, namespace state/value, normalizer key/version,
+normalized value)` por bytes canónicos; `identifier_sequence` físico refleja
+exactamente ese orden. `issues` sigue exclusivamente §21.3.3.
+
+`times_detected` y `source_status` permanecen únicamente en el envelope y no
+tienen proyección tipada propia en `0032`. Los timestamps sí tienen proyección
+tipada hija. Si no existe evidencia, `private_reference`, `size_bytes` y
+`evidence_sha256` son `ABSENT`; no se calcula SHA-256 de contenido vacío. Si
+existe evidencia, los tres son `PRESENT` y concordantes, aunque summary/payload
+inline sean `ABSENT`.
+
+### 21.1 Processability cerrada
+
+Existe exactamente una canonical row y un envelope por cada staging row que
+optó a V2. `PROCESSABLE` exige definition identity, exposure identity, source
+asset identity y exactamente una estrategia occurrence construibles según el
+manifest. `NOT_PROCESSABLE` conserva envelope, raw, evidencia, issues, member y
+conteo, no se publica y admite una o varias identidades derivadas ausentes con
+basis/issue explícito. `INVALID` nunca entra en una preimagen y nunca se
+reemplaza por un token de identidad.
+
+Casos mínimos: `Last Detected` ausente/inválido, puerto inválido, protocolo
+inválido, definición sin ID estable y source asset no identificable producen
+`NOT_PROCESSABLE`. Un issue no bloqueante —por ejemplo evidencia externalizada
+o zona no especificada— conserva `PROCESSABLE`. Un batch con 89 staging rows
+produce 89 canonical rows, 89 record members, una o más filas
+`NOT_PROCESSABLE`, cero filas desaparecidas y puede finalizar Snapshot.
+
+### 21.2 Evidencia y replay
+
+`evidence_sha256` cubre los bytes completos bajo custodia indicados por el
+manifest; `canonical_envelope_sha256` cubre solo el envelope. Para la misma
+identidad occurrence: ambos sin evidencia o mismo `evidence_sha256` es
+`DUPLICATE`; hashes distintos y custodia compatible producen
+`EVIDENCE_VARIANT` y una asociación append-only de evidencia adicional; una
+referencia/hash/size contradictoria o no verificable produce conflicto. Ninguna
+variante sobrescribe evidencia anterior ni crea otra Finding identity.
+
+### 21.3 Colecciones cerradas del envelope
+
+#### 21.3.1 `basis_codes`
+
+`processability.basis_codes` es un array con semántica de set: valores únicos,
+orden ascendente por sus bytes UTF-8 completos y rechazo de cualquier token no
+incluido en esta allowlist. `PROCESSABLE` exige el array vacío;
+`NOT_PROCESSABLE` exige al menos un código. Cada código exige al menos un issue
+de la misma observación con `issue.code` idéntico; un solo issue no satisface
+dos códigos distintos.
+
+| `basis_code` permitido | Condición productora | Resultado | Issue obligatorio | Identidad que puede quedar `NULL` |
+| --- | --- | --- | --- | --- |
+| `DEFINITION_IDENTITY_UNAVAILABLE` | ID estable de definición ausente, vacío o inválido en `0032` | `NOT_PROCESSABLE` | mismo código | definition identity |
+| `IDENTITY_VERSION_UNSUPPORTED` | versión requerida de cualquier identidad no soportada | `NOT_PROCESSABLE` | mismo código | la identidad afectada y sus dependientes |
+| `OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE` | no puede construirse la estrategia strong/fallback obligatoria | `NOT_PROCESSABLE` | mismo código | occurrence identity/fingerprint |
+| `REQUIRED_FIELD_INVALID` | un campo contractual obligatorio es `INVALID` | `NOT_PROCESSABLE` | mismo código por campo causal | cualquier identidad que dependa del campo |
+| `SOURCE_ASSET_IDENTITY_UNAVAILABLE` | selectores de asset no satisfacen cardinalidad/validez contractual | `NOT_PROCESSABLE` | mismo código | source asset identity y occurrence fallback dependiente |
+| `SOURCE_TIMESTAMP_INCONSISTENT` | inconsistencia que afecta ancla de occurrence u orden obligatorio | `NOT_PROCESSABLE` | mismo código | occurrence fingerprint dependiente |
+
+`SOURCE_TIMESTAMP_INCONSISTENT` sobre una fecha opcional no añade basis code:
+conserva la observación, emite el issue y vuelve `NOT_EVALUABLE` solo la
+proyección correspondiente. Los errores previos que impiden optar a V2
+(`UNSUPPORTED_SOURCE_CONTRACT`, `SOURCE_CONTRACT_VERSION_INCOMPATIBLE` y
+`AUTHORITY_NOT_AUTHORIZED`) no producen envelope y, por tanto, nunca son
+`basis_codes`.
+
+#### 21.3.2 `sensitivity_flags`
+
+`evidence.sensitivity_flags` es un array con semántica de set: valores únicos,
+orden ascendente por bytes UTF-8 y rechazo de tokens desconocidos. La allowlist
+cerrada de `0032` contiene únicamente `NETWORK_DATA`. El productor es el
+sanitizer contractual cuando evidencia o metadata conservada contiene
+identificadores o contexto técnico de red; los consumidores son custodia,
+autorización y presentación segura. El flag no entra en identidades,
+clasificación ni ML. Si no aplica, el array es `[]`.
+
+#### 21.3.3 `issues`
+
+`issues` contiene exactamente todos los `staging_issues` asociados por tenant,
+batch y staging record a la observación después de cerrar su conjunto; no es
+una selección ni un resumen. Cada elemento copia el `issue_sequence` batch-wide
+asignado por D3 §25.3, se serializa en orden ascendente por esa secuencia y no
+se renumera localmente. Dos issues no pueden compartir `issue_sequence` dentro
+del batch; la asignación usa el orden total reproducible de D3 y el envelope se
+verifica contra las filas fuente antes del sellado.
+
+La transacción controlada escribe todos los issues de la observación y su
+canonical row como una unidad; después de existir la canonical row se rechaza
+un issue nuevo, modificado o eliminado para ese staging record. La finalización
+verifica igualdad 1:1 entre el array y el subconjunto cerrado de
+`staging_issues`.
+
+No se trunca, selecciona, descarta ni divide el array para satisfacer un
+presupuesto. Si la colección excede el máximo de 64 elementos de §20.5 o sus
+bytes hacen que el envelope exceda el hard ceiling de D3 §24, la operación
+falla cerrada con `SNAPSHOT_V2_LIMIT_EXCEEDED`: no crea envelope parcial ni
+finaliza Snapshot. Staging, raw y evidencia privada permanecen conservados para
+corrección/reintento. Esta violación física de límite no es una observación
+ordinaria `NOT_PROCESSABLE` y no inventa un `basis_code`.

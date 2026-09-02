@@ -2,8 +2,8 @@
 
 | Campo | Valor |
 | --- | --- |
-| Versión | `0.6` |
-| Fecha | `2026-08-29` |
+| Versión | `0.7` |
+| Fecha | `2026-09-01` |
 | Estado | `BORRADOR PARA REVISIÓN` |
 | Proyecto | `TIVM Core v2` |
 
@@ -14,6 +14,10 @@ regla se evalúa antes de producir y validar `CanonicalSecurityObservationV1`.
 Cierra el diseño físico conceptual de reglas universales exactas, pero no
 autoriza migraciones, código, endpoints, UI, jobs, datasets, entrenamiento ni
 Machine Learning.
+
+Las reglas, el resolver, el detector de drift y Machine Learning descritos en
+este documento son exclusivamente diseño futuro: no están aprobados ni
+implementados. `0032` no crea bindings productivos con esa migración futura.
 
 ## 1. Propósito y límites
 
@@ -54,10 +58,10 @@ proyección semántica inmutable y nunca modifica dichas identidades.
 funciones nuevas. Ninguna capability global concede acceso tenant.
 
 No existen todavía reglas universales, semantic fingerprint, resolver exacto,
-endpoints, worker, UI, dataset ni ML. `20260829_0032` se reserva
-conceptualmente para el fundamento del contrato universal; las reglas
-pertenecen a una migración posterior, conceptualmente `0033` y sujeta al número
-que entonces corresponda. Este documento no crea ni autoriza ninguna. El
+endpoints, worker, UI, dataset ni ML. `20260829_0032` se reserva para el
+fundamento del contrato universal; las reglas pertenecen a una migración
+posterior cuyo número no se reserva aquí. Este documento no crea ni autoriza
+ninguna. El
 diseño IAM normativo sigue siendo
 `docs/design/platform-global-authorization.md`.
 
@@ -155,20 +159,22 @@ registros con CVE, la convergencia ocurre mediante el catálogo Knowledge de
 TIVM; CVE es una asociación many-to-many ortogonal, no reemplaza
 `definition_identity_v1`, no constituye finding identity y no fusiona
 definiciones o findings. La regla no crea ni sustituye esa relación. Para
-registros sin CVE se conservan la definición fuente y su semantic fingerprint
-hasta que exista una definición interna aprobada.
+registros sin CVE se conserva la definición fuente. Un semantic fingerprint
+solo podrá añadirse en la migración futura que apruebe e implemente esa rama;
+`0032` no lo calcula, persiste ni usa.
 
 `definition.source_definition_id` es la única ubicación autoritativa de ese ID
 en el contrato universal. Provenance solo aporta validación y no guarda otra
 copia. Source instance y namespace son contexto tenant de procedencia/drift;
 no participan en el semantic fingerprint universal.
 
-Este documento consume sin redefinir las fórmulas normativas del contrato
+Este documento consume sin redefinir la fórmula normativa vigente del contrato
 universal: con ID estable, `definition_identity_v1` hashea domain separator,
-versión, authority e ID normalizado; sin ID estable, hashea domain separator,
-versión, authority, definition kind, versión de semantic fingerprint y
-semantic fingerprint. Tool y contrato autorizan el transporte mediante el
-registry, pero no fragmentan una identidad con ID estable.
+versión, authority e ID normalizado. En `0032`, una definición sin ID estable
+queda `NOT_PROCESSABLE` y no recibe identidad ni semantic fingerprint. La rama
+basada en semantic fingerprint descrita más adelante es únicamente diseño
+futuro no aprobado ni implementado. Tool y contrato autorizan el transporte
+mediante el registry, pero no fragmentan una identidad con ID estable.
 
 ### 5.2 Esquema exacto V1
 
@@ -270,9 +276,9 @@ Algoritmo V1 del helper:
    lo son título, descripción, impacto, recomendación, categoría, source type y
    subcategoría;
 7. preservar identificadores contractuales case-sensitive;
-8. ordenar claves lexicográficamente;
-9. serializar JSON estable, sin whitespace adicional ni NaN, Unicode sin
-   escapes innecesarios y UTF-8;
+8. construir el objeto lógico cerrado después de esos normalizadores
+   semánticos de campo;
+9. producir sus bytes exclusivamente con `TIVM_CANONICAL_JSON_V1` de D2 §20;
 10. calcular SHA-256 sobre esos bytes JSON;
 11. guardar 32 bytes y `fingerprint_version = 1`.
 
@@ -332,14 +338,17 @@ incompatible produce abstención; no hay conversiones silenciosas ni match por
 identificador externo. Compatibilidades explícitas entre versiones se difieren
 y nunca se presumen.
 
-`QUALYS_SCAN_REPORT_CSV_V1` queda cerrado por el contrato universal con
-`QUALYS` y `QUALYS_QID_CATALOG`. No existen manifests universales aprobados para
-Tenable o Greenbone y no se inventan sin artifacts/golden vectors. Persistent
-Pentest conserva su contrato histórico, pero no habilita reglas universales
-hasta resolver la ubicación de descripción/recomendación, la discrepancia
-entre sus dos claves de identity policy y la authority de definición. Manifest
-ausente o desconocido produce `UNSUPPORTED_SOURCE_CONTRACT` y abstención, nunca
-un mapping heurístico o aprendido.
+`QUALYS_SCAN_REPORT_CSV_V1` es un descriptor candidato cerrado del contrato
+universal con `QUALYS` y `QUALYS_QID_CATALOG`, pero no es un manifest aprobado,
+sembrado ni efectivo en `0032`. La revisión futura del adapter deberá aportar
+mapping, normalizadores, golden vectors y suite de conformidad antes de crearlo.
+Tampoco existen manifests universales aprobados para Tenable o Greenbone y no
+se inventan sin artifacts/golden vectors. Persistent Pentest conserva su
+contrato histórico, pero no habilita reglas universales hasta resolver la
+ubicación de descripción/recomendación, la discrepancia entre sus dos claves de
+identity policy y la authority de definición. Manifest ausente o desconocido
+produce `UNSUPPORTED_SOURCE_CONTRACT` y abstención, nunca un mapping heurístico
+o aprendido.
 
 ## 7. Modelo físico conceptual
 
@@ -588,9 +597,10 @@ Reevaluar con reglas nuevas será explícito y auditado. Ninguna fila desaparece
 Replay, `NEW`, `REOBSERVED` y `DUPLICATE` siguen bajo comparación histórica,
 no bajo las reglas.
 
-Antes de esa integración, `0032` debe separar el fingerprint de validación del
-`source_record_fingerprint` contractual: hoy ambos son el hash del payload
-normalizado, que contiene clasificación y severidad. También debe versionar
+Antes de esa integración, `0032` debe separar el fingerprint de validación y
+mantener `source_record_fingerprint_version/sha256` en `NULL`: hoy el campo
+legacy reutiliza el hash del payload normalizado, que contiene clasificación y
+severidad. También debe versionar
 `historical_identity_key`, `uq_findings_dedup` y `_finding_for_identity` para
 retirar `finding_type`; el fingerprint de publicación puede seguir siendo un
 digest del comando, pero no una identidad semántica ni de replay. Ninguna
@@ -701,7 +711,7 @@ inmutabilidad, compatibilidad/manifests, identidades sin clasificación o
 severidad y downgrade seguro. No crea reglas, resolver, eventos/receipts de
 reglas, drift ni IAM nuevo.
 
-### 15.2 Migración posterior, conceptualmente `0033` — reglas exactas
+### 15.2 Migración posterior — reglas exactas
 
 El número definitivo será la siguiente revisión disponible. Implementará solo
 reglas `HUMAN_APPROVED`, semantic fingerprints, lifecycle, optimistic locking,
@@ -766,7 +776,7 @@ verifica ausencia de sus propios datos/dependencias antes de alterar, no usa
 | ID externo igual en authorities de scanners distintas | Sin colisión ni match por ID |
 | Registro con varios CVE | Una observación; reglas no clonan evidencia |
 | Mismo CVE en scanners distintos | Convergencia Knowledge; sin equivalencia de finding automática |
-| Registro sin CVE | Definición fuente y semantic fingerprint conservados |
+| Registro sin CVE | En `0032`, definición fuente conservada y semantic fingerprint `NULL`; la migración futura podrá materializarlo sin reescribir el Snapshot histórico |
 | Host-level sin puerto/protocolo | Regla no inventa exposición |
 | Fecha sin zona | Regla no inventa UTC ni usa la fecha como identidad |
 | Datos o nombre de cliente | Prohibidos en payload, regla y branch de negocio |
@@ -845,7 +855,7 @@ Sugerencias explicables, abstención, revisión y active learning gobernado.
 Solo si volumen, privacidad, calibración, drift, rollback y riesgo por clase
 justifican aprobación expresa.
 
-## 20. Decisiones aprobadas
+## 20. Decisiones conceptuales congeladas para revisión
 
 - IAM global `0031` está implementado;
 - `universal-ingestion-contract.md` es dependencia normativa previa;
@@ -921,18 +931,15 @@ Pendientes reales:
 
 Veredictos separados:
 
-- **GO** para aprobar el diseño universal del que depende este documento;
-- **GO CONDICIONADO** para implementar el fundamento `20260829_0032`, sujeto a
-  revisar físicamente timestamps, relación Observation–referencia, nueva
-  identidad/fingerprint, Snapshot V2, ACL/RLS y downgrade;
-- **NO-GO** para implementar reglas universales hasta que `0032` confirme esas
-  propiedades y sus golden vectors; después se revisará la migración siguiente;
+- **PENDIENTE DE REVISIÓN EXTERNA** para el fundamento universal 0.4;
+- **NO AUTORIZADO** reanudar `20260829_0032` desde este documento;
+- **NO-GO** para reglas universales hasta que el fundamento supere sus gates;
 - **NO-GO** para Machine Learning mientras falten datasets, manifests
   multi-scanner, promoción sanitizada y benchmark.
 
 Condiciones posteriores para reglas:
 
-1. aprobar formalmente este documento 0.6 y el contrato universal 0.3;
+1. someter este documento 0.7 y el contrato universal 0.4 a revisión externa;
 2. habilitar solo manifests aprobados, con authority del catálogo dueño real;
 3. demostrar que cada regla recibe una proyección universal validada y nunca
    evidencia o payload específico del scanner;
