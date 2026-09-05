@@ -32,7 +32,7 @@ def _offline(*arguments: str) -> str:
 
 def test_i1_revision_is_unique_head_and_descends_from_i0() -> None:
     scripts = ScriptDirectory.from_config(Config(ROOT / "alembic.ini"))
-    assert scripts.get_heads() == ["20260817_0021"]
+    assert scripts.get_heads() == ["20260829_0032"]
     assert scripts.get_revision("20260811_0016").down_revision == "20260811_0015"
 
 

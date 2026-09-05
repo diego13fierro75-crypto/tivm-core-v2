@@ -118,10 +118,15 @@ def test_asset_models_publish_tenant_and_idempotency_constraints() -> None:
         "ck_assets_criticality_trio",
         "ck_assets_archive_state",
     } <= _constraint_names(Asset.__table__)
+    assert "fk_asset_identifiers_tenant_id_asset_id_assets" in _constraint_names(
+        AssetIdentifier.__table__
+    )
     assert {
-        "uq_asset_identifiers_exact_per_asset",
-        "fk_asset_identifiers_tenant_id_asset_id_assets",
-    } <= _constraint_names(AssetIdentifier.__table__)
+        "uq_asset_ids_exact_legacy",
+        "uq_asset_ids_exact_v2",
+        "uq_asset_ids_strong_legacy",
+        "uq_asset_ids_strong_v2",
+    } <= {index.name for index in AssetIdentifier.__table__.indexes}
     assert AssetCommandReceipt.__table__.primary_key.columns.keys() == [
         "tenant_id",
         "correlation_id",

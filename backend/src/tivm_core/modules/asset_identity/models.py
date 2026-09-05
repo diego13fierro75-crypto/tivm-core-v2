@@ -26,7 +26,10 @@ class AssetIdentifierType(StrEnum):
     SOURCE_ASSET_ID = "SOURCE_ASSET_ID"
     HOSTNAME = "HOSTNAME"
     FQDN = "FQDN"
+    DNS_NAME = "DNS_NAME"
+    NETBIOS = "NETBIOS"
     IP_ADDRESS = "IP_ADDRESS"
+    OTHER = "OTHER"
 
 
 class AssetIdentifierStatus(StrEnum):
@@ -193,13 +196,11 @@ class AssetIdentifier(Base):
             name="fk_asset_identifiers_created_by_principal_id_principals",
             ondelete="RESTRICT",
         ),
-        sa.UniqueConstraint(
-            "tenant_id",
-            "asset_id",
-            "source_system",
-            "identifier_type",
-            "normalized_value",
-            name="uq_asset_identifiers_exact_per_asset",
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "source_instance_id"],
+            ["source.source_instances.tenant_id", "source.source_instances.id"],
+            name="fk_asset_ids_source_instance",
+            ondelete="RESTRICT",
         ),
         sa.CheckConstraint(
             f"identifier_type IN ({_quoted(AssetIdentifierType)})", name="identifier_type"
@@ -217,6 +218,20 @@ class AssetIdentifier(Base):
             "source_system <> 'MANUAL' OR created_by_principal_id IS NOT NULL",
             name="manual_actor",
         ),
+        sa.CheckConstraint(
+            "(normalizer_version IS NULL AND source_instance_id IS NULL "
+            "AND identifier_namespace IS NULL AND normalizer_key IS NULL "
+            "AND identity_strength IS NULL) OR "
+            "(normalizer_version>=1 AND source_instance_id IS NOT NULL "
+            "AND normalizer_key IS NOT NULL AND identity_strength IN "
+            "('STRONG','CONTEXTUAL','WEAK') AND "
+            "((identifier_type IN ('IP_ADDRESS','FQDN','DNS_NAME','HOSTNAME','NETBIOS') "
+            "AND identifier_namespace IS NULL) OR "
+            "(identifier_type IN ('SOURCE_ASSET_ID','OTHER') "
+            "AND char_length(btrim(identifier_namespace)) BETWEEN 1 AND 128)) AND "
+            "(identifier_type<>'IP_ADDRESS' OR identity_strength='CONTEXTUAL'))",
+            name="v2_shape",
+        ),
         sa.Index("ix_asset_identifiers_tenant_asset", "tenant_id", "asset_id"),
         sa.Index(
             "ix_asset_identifiers_tenant_normalized",
@@ -224,13 +239,53 @@ class AssetIdentifier(Base):
             "normalized_value",
         ),
         sa.Index(
-            "uq_asset_identifiers_strong_source",
+            "uq_asset_ids_exact_legacy",
+            "tenant_id",
+            "asset_id",
+            "source_system",
+            "identifier_type",
+            "normalized_value",
+            unique=True,
+            postgresql_where=sa.text("normalizer_version IS NULL"),
+        ),
+        sa.Index(
+            "uq_asset_ids_exact_v2",
+            "tenant_id",
+            "asset_id",
+            "source_instance_id",
+            "identifier_type",
+            "identifier_namespace",
+            "normalizer_version",
+            "normalized_value",
+            unique=True,
+            postgresql_where=sa.text("normalizer_version IS NOT NULL"),
+            postgresql_nulls_not_distinct=True,
+        ),
+        sa.Index(
+            "uq_asset_ids_strong_legacy",
             "tenant_id",
             "source_system",
             "identifier_type",
             "normalized_value",
             unique=True,
-            postgresql_where=sa.text("identifier_type = 'SOURCE_ASSET_ID'"),
+            postgresql_where=sa.text(
+                "identifier_type='SOURCE_ASSET_ID' AND normalizer_version IS NULL"
+            ),
+        ),
+        sa.Index(
+            "uq_asset_ids_strong_v2",
+            "tenant_id",
+            "source_instance_id",
+            "identifier_namespace",
+            "identifier_type",
+            "normalizer_version",
+            "normalized_value",
+            unique=True,
+            postgresql_where=sa.text(
+                "normalizer_version IS NOT NULL AND identity_strength='STRONG' "
+                "AND identifier_type IN ('SOURCE_ASSET_ID','OTHER')"
+            ),
+            postgresql_nulls_not_distinct=True,
         ),
         {"schema": "asset"},
     )
@@ -257,6 +312,11 @@ class AssetIdentifier(Base):
         nullable=False,
     )
     source_reference: Mapped[str | None] = mapped_column(sa.String(500))
+    source_instance_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    identifier_namespace: Mapped[str | None] = mapped_column(sa.String(128))
+    normalizer_key: Mapped[str | None] = mapped_column(sa.String(128))
+    normalizer_version: Mapped[int | None] = mapped_column(sa.SmallInteger)
+    identity_strength: Mapped[str | None] = mapped_column(sa.String(16))
     correlation_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     created_by_principal_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     created_at: Mapped[datetime] = mapped_column(

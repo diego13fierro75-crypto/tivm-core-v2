@@ -24,6 +24,7 @@ from tivm_core.modules.ingestion.states import (
     PublicationState,
     ResolutionState,
     TechnicalSnapshotState,
+    UniversalIssueCode,
     ValidationState,
 )
 
@@ -822,6 +823,10 @@ class StagingIssue(Base):
         sa.CheckConstraint("(phase='PROFILE')=(profile_run_id IS NOT NULL)", name="profile_scope"),
         sa.CheckConstraint(f"severity IN ({_quoted(IssueSeverity)})", name="severity"),
         sa.CheckConstraint("char_length(issue_code) BETWEEN 1 AND 100", name="issue_code"),
+        sa.CheckConstraint(
+            f"issue_sequence IS NULL OR issue_code IN ({_quoted(UniversalIssueCode)})",
+            name=sa.schema.conv("ck_staging_issues_universal_code"),
+        ),
         sa.CheckConstraint("char_length(safe_message) BETWEEN 1 AND 1000", name="safe_message"),
         sa.CheckConstraint("jsonb_typeof(details)='object'", name="details_object"),
         sa.Index(
@@ -830,6 +835,14 @@ class StagingIssue(Base):
             "batch_id",
             "staging_record_id",
             "occurred_at",
+        ),
+        sa.Index(
+            "uq_staging_issues_universal_sequence",
+            "tenant_id",
+            "batch_id",
+            "issue_sequence",
+            unique=True,
+            postgresql_where=sa.text("issue_sequence IS NOT NULL"),
         ),
         {"schema": "ingestion"},
     )
@@ -843,6 +856,7 @@ class StagingIssue(Base):
     profile_run_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     phase: Mapped[str] = mapped_column(sa.String(24), nullable=False)
     issue_code: Mapped[str] = mapped_column(sa.String(100), nullable=False)
+    issue_sequence: Mapped[int | None] = mapped_column(sa.BigInteger)
     severity: Mapped[str] = mapped_column(sa.String(16), nullable=False)
     field_path: Mapped[str | None] = mapped_column(sa.String(500))
     safe_message: Mapped[str] = mapped_column(sa.String(1000), nullable=False)
@@ -1447,6 +1461,12 @@ class HistoricalComparison(Base):
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
+            ["tenant_id", "technical_snapshot_v2_id"],
+            ["ingestion.technical_snapshots_v2.tenant_id", "ingestion.technical_snapshots_v2.id"],
+            name="fk_historical_comparison_snapshot_v2",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
             ["tenant_id", "source_instance_id"],
             ["source.source_instances.tenant_id", "source.source_instances.id"],
             name="fk_historical_comparisons_tenant_source_instance",
@@ -1470,6 +1490,14 @@ class HistoricalComparison(Base):
             "technical_snapshot_id",
             name="uq_historical_comparisons_approval_scope",
         ),
+        sa.UniqueConstraint(
+            "tenant_id",
+            "id",
+            "batch_id",
+            "artifact_id",
+            "technical_snapshot_v2_id",
+            name="uq_historical_comparisons_approval_scope_v2",
+        ),
         sa.UniqueConstraint("tenant_id", "batch_id", name="uq_historical_comparisons_batch"),
         sa.CheckConstraint(
             "octet_length(snapshot_sha256)=32 AND octet_length(history_basis_sha256)=32 "
@@ -1491,6 +1519,13 @@ class HistoricalComparison(Base):
             name="accounting",
         ),
         sa.CheckConstraint("informational_count<=total_records", name="informational_count"),
+        sa.CheckConstraint(
+            "(comparison_contract_version IS NULL AND technical_snapshot_id IS NOT NULL "
+            "AND technical_snapshot_v2_id IS NULL) OR "
+            "(comparison_contract_version=2 AND technical_snapshot_id IS NULL "
+            "AND technical_snapshot_v2_id IS NOT NULL)",
+            name=sa.schema.conv("ck_historical_comparison_snapshot_shape"),
+        ),
         sa.Index(
             "ix_historical_comparisons_tenant_created",
             "tenant_id",
@@ -1506,9 +1541,9 @@ class HistoricalComparison(Base):
     tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     artifact_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
-    technical_snapshot_id: Mapped[UUID] = mapped_column(
-        PostgreSQLUUID(as_uuid=True), nullable=False
-    )
+    technical_snapshot_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    comparison_contract_version: Mapped[int | None] = mapped_column(sa.SmallInteger)
+    technical_snapshot_v2_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     source_instance_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     snapshot_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
     history_basis_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
@@ -1556,6 +1591,16 @@ class HistoricalComparisonRecord(Base):
                 "ingestion.staging_records.batch_id",
             ],
             name="fk_historical_comparison_records_staging",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "candidate_staging_record_id", "batch_id"],
+            [
+                "ingestion.staging_records.tenant_id",
+                "ingestion.staging_records.id",
+                "ingestion.staging_records.batch_id",
+            ],
+            name="fk_historical_comparison_records_candidate",
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
@@ -1608,7 +1653,7 @@ class HistoricalComparisonRecord(Base):
         ),
         sa.CheckConstraint(
             "result IN ('NEW','REOBSERVED','EVIDENCE_VARIANT','DUPLICATE',"
-            "'REJECTED','NOT_PROCESSABLE')",
+            "'CONFLICT','REJECTED','NOT_PROCESSABLE')",
             name="result",
         ),
         sa.CheckConstraint("record_sequence>=1", name="record_sequence"),
@@ -1619,6 +1664,14 @@ class HistoricalComparisonRecord(Base):
         sa.CheckConstraint(
             "historical_identity_version IS NULL OR historical_identity_version>=1",
             name="identity_version",
+        ),
+        sa.CheckConstraint(
+            "historical_identity_scheme IS NULL OR historical_identity_scheme='UNIVERSAL_FINDING'",
+            name=sa.schema.conv("ck_historical_record_identity_scheme"),
+        ),
+        sa.CheckConstraint(
+            "candidate_staging_record_id IS NULL OR candidate_staging_record_id=staging_record_id",
+            name=sa.schema.conv("ck_historical_record_candidate_identity"),
         ),
         sa.CheckConstraint(
             "(result='NEW' AND historical_identity_key IS NOT NULL "
@@ -1642,11 +1695,23 @@ class HistoricalComparisonRecord(Base):
             "AND planned_from_staging_record_id IS NULL) OR "
             "(result='EVIDENCE_VARIANT' AND historical_identity_key IS NOT NULL "
             "AND historical_identity_version IS NOT NULL "
-            "AND matched_observation_id IS NULL AND duplicate_of_staging_record_id IS NULL "
+            "AND ((historical_identity_scheme IS NULL AND matched_observation_id IS NULL) OR "
+            "(historical_identity_scheme='UNIVERSAL_FINDING' "
+            "AND matched_observation_id IS NOT NULL)) "
+            "AND duplicate_of_staging_record_id IS NULL "
             "AND consolidated_into_staging_record_id IS NOT NULL "
             "AND ((matched_finding_id IS NULL AND matched_finding_version IS NULL) OR "
             "(matched_finding_id IS NOT NULL AND matched_finding_version>=1)) "
             "AND planned_from_staging_record_id IS NULL) OR "
+            "(result='CONFLICT' AND historical_identity_scheme='UNIVERSAL_FINDING' "
+            "AND historical_identity_key IS NOT NULL "
+            "AND historical_identity_version IS NOT NULL "
+            "AND matched_observation_id IS NOT NULL "
+            "AND duplicate_of_staging_record_id IS NULL "
+            "AND consolidated_into_staging_record_id IS NULL "
+            "AND planned_from_staging_record_id IS NULL "
+            "AND ((matched_finding_id IS NULL AND matched_finding_version IS NULL) OR "
+            "(matched_finding_id IS NOT NULL AND matched_finding_version>=1))) OR "
             "(result IN ('REJECTED','NOT_PROCESSABLE') "
             "AND historical_identity_key IS NULL AND historical_identity_version IS NULL "
             "AND matched_finding_id IS NULL AND matched_finding_version IS NULL "
@@ -1654,6 +1719,13 @@ class HistoricalComparisonRecord(Base):
             "AND consolidated_into_staging_record_id IS NULL "
             "AND planned_from_staging_record_id IS NULL)",
             name="result_shape",
+        ),
+        sa.CheckConstraint(
+            "historical_identity_scheme IS DISTINCT FROM 'UNIVERSAL_FINDING' OR "
+            "result NOT IN ('DUPLICATE','EVIDENCE_VARIANT','CONFLICT') OR "
+            "(candidate_staging_record_id=staging_record_id "
+            "AND matched_observation_id IS NOT NULL)",
+            name=sa.schema.conv("ck_historical_record_v2_replay_lineage"),
         ),
         sa.Index(
             "ix_historical_comparison_records_result",
@@ -1672,6 +1744,7 @@ class HistoricalComparisonRecord(Base):
     comparison_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     staging_record_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    candidate_staging_record_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     record_sequence: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     result: Mapped[str] = mapped_column(sa.String(24), nullable=False)
     is_informational: Mapped[bool] = mapped_column(
@@ -1679,6 +1752,7 @@ class HistoricalComparisonRecord(Base):
     )
     historical_identity_key: Mapped[bytes | None] = mapped_column(sa.LargeBinary)
     historical_identity_version: Mapped[int | None] = mapped_column(sa.SmallInteger)
+    historical_identity_scheme: Mapped[str | None] = mapped_column(sa.String(32))
     matched_finding_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     matched_finding_version: Mapped[int | None] = mapped_column(sa.BigInteger)
     matched_observation_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
@@ -1716,6 +1790,18 @@ class ImportApproval(Base):
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
+            ["tenant_id", "comparison_id", "batch_id", "artifact_id", "technical_snapshot_v2_id"],
+            [
+                "ingestion.historical_comparisons.tenant_id",
+                "ingestion.historical_comparisons.id",
+                "ingestion.historical_comparisons.batch_id",
+                "ingestion.historical_comparisons.artifact_id",
+                "ingestion.historical_comparisons.technical_snapshot_v2_id",
+            ],
+            name="fk_import_approvals_comparison_scope_v2",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
             ["approved_by_principal_id"],
             ["iam.principals.id"],
             name="fk_import_approvals_approved_by_principal",
@@ -1730,6 +1816,14 @@ class ImportApproval(Base):
             "technical_snapshot_id",
             name="uq_import_approvals_reconciliation_scope",
         ),
+        sa.UniqueConstraint(
+            "tenant_id",
+            "id",
+            "batch_id",
+            "comparison_id",
+            "technical_snapshot_v2_id",
+            name="uq_import_approvals_reconciliation_scope_v2",
+        ),
         sa.UniqueConstraint("tenant_id", "batch_id", name="uq_import_approvals_batch"),
         sa.CheckConstraint(
             "octet_length(snapshot_sha256)=32 AND octet_length(comparison_sha256)=32 "
@@ -1738,6 +1832,13 @@ class ImportApproval(Base):
         ),
         sa.CheckConstraint("warning_count>=0", name="warning_count"),
         sa.CheckConstraint("warning_count=0 OR warnings_accepted", name="warnings_accepted"),
+        sa.CheckConstraint(
+            "(approval_contract_version IS NULL AND technical_snapshot_id IS NOT NULL "
+            "AND technical_snapshot_v2_id IS NULL) OR "
+            "(approval_contract_version=2 AND technical_snapshot_id IS NULL "
+            "AND technical_snapshot_v2_id IS NOT NULL)",
+            name=sa.schema.conv("ck_import_approval_snapshot_shape"),
+        ),
         {"schema": "ingestion"},
     )
 
@@ -1747,9 +1848,9 @@ class ImportApproval(Base):
     tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     artifact_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
-    technical_snapshot_id: Mapped[UUID] = mapped_column(
-        PostgreSQLUUID(as_uuid=True), nullable=False
-    )
+    technical_snapshot_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    approval_contract_version: Mapped[int | None] = mapped_column(sa.SmallInteger)
+    technical_snapshot_v2_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     comparison_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     snapshot_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
     comparison_sha256: Mapped[bytes] = mapped_column(sa.LargeBinary, nullable=False)
@@ -1782,6 +1883,18 @@ class ImportReconciliation(Base):
             name="fk_import_reconciliations_approval_scope",
             ondelete="RESTRICT",
         ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "approval_id", "batch_id", "comparison_id", "technical_snapshot_v2_id"],
+            [
+                "ingestion.import_approvals.tenant_id",
+                "ingestion.import_approvals.id",
+                "ingestion.import_approvals.batch_id",
+                "ingestion.import_approvals.comparison_id",
+                "ingestion.import_approvals.technical_snapshot_v2_id",
+            ],
+            name="fk_import_reconciliations_approval_scope_v2",
+            ondelete="RESTRICT",
+        ),
         sa.UniqueConstraint("tenant_id", "id", name="uq_import_reconciliations_tenant_id"),
         sa.UniqueConstraint("tenant_id", "batch_id", name="uq_import_reconciliations_batch"),
         sa.CheckConstraint(
@@ -1806,6 +1919,13 @@ class ImportReconciliation(Base):
         ),
         sa.CheckConstraint("reconciled", name="reconciled"),
         sa.CheckConstraint("octet_length(reconciliation_sha256)=32", name="hash"),
+        sa.CheckConstraint(
+            "(reconciliation_contract_version IS NULL AND technical_snapshot_id IS NOT NULL "
+            "AND technical_snapshot_v2_id IS NULL) OR "
+            "(reconciliation_contract_version=2 AND technical_snapshot_id IS NULL "
+            "AND technical_snapshot_v2_id IS NOT NULL)",
+            name=sa.schema.conv("ck_import_reconciliation_snapshot_shape"),
+        ),
         {"schema": "ingestion"},
     )
 
@@ -1814,9 +1934,9 @@ class ImportReconciliation(Base):
     )
     tenant_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     batch_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
-    technical_snapshot_id: Mapped[UUID] = mapped_column(
-        PostgreSQLUUID(as_uuid=True), nullable=False
-    )
+    technical_snapshot_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
+    reconciliation_contract_version: Mapped[int | None] = mapped_column(sa.SmallInteger)
+    technical_snapshot_v2_id: Mapped[UUID | None] = mapped_column(PostgreSQLUUID(as_uuid=True))
     comparison_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     approval_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     expected_records: Mapped[int] = mapped_column(sa.Integer, nullable=False)

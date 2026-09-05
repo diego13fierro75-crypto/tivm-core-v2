@@ -562,15 +562,16 @@ def test_downgrade_with_asset_data_is_rejected_and_preserves_head(
 ) -> None:
     _, migration_engine = database_engines
     with pytest.raises(
-        SQLAlchemyError,
+        (SQLAlchemyError, RuntimeError),
         match=(
+            "(0032 downgrade refused: V2 evidence exists|"
             "(Greenbone catalog|I2 JSON import contract|asset|vulnerability)"
-            ".*(data|tables contain data)"
+            ".*(data|tables contain data))"
         ),
     ):
         command.downgrade(Config("alembic.ini"), "20260809_0012")
     with migration_engine.connect() as connection:
-        assert MigrationContext.configure(connection).get_current_revision() == "20260817_0021"
+        assert MigrationContext.configure(connection).get_current_revision() == "20260829_0032"
         assert connection.scalar(text("SELECT count(*) FROM asset.assets")) > 0
 
 
