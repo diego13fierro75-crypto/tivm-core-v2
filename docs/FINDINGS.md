@@ -9,12 +9,13 @@ identificadores en un informe.
 
 | Campo | Valor |
 |---|---|
-| Última actualización | *(fecha)* |
+| Última actualización | 2026-09-06 |
 | Fundamento | `20260829_0032`, congelado en `a44bc84a9d8ce975882f1269bffba8394f086649` |
 | Documentos normativos | D1 `2c08291d…`, D2 `29e1a9b2…`, D3 `b17aa3eb…`, D4 `f9fceb5c…` |
-| Abiertos | *(ver §1)* |
-| Parked | *(ver §1)* |
-| Gates | *(ver §2)* |
+| Abiertos | 7 (`V1-003`, `NOTE-1`, `NOTE-2`, `NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`) |
+| Parked | 1 (`TIMESTAMP-CALENDAR-001`) |
+| Gates | 23 (`M-17`, `REAUDIT-002`, `REAUDIT-003`, `GATE-PG-FASE-B`, `GATE-D3-29-01`…`-10`, `F-1`…`F-9`) |
+| Expediente | `/home/dfierro/audits/tivm-core-v2/2026-09-02-ingestion-0032-verifier/` |
 
 ---
 
@@ -29,6 +30,7 @@ identificadores en un informe.
 | `CERRADO` | Corregido y verificado por reauditoría independiente |
 | `GATE` | Diferido deliberadamente, con criterio de avance explícito |
 | `DESCARTADO` | Analizado y desestimado, con justificación registrada |
+| `SIN CONFIRMAR` | Sin informe que permita declarar estado. Nunca equivale a cerrado |
 
 **Severidades:** `CRÍTICO`, `MAJOR`, `MINOR`, `OBSERVACIÓN`.
 
@@ -44,6 +46,9 @@ identificadores en un informe.
    conveniencia.
 5. Cada fila apunta al informe sellado que contiene la evidencia. Este archivo es un
    índice, no un sustituto de los informes.
+6. **El solapamiento de área nunca cierra un identificador.** Dos series que describen
+   el mismo terreno técnico exigen un mapeo explícito, elemento a elemento, citado en
+   un informe. Sin mapeo no hay cierre.
 
 ---
 
@@ -51,30 +56,91 @@ identificadores en un informe.
 
 | ID | Sev. | Estado | Componente | Descripción | Evidencia |
 |---|---|---|---|---|---|
-| `MAJOR-1` | MAJOR | *(confirmar)* | Verificador V1 | Rutas absolutas codificadas en `default_audit_report()`; el comando primario del README falla fuera de la máquina original | Auditoría técnica del verificador |
-| `MAJOR-2` | MAJOR | *(confirmar)* | Verificador V1 | `test_wrong_document_hash_is_rejected` pasa de forma vacua: no recorre `validate_frozen_sources()` | Ídem |
-| `MINOR-1` | MINOR | *(confirmar)* | Verificador V1 | El manifiesto del árbol solo se reproduce forzando `LC_ALL=C`; el README no fija la colación | Ídem |
-| `MINOR-2` | MINOR | *(confirmar)* | Verificador V1 | Schema cerrado solo en `issues`; claves desconocidas en el nivel superior y en `records[]` se ignoran con exit 0 | Ídem |
-| `V1-003` | MINOR | ABIERTO | Verificador V1 | Anclaje a un identificador mutable: `verifier.py:15` fija `HEAD == 0560026…`; el freeze lo rompió. Mismo patrón que `MAJOR-1` | Fase A, gate inicial |
+| `V1-003` | MINOR | ABIERTO | Verificador V1 | Anclaje a un identificador mutable: `verifier.py:1472-1475` exige `HEAD == 0560026…` y el asunto del commit; el freeze a `a44bc84` lo rompió. La suite original da 22 PASS y 15 métodos en `HEAD_PRECONDITION_FAILURE`. Mismo patrón que `MAJOR-1` | `tools/tivm_conformance_corpus_v2/REPORT.md` §«V1-003»; `phase_a/evidence/v1-unittest-head.json` |
+| `NOTE-1` | OBSERVACIÓN | ABIERTO | Verificador V1 | La prueba de invariancia de locale no ejercita una colación realmente divergente: `test_tree_manifest_uses_exact_binary_order_without_locale_dependency` no invoca `setlocale`, luego no cubriría una regresión futura basada en `locale.strxfrm`. Sin impacto sobre el árbol congelado (cero API de locale en los tres `.py`) | `Pegado text(20260902-152755).txt` §20.28; `test_verifier.py:224-238` |
+| `NOTE-2` | OBSERVACIÓN | ABIERTO | Verificador V1 | Seis de las 34 entradas de `expected.json` (`raw_record.record_2` y los cinco `safe_message.issue_N`) no declaran `length`, de modo que solo se comparan por SHA-256; las otras 28 sí llevan aserción de longitud | Ídem; `verifier.py:1409-1412` |
+| `NOTE-3` | OBSERVACIÓN | ABIERTO | Verificador V1 | `--document-root` permite disociar los bytes de documento comprobados del árbol de trabajo real. Superficie documentada y explícita para probes negativos, no alcanzable por la invocación documentada | Ídem; `verify.py:59-63`, `verifier.py:1478-1483` |
+| `OBS-1` | OBSERVACIÓN | ABIERTO | Informe de parche PostgreSQL | Imprecisión en el informe de Codex sobre el límite inline: atribuye a un conteo de caracteres el rechazo de un payload de 4096 caracteres, cuando la causa real es que el JSON canónico mide 4107 bytes frente al límite agregado de 4096 B UTF-8. La implementación es conforme; la redacción induce a error | `claude-postgresql-execution-rereview-20260905.md` §14 |
+| `OBS-2` | OBSERVACIÓN | ABIERTO | Informe de parche PostgreSQL | Cobertura incompleta del informe de Codex sobre `D-4`: describe dos `array_agg(DISTINCT …)` inválidos, pero la corrección se aplica en **tres** sitios (`cve_ids`, `selected_values` y `basis_codes`). Los tres se verificaron correctos; sin impacto en la implementación | Ídem |
+| `D-7 (0904)` | OBSERVACIÓN | ABIERTO | Suite de integración | La suite de integración no es idempotente: ejecutada dos veces sobre la misma base migrada los resultados cambian (`3 failed, 5 passed` → `1 failed, 4 passed, 3 errors`). Requiere base recién migrada por ejecución. **Colisión de identificador documentada:** este `D-7` no es el `D-7` de §3.3 — ver §6 | `claude-implementation-rereview-20260904.md` §D-7 |
 | `TIMESTAMP-CALENDAR-001` | — | PARKED | Corpus V2 / D2 | Python acepta `2026-02-30T23:59:58` como `PRESENT`. D2 §20.3 define solo el patrón léxico; §5 y §13.3 sugieren validez calendárica. Dos lecturas conformes | `phase_a/evidence/timestamp-calendar-001.json` |
 
-**Nota sobre `MAJOR-1`, `MAJOR-2`, `MINOR-1` y `MINOR-2`:** los seis archivos del
-verificador cambiaron de hash tras aquella auditoría, luego hubo un parche. Su estado
-actual **no está confirmado en este registro**. Verifícalo contra el informe de la
-reauditoría del verificador y actualiza la columna. No los des por cerrados sin esa
-evidencia.
+**`MAJOR-1`, `MAJOR-2`, `MINOR-1` y `MINOR-2` ya no figuran aquí.** Los cuatro pasaron a
+`CERRADO` en §3.4 con la reauditoría posparche `Pegado text(20260902-152755).txt`
+(`1eba416c…a1803c`), veredicto `VERIFIER APTO PARA CONGELACIÓN`. `MINOR-1` cierra con
+residuo declarado, registrado arriba como `NOTE-1`.
+
+**Lecturas alternativas de `TIMESTAMP-CALENDAR-001`** (requisito de `PARKED`):
+
+* **Lectura A — solo léxica.** D2 §20.3 define `source_timestamp` por su patrón; una fecha
+  con patrón válido es conforme aunque no exista en el calendario. La implementación Python
+  es correcta y no hay defecto.
+* **Lectura B — calendárica.** D2 §5 y §13.3 tratan el timestamp como instante ordenable y
+  comparable, lo que presupone existencia calendárica. `2026-02-30` sería
+  `REQUIRED_FIELD_INVALID`.
+
+Ambas son conformes con el texto congelado. La decisión es normativa y corresponde a D2, no
+a la implementación. No se actúa hasta que D2 resuelva.
 
 ---
 
 ## 2. Gates — diferidos con criterio de avance
 
-| ID | Componente | Qué difiere | Criterio de avance |
-|---|---|---|---|
-| `M-17` | Migración `0032` | División de la migración en revisiones separadas | Medir locks y duración del recambio de índices de `asset_identifiers`, y el efecto del ledger sobre el downgrade. Decidir por beneficio demostrado, no por tamaño |
-| `REAUDIT-002` | Snapshot V2 | `parser_descriptor_sha256` y `normalizer_manifest_sha256` reciben valores sin la semántica declarada. `NULL` no es compatible: ambas son `NOT NULL` | D3 debe definir una fuente autoritativa inequívoca o redefinir formalmente las columnas. Solo entonces se autoriza cambio de schema |
-| `REAUDIT-003` | Orden de colecciones | Tres criterios de orden conviviendo; sin contraejemplo dentro del dominio contractual actual | Property-based testing obligatorio antes de ampliar allowlists, namespaces, tipos de selector o alfabetos |
-| `GATE-PG-FASE-B` | Corpus V2 | La Fase A no alcanza PostgreSQL. `REAUDIT-001`, `REPATCH-001` y `D-1`–`D-5` fueron exclusivos de SQL | Reejecutar el corpus completo contra PostgreSQL disposable con comparación oracle↔Python↔PostgreSQL |
-| `GATE-D3-29-*` | Fundamento | Los diez gates de D3 §29 —verificador offline, corpus multi-scanner, property-based testing, presupuesto de rendimiento, medición de locks, retención, métricas, runbook, firma externa, paquete exportable | Cada uno con su criterio en D3 §29. Bloquean el primer binding productivo |
+| ID | Componente | Qué difiere | Criterio de avance | Bloquea 1.er binding |
+|---|---|---|---|---|
+| `M-17` | Migración `0032` | División de la migración en revisiones separadas | D3 §29: medir locks y duración del recambio de índices de `asset_identifiers`, y el efecto del ledger sobre el downgrade. «Cantidad de líneas/tablas no es criterio y no se reservan números de revisiones». Decidir por beneficio demostrado | No (se cruza con `GATE-D3-29-06`) |
+| `REAUDIT-002` | Snapshot V2 | `parser_descriptor_sha256` y `normalizer_manifest_sha256` reciben valores sin la semántica declarada. `NULL` no es compatible: ambas son `NOT NULL` | D3 debe definir una fuente autoritativa inequívoca o redefinir formalmente las columnas. Solo entonces se autoriza cambio de schema | Sí |
+| `REAUDIT-003` | Orden de colecciones | Tres criterios de orden conviviendo; sin contraejemplo dentro del dominio contractual actual | Property-based testing obligatorio antes de ampliar allowlists, namespaces, tipos de selector o alfabetos | Sí (se cruza con `GATE-D3-29-03`) |
+| `GATE-PG-FASE-B` | Corpus V2 | La Fase A no alcanza PostgreSQL. `REAUDIT-001`, `REPATCH-001` y `D-1`–`D-5` fueron exclusivos de SQL | Reejecutar el corpus completo contra PostgreSQL disposable con comparación oracle↔Python↔PostgreSQL | Sí |
+
+### 2.1 Los diez gates de D3 §29
+
+Fuente: `docs/design/universal-ingestion-physical-design.md` §29, tabla de líneas 2514-2525.
+D3 los encabeza con: «**Antes del primer binding productivo son obligatorios**». Los diez
+bloquean el primer binding productivo. Criterio de avance transcrito literalmente.
+
+| ID | Gate (nombre D3) | Qué difiere (evidencia requerida, D3) | Criterio de avance literal (D3 §29) | Bloquea 1.er binding |
+|---|---|---|---|---|
+| `GATE-D3-29-01` | Verificador offline | «herramienta independiente que rederive envelope, identities, members, headers, roots y Snapshot» | «100 % de golden/corpus coincide byte a byte» | Sí |
+| `GATE-D3-29-02` | Corpus multi-scanner | «muestras privadas anonimizadas Qualys, Tenable y Greenbone/OpenVAS» | «manifests revisados sin fuga tenant ni mapping aproximado» | Sí |
+| `GATE-D3-29-03` | Property-based canonicalization | «Unicode, claves, estados, sets, límites y rechazo inválido» | «cero variante semántica con bytes distintos aceptada» | Sí |
+| `GATE-D3-29-04` | Paridad ORM/DDL | «comparación explícita de `pg_get_constraintdef` y metadata para cada constraint nuevo; `alembic check` no basta para expresiones CHECK» | «cero diferencia literal/normalizada no justificada» | Sí |
+| `GATE-D3-29-05` | Rendimiento | «presupuesto publicado para parse/canonicalización/finalización» | «p95 y memoria dentro del presupuesto aprobado» | Sí |
+| `GATE-D3-29-06` | Locks legacy | «medición con volumen representativo de `asset_identifiers` y batches» | «ventana/rollback aceptados; decisión documentada sobre división» | Sí |
+| `GATE-D3-29-07` | Retención | «política para artifacts, evidencia, members, receipts y events» | «owner, plazos y legal hold aprobados» | Sí |
+| `GATE-D3-29-08` | Métricas tenant | «conteos/latencia/issues sin telemetría cross-tenant» | «aislamiento y cardinalidad validados» | Sí |
+| `GATE-D3-29-09` | Runbook de issues | «owner, severidad, triage, retry y escalamiento» | «simulacro completo sin pérdida de fila» | Sí |
+| `GATE-D3-29-10` | Cadena de custodia externa | «decisión explícita sobre firma/KMS/HSM y paquete exportable» | «aceptar riesgo TCB o aprobar mecanismo externo antes de afirmarlo» | Sí |
+
+**Cruces registrados, sin fusionar filas:** `GATE-D3-29-04` con el punto de contraste `1.9`
+(«Drift ORM/migración», D3 §31.2) y con `F-9`; `GATE-D3-29-06` con `M-17`;
+`GATE-D3-29-03` con `REAUDIT-003`; `GATE-D3-29-01` con `GATE-PG-FASE-B`.
+
+### 2.2 `F-1` … `F-9` — defectos físicos diferidos (D3 §31.3)
+
+D3 §31.3 encabeza la tabla con: «Estos renglones **no declaran reparado el código**. La
+disposición documental fija la especificación; toda corrección física queda **DIFERIDA CON
+GATE EXPLÍCITO** hasta una tarea autorizada posterior y nueva auditoría.»
+
+La columna «Posible solapamiento» es una **inferencia de área, no evidencia**. Ningún informe
+del expediente cierra un `F-n` por identificador. Ninguno pasa a `CERRADO` por solapamiento.
+
+| ID | Estado | Defecto reproducido (D3 §31.3) | Criterio de avance | Posible solapamiento `IMP-*` | Verificado |
+|---|---|---|---|---|---|
+| `F-1` | GATE | Envelope parcial | `D3 §31.3 — DIFERIDA CON GATE EXPLÍCITO`; «implementar D2 §21 y vector §30.1/30.2» | `IMP-002` | **No** |
+| `F-2` | GATE | Bytes no canónicos aceptados | `D3 §31.3 — DIFERIDA CON GATE EXPLÍCITO`; «criterio `NONCANONICAL...=False` de §26.1» | `IMP-001` | **No** |
+| `F-3` | GATE | Headers divergentes | `D3 §31.3 — DIFERIDA CON GATE EXPLÍCITO`; «cuatro hashes integrales de §30.8 byte a byte» | `IMP-005` | **No** |
+| `F-4` | GATE | `NOT_PROCESSABLE` rechazado | `D3 §31.3 — DIFERIDA CON GATE EXPLÍCITO`; «caso 89=89 de §26.2» | `IMP-002`, `IMP-010` | **No** |
+| `F-5` | GATE | Snapshot desde `VALIDATING` | `D3 §31.3 — DIFERIDA CON GATE EXPLÍCITO`; «cero filas del criterio §26.3» | `IMP-008`, `IMP-009` | **No** |
+| `F-6` | GATE | Fingerprint `abab...` del caller | `D3 §31.3 — DIFERIDA CON GATE EXPLÍCITO`; «firma sin parámetro y fórmula §27.4» | `IMP-006` | **No** |
+| `F-7` | GATE | bool/int/string y normalizer 999 | `D3 §31.3 — DIFERIDA CON GATE EXPLÍCITO`; «negativos estrictos §26.1» | `IMP-001`, `IMP-012` | **No** |
+| `F-8` | GATE | CVE desordenados aceptados | `D3 §31.3 — DIFERIDA CON GATE EXPLÍCITO`; «orden por bytes y rechazo/normalización contractual» | `IMP-001` | **No** |
+| `F-9` | GATE | Drift ORM/DDL | `D3 §31.3 — DIFERIDA CON GATE EXPLÍCITO`; «gate de catálogo §29» | ninguno; el gate vivo es `GATE-D3-29-04` | **No** |
+
+Confirmaciones de que siguieron diferidos a lo largo del expediente:
+`reauditoria-final-congelacion-0032.md:493,522`; `segunda-reauditoria-cierre-0032.md:437,476`;
+`reauditoria-externa-parche-0032.md:224`; `Pegado text(20260902-122640).txt:308`
+(«F‑1 a F‑9 siguen pendientes»); `Pegado text(20260902-022939).txt:30`.
 
 ---
 
@@ -94,59 +160,145 @@ El detalle está en los informes sellados. Aquí solo la contabilidad y el punte
 | Contraste `1.1` … `1.10` | 10 | CERRADOS | `contraste-diseno-vs-auditoria-0032.md` |
 | `N-1` … `N-10` | 10 | CERRADOS | `reauditoria-externa-parche-0032.md` |
 | `R-1`, `R-2`, `R-3` | 3 | CERRADOS | `segunda-reauditoria-cierre-0032.md` |
+| | **60** | | |
+
+Contabilidad verificada fila a fila contra `docs/design/universal-ingestion-physical-design.md`
+§31.1 (C/A/M/B), §31.2 (contraste), §31.5 (N) y §31.6 (R). D3 §31.5 y §31.6 llaman «los 47
+hallazgos anteriores» a `C`+`A`+`M`+`B`+contraste = 3+8+17+9+10 = 47; con `N-1`…`N-10` y
+`R-1`…`R-3` suman 60. **Los totales cuadran; no se ha cambiado ninguna cifra.**
 
 Veredicto final documental: **`DISEÑO APTO PARA CONGELACIÓN`**, con los 34 valores
 normativos reproducidos de forma independiente.
 
+#### 3.1.1 `NP-1` … `NP-13` — alias explícitos (D3 §31.4)
+
+D3 §31.4 los introduce con: «Se mantienen explícitos aunque **dupliquen IDs anteriores**.»
+No son hallazgos independientes: cada uno es el mismo defecto que su principal, conservado
+bajo un identificador propio. **No alteran el total de 60** — D3 §31.5 dice expresamente que
+«no se altera la contabilidad ni la disposición de los 47 hallazgos anteriores».
+
+| Alias | Principal | Hallazgo original (D3 §31.4) | Estado |
+|---|---|---|---|
+| `NP-1` | `A-1` | Límites contradictorios | CERRADO con `A-1` |
+| `NP-2` | `A-2` | Timestamp local publicado | CERRADO con `A-2` |
+| `NP-3` | `A-3` | Issues fuera de barrera | CERRADO con `A-3` |
+| `NP-4` | `A-4` | `EMPTY`/`ABSENT` fragmenta exposición | CERRADO con `A-4`. Fue `PARCIAL` en `reauditoria-externa-parche-0032.md:218,227`; cerró con el token `0x06` de D3 §25.6.2 (`segunda-reauditoria-cierre-0032.md:435`) |
+| `NP-5` | `A-5` | Strong occurrence sin manifest | CERRADO con `A-5` |
+| `NP-6` | `A-7` | `NOT_EVALUATED` irreversible | CERRADO con `A-7` |
+| `NP-7` | `A-8` | Gobernanza de estados | CERRADO con `A-8` |
+| `NP-8` | `M-1` | Finding sin asset en bytes | CERRADO con `M-1` (familia documental) |
+| `NP-9` | `M-3` | Checks laxos de conteos | CERRADO con `M-3` |
+| `NP-10` | `M-4` | Origen del principal | CERRADO con `M-4` |
+| `NP-11` | `M-6` | Evidencia variante sin dato verificable | CERRADO con `M-6` |
+| `NP-12` | `M-7` | Seed con descriptores inexistentes | CERRADO con `M-7` |
+| `NP-13` | `M-8` | Issue cronológico ausente | CERRADO con `M-8` |
+
 ### 3.2 Implementación
 
-| ID | Descripción abreviada | Estado |
+Numeración **de la auditoría**: `Pegado text(20260902-160559).txt`
+(`06b5bcb4…bd4f77cd`), veredicto `NEEDS IMPLEMENTATION PATCH`, sección `HALLAZGOS`.
+Cierre confirmado por `claude-implementation-reaudit-20260904.md` (`20bb8139…74405486`) §4,
+«Matriz de cierre `IMP-001` … `IMP-015`, `IMP-017`».
+
+| ID | Descripción del defecto | Estado |
 |---|---|---|
-| `IMP-001` | Canonicalización | CERRADO |
-| `IMP-002` | Envelope cerrado | CERRADO |
-| `IMP-003` | Identidades | CERRADO (dependía de `REAUDIT-001`) |
-| `IMP-004` | Finding / occurrence identity | CERRADO |
-| `IMP-005` | Members, roots y headers | CERRADO |
-| `IMP-006` | Fingerprints server-side | CERRADO |
-| `IMP-007` | Seed | CERRADO |
-| `IMP-008` | Issues y barreras | CERRADO |
-| `IMP-009` | Snapshot y comparación | CERRADO |
-| `IMP-010` | Allowlists y basis codes | CERRADO (tras `REPATCH-001`) |
-| `IMP-011` | `CONTRACT_DECLARED` | CERRADO |
-| `IMP-012` | Severidad textual | CERRADO |
-| `IMP-013` | Downgrade fail-closed | CERRADO |
-| `IMP-014` | Lineage | CERRADO |
-| `IMP-015` | Pruebas no autoaprobatorias | CERRADO con residuo declarado |
+| `IMP-001` | El canonicalizador aplica NFKC a claves y strings, ordena claves por code point en vez de por unidades UTF-16 (JCS), admite `null` y no verifica los topes de profundidad 16 / 256 claves / 64 elementos / 16.384 B | CERRADO |
+| `IMP-002` | El envelope tiene diez miembros top-level en vez de trece: faltan `schema`, `tenant_scope`, `integrity`, `asset` e `issues`; `integrity` va aplanado dentro de `provenance`; `locator` y `sensitivity_flags` usan la forma inventada `{"entries":[{"key","value"}]}` | CERRADO |
+| `IMP-003` | La identidad codifica el estado como `lp_utf8("PRESENT")` en vez del octeto `presence_token`; `field()` omite `lp_utf8(field_name)` y `uint32(len)`; el puerto va como `"I"+uint64` en vez de `UINT16`; falta la proyección `EMPTY_EQ_ABSENT` (`0x06`) | CERRADO (dependía de `REAUDIT-001`) |
+| `IMP-004` | La preimagen de `finding_identity_sha256` omite `uuid_bytes(tenant_id)` y `uuid_bytes(resolved_asset_id)`: dos tenants o dos assets con la misma definición y exposición producen el mismo hash | CERRADO |
+| `IMP-005` | Los tres tipos de member son concatenaciones binarias domain-separated en vez de objetos `TIVM_CANONICAL_JSON_V1`; los subheaders llevan domain plural y solo seis claves; el Snapshot header omite nueve campos e incorpora `compatibility_sha256`, que no le pertenece | CERRADO |
+| `IMP-006` | El fingerprint de materialización de clasificación no existe en tabla, función, member ni ORM; el de resolución se acepta del caller (`p_materialization_hash`) y se escribe verbatim, sin rederivación server-side | CERRADO |
+| `IMP-007` | `0032` siembra el manifest `QUALYS_SCAN_REPORT_CSV_V1` en estado `APPROVED` y el downgrade lo consagra exigiendo exactamente un manifest; solo puede sembrarse la authority `QUALYS_QID_CATALOG` | CERRADO |
+| `IMP-008` | Ninguna escritura de issue toma la barrera `TIVM/CANONICAL_BATCH_BARRIER/V1` ni verifica el conjunto `OPEN`; el orden omite `record_sequence NULLS FIRST` y no hay verificación 1:1 entre el array `issues` del envelope y `staging_issues` | CERRADO |
+| `IMP-009` | Las raíces se calculan al vuelo desde `staging_records`/`staging_issues` en vez de recalcularse desde los members ya persistidos, de modo que la comparación triple de D3 §11.3(6) nunca ocurre; el estado se lee antes del lock y el `UPDATE` de sellado no comprueba filas afectadas | CERRADO |
+| `IMP-010` | No existe allowlist de códigos de issue, ni la relación obligatoria 1:1 entre `basis_codes` e issues del mismo código, ni la distinción entre `SOURCE_TIMESTAMP_INCONSISTENT` bloqueante y no bloqueante | CERRADO (tras `REPATCH-001`) |
+| `IMP-011` | El cuarto token de `zone_basis` es `CONTRACT_ZONE` en vez de `CONTRACT_DECLARED`, en el modelo Python, en el check `ck_canonical_timestamp_zone` y en el validador SQL | CERRADO |
+| `IMP-012` | `reported_severity` se exige entero 1–5 y un `"3"` textual se rechaza, en vez de normalizarse siempre a texto por la allowlist del manifest | CERRADO |
+| `IMP-013` | El downgrade no comprueba la existencia de filas en `ingestion.import_batch_universal_contracts`: un opt-in V2 sin canonical rows no bloquea el downgrade | CERRADO |
+| `IMP-014` | El lineage `provenance_version=2` es derivable pero no está impuesto por FK RESTRICT tenant-aware a la canonical row —solo lo protege el trigger append-only—; faltan además `candidate_staging_record_id` y `matched_observation_id` | CERRADO |
+| `IMP-015` | La suite se autoaprueba: `test_normative_golden_vectors_v1` fija valores derivados por la propia implementación sobre entradas sintéticas distintas de la escena §30, y otras aserciones comprueban presencia de cadenas en funciones ya sustituidas por stubs | CERRADO con residuo declarado |
 | `IMP-016` | **No existe.** No crear | — |
-| `IMP-017` | Límites UTF-8 | CERRADO |
+| `IMP-017` | Los topes de 16.384 y 4.096 se miden en caracteres/code points en vez de bytes UTF-8; faltan el tope agregado de definición semántica (196.608 B) y el techo de evidencia privada (67.108.864 B) | CERRADO |
+
+> **Nota al pie — identificadores cruzados.** Los cruces están en el **informe de parche del
+> implementador** `Pegado text(20260904-124153).txt` (`219e373a…a2946073`), no en la auditoría
+> que originó la numeración. `codex-implementation-repatch-20260904.md` (`45994689…573db6a6`)
+> sí usa la numeración correcta. Se preservan ambos informes sin corregir; aquí rige la
+> numeración de la auditoría.
+>
+> | En `124153` figura como | Describe en realidad el hallazgo que la auditoría numeró | Origen |
+> |---|---|---|
+> | `IMP-008` «Allowlist completa, timestamp inconsistente y relación issues/basis» | `IMP-010` | cruce ya documentado |
+> | `IMP-009` «Barrera compartida, cierre, secuencia batch-wide y orden total» | `IMP-008` | cruce ya documentado |
+> | `IMP-010` «Finalización exclusiva, triple comparación y checks de filas afectadas» | `IMP-009` | cruce ya documentado |
+> | `IMP-017` «Candidate/matched lineage y resultados V2 con datos suficientes» | mitad de `IMP-014` | cruce ya documentado |
+> | `IMP-014` «Lineage tenant-aware directo con FK RESTRICT» | la otra mitad de `IMP-014` | **cruce detectado en esta revisión** |
+> | `IMP-012` «Severidad textual, **límites UTF-8/agregados** y separación raw/normalizado» | absorbe `IMP-017` | **cruce detectado en esta revisión** |
+>
+> Consecuencia neta en `124153`: la auditoría `IMP-014` queda partida en dos filas y la
+> auditoría `IMP-017` no tiene fila propia. `IMP-016` no se creó allí tampoco: el propio
+> informe lo declara («IMP-016 no fue inventado ni añadido»).
 
 ### 3.3 Ejecución PostgreSQL
 
 | ID | Descripción | Estado |
 |---|---|---|
-| `D-1` | Paréntesis sin cerrar en `staging_universal_resolutions` | CERRADO |
-| `D-2` | Tres `CREATE OR REPLACE` renombraban parámetros | CERRADO |
-| `D-3` | `CASE … THEN` sin delimitar dentro de un `IF` | CERRADO |
-| `D-4` | `array_agg(DISTINCT … ORDER BY …)` inválido en tres sitios | CERRADO |
-| `D-5` | Variable `item` ambigua frente a alias | CERRADO |
+| `D-1` | Paréntesis sin cerrar en `staging_universal_resolutions` (`SQLSTATE 42601`) | CERRADO |
+| `D-2` | Tres `CREATE OR REPLACE` renombraban parámetros (`SQLSTATE 42P13`) | CERRADO |
+| `D-3` | `CASE … THEN` sin delimitar dentro de un `IF` (`SQLSTATE 42601`) | CERRADO |
+| `D-4` | `array_agg(DISTINCT … ORDER BY …)` inválido en tres sitios (`SQLSTATE 42P10`) | CERRADO |
+| `D-5` | Variable `item` ambigua frente a alias (`SQLSTATE 42702`) | CERRADO |
 | `D-6` | Test materializaba `None` prohibidos | CERRADO — clasificado `TEST FIX` |
 | `D-7` | Trigger sin permiso sobre el helper protegido | CERRADO (introdujo `RRV-001`) |
 | `REAUDIT-001` | SQL ordenaba selectores por bytes crudos del valor en lugar de por `value_entry` completo | CERRADO |
 | `REPATCH-001` | `basis_codes` sin orden ni unicidad en la frontera SQL | CERRADO |
 | `RRV-001` | `SECURITY DEFINER` sin guarda de tenant: oráculo de un bit cross-tenant | CERRADO |
 
+Origen de `D-1`…`D-7`: `claude-implementation-rereview-20260904.md` (`52c931f7…e84da6de`).
+Parche: `codex-postgresql-execution-patch-20260905.md` (`ed7f25e7…d48d86a8`). Cierre de
+`D-1`…`D-6` y revisión de `D-7`: `claude-postgresql-execution-rereview-20260905.md`
+(`4930d486…a580c5f7909`) §6. Cierre de `RRV-001`:
+`claude-rrv001-final-reaudit-20260905.md` (`4b7df74f…8ebbbfa`), veredicto
+`READY FOR IMPLEMENTATION FREEZE` / `RRV-001 CLOSED` / `D-7 PRESERVED`.
+
+> **Colisión de identificador `D-7`.** El identificador designa **dos hallazgos distintos**
+> en el expediente. En `claude-implementation-rereview-20260904.md` §D-7 es «la suite de
+> integración no es idempotente» (observación, nunca cerrada — ver §1, fila `D-7 (0904)`).
+> En `codex-postgresql-execution-patch-20260905.md` §«D-7 — defecto adicional reproducido»
+> y en la reauditoría posterior es el trigger sin permiso sobre el helper protegido, que es
+> el que figura arriba. **No se renumera ninguno de los dos.** Ver §6.
+
 Veredicto final de implementación: **`READY FOR IMPLEMENTATION FREEZE`**, congelada en
 `a44bc84`.
 
 ### 3.4 Verificador V1
 
-| ID | Descripción | Estado |
+Cadena: auditoría `Pegado text(20260902-122640).txt` (`0dc44329…c497bd2b`, veredicto
+`VERIFIER REQUIERE PARCHE`) → parche `Pegado text(20260902-134256).txt`
+(`a6ea1b9e…f07f50f9`) → reauditoría `Pegado text(20260902-152755).txt`
+(`1eba416c…a1803c`, veredicto **`VERIFIER APTO PARA CONGELACIÓN`**).
+
+| ID | Descripción del defecto | Estado |
 |---|---|---|
-| `B-1` | Schema de issue no cerrado; `issue_sequence` preinyectable | CERRADO |
-| `M-1` | Creación de bytecode | CERRADO |
-| `m-2b` | Cascada de contador | CERRADO |
-| `m-1` / `MINOR-1` | Colación del manifiesto | Ver §1 |
-| `m-2a` / `MAJOR-2` | Prueba de tamper vacua | Ver §1 |
+| `B-1` (V1) | Schema de issue no cerrado; `issue_sequence` preinyectable y aceptado con exit 0 | CERRADO — `122640` §6: 8 variantes preinyectadas, todas exit 2 por CLI real |
+| `M-1` (V1) | Creación de bytecode durante la ejecución documentada, contra la propiedad read-only | CERRADO — `122640` §6: `BYTECODE_FILES_CREATED = 0`; `sys.dont_write_bytecode = True` antes de importar |
+| `m-2b` | Cascada de contador no propagada a headers y Snapshot | CERRADO — `122640` §6: cascada completa contador → header → `snapshot_sha256`, base D3 §30.8 |
+| `MAJOR-1` | Rutas absolutas codificadas en `verifier.py:1289-1297`; el comando primario del README falla fuera de la máquina original y la suite no pasa (26 pruebas: 21 ok, 4 FAIL, 1 ERROR) | **CERRADO** — `152755` §9: barrido `rg` de literales de ruta = 0; raíz derivada de `Path(__file__).resolve().parents[1]`; matriz de 8 casos de resolución × 3 directorios de trabajo con salida byte-idéntica; el caso 8 demuestra que el SHA-256 normativo del informe se sigue exigiendo. **Alcance del cierre:** hace la ruta *portable*; **no elimina la dependencia**. El informe externo sigue siendo obligatorio: `default_audit_report()` ya no contiene ninguna ruta codificada y lanza si falta `TIVM_0032_AUDIT_REPORT`, y `validate_frozen_sources()` exige archivo regular legible, `sha256 == AUDIT_SHA256` y la cadena de veredicto dentro de los bytes. Eso es exactamente el criterio de cierre declarado en `122640`, que admite «**parámetro obligatorio**» como una de las tres formas válidas junto a variable de entorno y ruta relativa. La cláusula «suite 26/26 en un entorno limpio» del mismo criterio se cumplió en `152755` (37/37 con HEAD `0560026`); hoy no se cumple, pero por `V1-003` (anclaje a HEAD), no por rutas |
+| `MAJOR-2` / `m-2a` | `test_wrong_document_hash_is_rejected` pasa de forma vacua: corre sin `--audit-report`, de modo que copia alterada y copia limpia dan el mismo exit 2 sin recorrer nunca `validate_frozen_sources()` | **CERRADO** — `152755` §10: escenario positivo+negativo reconstruido de cero en `mktemp -d` (rc 0 con 34/34 vs. rc 2 citando la ruta lógica de D2 y su SHA esperado); la prueba es ahora pareada (`test_verifier.py:319-357`): exige primero la variante limpia con rc 0 y 34/34, luego cuatro condiciones específicas y `assertNotIn(b"GOLDEN SCENE VERIFIED")` |
+| `MINOR-1` / `m-1` | El manifiesto del árbol solo se reproduce forzando `LC_ALL=C`; el README no fija la colación (documentado → `5662361f…`; con `LC_ALL=C` → `a861dfb4…`) | **CERRADO con residuo declarado** (→ `NOTE-1`) — `152755` §11: manifiesto de 650 bytes reconstruido independientemente e idéntico en tres vías (`cmp`), invariante bajo 6 condiciones adversas de locale, con contraste que demuestra que el `sort` del shell **sí** varía bajo las mismas presiones |
+| `MINOR-2` | Schema cerrado solo en `issues`; siete claves derivadas inyectadas en el nivel superior y en `records[0]` dan exit 0 y `GOLDEN SCENE VERIFIED` | **CERRADO** — `152755` §12: 46 pruebas negativas independientes sobre copias temporales ejercitando la CLI real; 46/46 rc 2 con ruta lógica precisa; ninguna alcanzó `GOLDEN SCENE VERIFIED`. **Alcance del cierre:** cerrado en **todos** los niveles, no solo en `issues`. `_require_exact_object()` se aplica en la raíz (`verifier.py:1042`), en los once objetos anidados (`:1044-1081`: `synthetic_literals`, `source`, `published_manifests`, `parser_descriptor`, `normalizer_manifest`, `normalizers[i]`, `classification_result_manifest`, `definition`, `asset`, `evidence`, `timestamps`), en `records[i]` (`:1096`), en `records[i].raw_record_source` según variante (`:1103`) y en `issues[i]` (`:1119`). Reverificado empíricamente en esta revisión: control positivo acepta la fixture congelada, y una clave desconocida inyectada en cada uno de esos niveles se rechaza con ruta lógica precisa |
+
+**Búsqueda de clase asociada a estos cuatro cierres** (regla 3): `152755` §20.28 barrió el
+árbol completo y reportó tres hallazgos nuevos, todos `NOTE`, ninguno `CRITICAL` ni `MAJOR`,
+y ninguna regresión → `NOTE-1`, `NOTE-2`, `NOTE-3` en §1. El mismo patrón de acoplamiento al
+entorno de `MAJOR-1` reapareció después en `V1-003`, que sigue `ABIERTO`.
+
+**Estado físico del árbol del verificador.** Del parche salieron **cuatro** archivos
+modificados —`README.md`, `test_verifier.py`, `verifier.py`, `verify.py`—; `expected.json`
+(`a44f764f…`) y `scene.json` (`93d698c7…`) son byte-idénticos entre
+`BASELINE-VERIFIER-PREPATCH.sha256` y `BASELINE-VERIFIER-POSTPATCH.sha256`. Los seis archivos
+actuales de `tools/ingestion_0032_verifier/` coinciden exactamente con
+`BASELINE-VERIFIER-POSTPATCH.sha256` (`8ba8efcf…74d4bdd7`).
 
 ---
 
@@ -157,11 +309,13 @@ comprueba si pertenece a alguna de estas.**
 
 | Patrón | Instancias | Lección |
 |---|---|---|
-| **Cierre de instancia sin cierre de clase** | `B-1` → `MINOR-2`; `REAUDIT-001` → `REPATCH-001`; `D-7` → `RRV-001` | Todo parche responde por escrito: «¿dónde más aparece este patrón?» |
-| **Prueba vacua** | `m-2a`; escena de golden vectors incoherente | Una prueba debe demostrar **qué cláusula** produjo el resultado, no solo que el resultado ocurrió |
+| **Cierre de instancia sin cierre de clase** | `B-1` (V1) → `MINOR-2`; `REAUDIT-001` → `REPATCH-001`; `D-7` → `RRV-001`; `D-4` → `OBS-2` (el informe de parche contó dos de los tres sitios `array_agg(DISTINCT …)`; faltaba `basis_codes`) | Todo parche responde por escrito: «¿dónde más aparece este patrón?» |
+| **Prueba vacua** | `m-2a`; escena de golden vectors incoherente; `IMP-015` (la suite pasaría en verde con toda la cadena criptográfica divergente y la ruta de finalización deshabilitada); `NOTE-1` (la prueba de invariancia de locale no invoca `setlocale`) | Una prueba debe demostrar **qué cláusula** produjo el resultado, no solo que el resultado ocurrió |
 | **Acoplamiento al entorno** | `MAJOR-1` (rutas absolutas); `MINOR-1` (colación); `V1-003` (HEAD mutable) | Nada se ancla a rutas, locale ni identificadores mutables. Anclar a contenido |
 | **Defecto solo visible en SQL** | `REAUDIT-001`, `REPATCH-001`, `D-1`–`D-5`, `RRV-001` | El análisis estático y Python no bastan. Ejecutar contra el motor |
-| **Contabilidad del informe** | Identificadores cruzados ×4; recuento corto de `D-4` | El registro de IDs es este archivo, no la memoria del implementador |
+| **Contabilidad del informe** | Seis identificadores cruzados en `Pegado text(20260904-124153).txt`; recuento corto de `D-4` (`OBS-2`); imprecisión de causa en `OBS-1`; colisiones `B-1`/`M-1` y `D-7` entre familias; enumeración errónea de los diez gates de D3 §29 en la revisión anterior de este archivo | El registro de IDs es este archivo, no la memoria del implementador |
+| **Numeraciones paralelas sin mapeo verificado** | `F-1`…`F-9` (D3 §31.3) frente a `IMP-001`…`IMP-017`: dos series para el mismo terreno técnico, sin un solo mapeo `F-n → IMP-m` citado por ningún informe. Dentro de `Pegado text(20260902-122640).txt` conviven `B‑1`/`M‑1`/`m‑1`/`m‑2a`/`m‑2b` y `MAJOR‑1`…`MINOR‑2`, y solo dos de las cuatro quedan mapeadas (`MINOR‑1 = m‑1`, `MAJOR‑2 = m‑2a`); `MAJOR‑1` y `MINOR‑2` no tienen correspondencia declarada | Dos series que describen el mismo terreno exigen un mapeo explícito, elemento a elemento, citado en un informe. **El solapamiento de área nunca cierra un identificador** |
+| **Veredicto sin auditor identificable** | La cadena `VERIFIER REQUIERE PARCHE` aparece con idéntica literalidad en `Pegado text(20260902-033207).txt` —**autoinforme del constructor**— y en `Pegado text(20260902-122640).txt` —reauditoría independiente | Un veredicto se cita con el SHA-256 de su informe y la naturaleza de quien lo emite. Un autoinforme no emite veredicto de auditoría |
 
 ---
 
@@ -171,14 +325,14 @@ comprueba si pertenece a alguna de estas.**
 
 1. Lo asigna **quien audita**, no quien implementa.
 2. ID nuevo, nunca reutilizado. Prefijo por origen: `IMP-`, `REAUDIT-`, `REPATCH-`,
-   `RRV-`, `V1-`, `D-`.
+   `RRV-`, `V1-`, `D-`, `F-`, `NP-`, `NOTE-`, `OBS-`.
 3. Se añade a §1 con severidad, componente, descripción de una línea y puntero a la
    evidencia.
 
 **Cierre de un hallazgo**
 
 1. Solo tras reauditoría independiente.
-2. Se mueve de §1 a §3, con el informe que lo confirma.
+2. Se mueve de §1 a §3, con el informe que lo confirma **y su SHA-256**.
 3. Se registra la búsqueda de clase: dónde más se buscó el patrón y qué se encontró.
 4. Si el patrón es nuevo o reincidente, se añade fila en §4.
 
@@ -199,9 +353,150 @@ comprueba si pertenece a alguna de estas.**
 
 ## 6. Pendiente de completar
 
-* Confirmar el estado de `MAJOR-1`, `MAJOR-2`, `MINOR-1` y `MINOR-2` contra el informe
-  de la reauditoría del verificador.
-* Enumerar los diez gates de D3 §29 como filas individuales en §2, con su criterio
-  literal.
-* Añadir la descripción completa de `IMP-001`…`IMP-017` desde el informe de auditoría
-  de implementación; aquí solo constan sus rótulos.
+* **Mapeo `F-n → IMP-m`.** Determinar si el ciclo `IMP-*` cerró en sustancia `F-1`…`F-9`.
+  Para cada `F-n`, o se identifica el `IMP-m` que lo corrigió **con cita del informe que lo
+  cierra**, o se declara que ningún parche lo aborda. **Ningún `F-n` pasa a `CERRADO` por
+  solapamiento de área.** La columna «Posible solapamiento» de §2.2 es una hipótesis de
+  trabajo, marcada como no verificada.
+* **Colisión `B-1` / `M-1`.** Ambos identificadores designan dos hallazgos distintos cada
+  uno: en la familia documental (D3 §31.1 — `B-1`: `search_path=pg_catalog,pg_temp` y nombres
+  calificados; `M-1`: tenant+asset en la preimagen y lookup completo) y en la familia del
+  verificador (§3.4 — `B-1`: schema de issue no cerrado; `M-1`: creación de bytecode). El
+  registro arrastra ambos usos. Se desambigua con el sufijo `(V1)` en §3.4. **Las reglas
+  prohíben reasignar**; pendiente de decisión del propietario del registro si se quiere una
+  convención de prefijo por familia hacia adelante.
+* **Colisión `D-7`.** Designa dos hallazgos distintos: la suite de integración no idempotente
+  (`claude-implementation-rereview-20260904.md`, `ABIERTO`, fila `D-7 (0904)` en §1) y el
+  trigger sin permiso sobre el helper protegido (`codex-postgresql-execution-patch-20260905.md`,
+  `CERRADO`, §3.3). Ninguno se renumera. Pendiente la misma decisión de convención.
+* **Contenido preparche del verificador.** `Pegado text(20260902-152755).txt` §C.1 declara
+  `DESCONOCIDO`: el expediente preserva `BASELINE-VERIFIER-PREPATCH.sha256` (solo hashes), no
+  los bytes. No puede determinarse por inspección si `--document-root`, `--scene-fixture` o
+  `--expected-manifest` fueron introducidos por el parche o ya existían. No afecta a ningún
+  cierre de §3.4, que se apoyan en evidencia reconstruida sobre el árbol posparche.
+* **`TIMESTAMP-CALENDAR-001`** espera decisión normativa de D2. Las dos lecturas conformes
+  están documentadas en §1.
+* **`V1-003`** sigue `ABIERTO`: el verificador ancla a `HEAD` y el freeze a `a44bc84` lo
+  rompió. Requiere parche autorizado del verificador, fuera del alcance de esta revisión.
+
+---
+
+## 7. Cambios de esta revisión
+
+Revisión de **2026-09-06**. Ninguna fila se eliminó. Ningún `GATE` ni `PARKED` pasó a
+`CERRADO`. `IMP-016` no se creó. No se modificó `0032`, D1–D4, el verificador ni ningún
+informe preservado del expediente.
+
+### 7.1 Filas que cambiaron de estado
+
+| ID | Antes | Ahora | Evidencia |
+|---|---|---|---|
+| `MAJOR-1` | *(confirmar)* | `CERRADO` (§3.4) | `Pegado text(20260902-152755).txt` §8 y §9 |
+| `MAJOR-2` | *(confirmar)* | `CERRADO` (§3.4) | Ídem §8 y §10 |
+| `MINOR-1` | *(confirmar)* | `CERRADO` con residuo declarado (§3.4), residuo abierto como `NOTE-1` | Ídem §8, §11 y §20.28 |
+| `MINOR-2` | *(confirmar)* | `CERRADO` (§3.4) | Ídem §8 y §12 |
+
+La reauditoría verifica en su §3.1 el sello `REAUDIT-INPUTS.sha256` = `9ec5fb19…cebc0922`,
+que incluye `BASELINE-VERIFIER-POSTPATCH.sha256`: es inequívocamente la reauditoría del árbol
+**parcheado**, y está sellada a su vez en `FINAL-VERIFIER-FREEZE.sha256` (`c6e42512…c81fc65`).
+Ninguno de los cuatro cierres se apoya en la declaración del parcheador: `152755` reconstruye
+la evidencia de cero (matriz de portabilidad, escenario de tamper en `mktemp -d`, manifiesto
+independiente, 46 negativos de schema) en lugar de reejecutar la suite existente.
+
+### 7.2 Filas añadidas
+
+| ID | Nº | Estado | Motivo |
+|---|---:|---|---|
+| `F-1` … `F-9` | 9 | `GATE` | Hallazgos de D3 §31.3 sin fila previa. Ningún informe los cierra por identificador |
+| `NP-1` … `NP-13` | 13 | Alias `CERRADO` con su principal | Hallazgos de D3 §31.4 sin fila previa. No alteran el total de 60 |
+| `GATE-D3-29-01` … `-10` | 10 | `GATE` | Sustituyen a la fila agregada `GATE-D3-29-*` |
+| `NOTE-1`, `NOTE-2`, `NOTE-3` | 3 | `ABIERTO` | Hallazgos nuevos de `152755` §20.28, sin fila previa |
+| `OBS-1`, `OBS-2` | 2 | `ABIERTO` | Hallazgos de `claude-postgresql-execution-rereview-20260905.md` §14, sin fila previa |
+| `D-7 (0904)` | 1 | `ABIERTO` | Hallazgo de `claude-implementation-rereview-20260904.md` §D-7, sin fila previa; colisiona con el `D-7` de §3.3 |
+
+Total: **38 identificadores** incorporados al registro.
+
+### 7.3 Filas que quedan sin confirmar
+
+Ninguna fila quedó `SIN CONFIRMAR`. Las cuatro que lo estaban se resolvieron con informe.
+Lo que permanece sin resolver son **preguntas abiertas**, no estados sin confirmar, y está
+en §6: el mapeo `F-n → IMP-m` (nueve filas en `GATE`, ninguna cerrada por solapamiento), las
+dos colisiones de identificador, y el contenido preparche del verificador que el propio
+expediente declara `DESCONOCIDO`.
+
+### 7.4 Informes consultados
+
+| Informe | SHA-256 |
+|---|---|
+| `sources/Pegado text(20260902-022939).txt` | `2b8495384e4602e5bf79c5bf5a997f29f82790b2b6f758cff0ba97c05541e87b` |
+| `sources/Pegado text(20260902-033207).txt` | `ad326b6ae5f8dbfc0acf01215c4136d7450782645914be7d3afc77c04885843a` |
+| `sources/Pegado text(20260902-122640).txt` | `0dc44329850080d81f7b0ab18ec823c93b095abf699b12df63013a1dc497bd2b` |
+| `sources/Pegado text(20260902-134256).txt` | `a6ea1b9e90dff315678ed3fb4e79cf7b929c55dbd9640280b02cf509f07f50f9` |
+| `sources/Pegado text(20260902-152755).txt` | `1eba416c7714a9e8fe5ec9c297f67fa6b02e6e4a096a18c69eee4694a1a3803c` |
+| `sources/Pegado text(20260902-160559).txt` | `06b5bcb46f922d3c4cc55bd26b1c55ee4f5d37900abfda2a50efad62bd4f77cd` |
+| `sources/Pegado text(20260904-124153).txt` | `219e373a6f75a885b5ed023280536e9bc3f911cae3caabbd0f935040a2946073` |
+| `sources/claude-implementation-reaudit-20260904.md` | `20bb8139e07209e99265583a0e14eb01e9f58178abb2533f623881ad74405486` |
+| `sources/claude-implementation-rereview-20260904.md` | `52c931f74b32cc6a0958b4692d8801d08a4646e146e532ffd4f72d82e84da6de` |
+| `sources/codex-implementation-repatch-20260904.md` | `45994689672c06d39d41b3505ea13a7a4d60511b213c46c33ff892ec573db6a6` |
+| `sources/codex-postgresql-execution-patch-20260905.md` | `ed7f25e763740f64e25b598b72df76a4e96b6ab9dcddacb13137e212d48d86a8` |
+| `sources/claude-postgresql-execution-rereview-20260905.md` | `4930d48623b26eb79b91b86f4f238b17ef568ce1dac079f18445aa580c5f7909` |
+| `sources/codex-rrv001-micropatch-20260905.md` | `a33900daefb0d87861a623affb6bf3360426bed95637c80f51e6bd44a7c1db07` |
+| `sources/claude-rrv001-final-reaudit-20260905.md` | `4b7df74f369703f12811133285cff23484b4640de41e0642ec83f8cd38ebbbfa` |
+| `sources/documental/revision-arquitectonica-0032.md` | `ff69a569e0c35e83296e03c942cef47a6b4efc7f55d32e10b53c745a8e09db35` |
+| `sources/documental/contraste-diseno-vs-auditoria-0032.md` | `2f392bf6183f7e4e1c1c90b2d01452bdd7bbd3f080af2b7d49a8a83c5b7a7b87` |
+| `sources/documental/reauditoria-externa-parche-0032.md` | `b5d9d2b5359ecee58c9dc3dcdbe23c4983de432bf29515b566341c2fea52da07` |
+| `sources/documental/segunda-reauditoria-cierre-0032.md` | `d67c79ebf9b6b0ac56a4e0c77f9ea4ecc74f1d365279a44e47ead58cdb1efba7` |
+| `sources/documental/reauditoria-final-congelacion-0032.md` | `ae7d98c9c07f9f4bb28a2dbf4f6e95250abad8f329cc575de95c85536b37cf06` |
+
+Sellos verificados con `sha256sum -c`, todos OK: `SOURCES.sha256`,
+`FINAL-VERIFIER-FREEZE.sha256`, `BASELINE-VERIFIER-POSTPATCH.sha256`,
+`sources/documental/MANIFEST-informes-0032.sha256`. Fuente normativa de §2.1 y §2.2:
+`docs/design/universal-ingestion-physical-design.md` §29 y §31.
+
+### 7.5 Discrepancias encontradas entre informes
+
+1. **«Los seis archivos del verificador cambiaron de SHA-256» es falso.** Cambiaron cuatro
+   (`README.md`, `test_verifier.py`, `verifier.py`, `verify.py`). `expected.json` y
+   `scene.json` son byte-idénticos entre `BASELINE-VERIFIER-PREPATCH.sha256` y
+   `BASELINE-VERIFIER-POSTPATCH.sha256`. `Pegado text(20260902-134256).txt` lo declara
+   («modificaciones permitidas únicamente en cuatro archivos del verificador») y
+   `Pegado text(20260902-152755).txt` §6 lo confirma por diferencia de baselines.
+
+2. **La enumeración anterior de `GATE-D3-29-*` en este archivo era incorrecta.** Listaba
+   «…runbook, firma externa, paquete exportable»: once conceptos en diez ranuras. Omitía el
+   gate **Paridad ORM/DDL** y partía en dos el gate «Cadena de custodia externa», que en D3
+   §29 cubre firma/KMS/HSM **y** paquete exportable como un solo gate. Corregido en §2.1 con
+   los diez nombres y criterios literales de D3.
+
+3. **Seis identificadores cruzados en `Pegado text(20260904-124153).txt`** — cuatro ya
+   documentados y dos detectados en esta revisión. Detalle en la nota al pie de §3.2. El
+   informe hermano `codex-implementation-repatch-20260904.md` usa la numeración correcta, de
+   modo que el cruce está aislado en un solo documento.
+
+4. **Dos informes distintos emiten el mismo veredicto `VERIFIER REQUIERE PARCHE`:**
+   `Pegado text(20260902-033207).txt` (autoinforme del constructor) y
+   `Pegado text(20260902-122640).txt` (reauditoría independiente). Esto explica el incidente
+   que originó este registro —un veredicto atribuido a un auditor que no lo emitió, cuyo
+   informe de origen «nunca apareció»—: los informes existen, son dos, y solo uno es
+   independiente. Registrado como patrón en §4.
+
+5. **Colisión de `D-7`** entre `claude-implementation-rereview-20260904.md` (suite no
+   idempotente) y `codex-postgresql-execution-patch-20260905.md` (trigger sin permiso). Ver
+   §3.3 y §6.
+
+6. **Colisión de `B-1` y `M-1`** entre la familia documental (D3 §31.1) y la del verificador
+   (§3.4). Ver §6.
+
+7. **`OBS-1` y `OBS-2`** son defectos del informe de parche de Codex, no de la implementación:
+   una causa mal atribuida y un recuento corto. `claude-postgresql-execution-rereview-20260905.md`
+   §14 los clasifica `NO BLOQUEANTE` y verifica que la implementación es conforme en ambos
+   casos.
+
+8. **Alcance verificado de `MAJOR-1` y `MINOR-2`** (revisión de esta misma entrega, a petición
+   del propietario del registro). `MAJOR-1` cierra la **portabilidad**, no la dependencia: el
+   informe externo sigue siendo obligatorio y su SHA-256 y veredicto se siguen exigiendo. El
+   criterio de cierre de `122640` admite expresamente «parámetro obligatorio», de modo que el
+   cierre **no es parcial**. `MINOR-2` cierra el schema en **todos** los niveles —raíz, once
+   objetos anidados, `records[]`, `raw_record_source` por variante e `issues[]`—, no solo en
+   `issues`; reverificado empíricamente contra `verifier.py`. Ninguna de las dos vuelve a
+   `ABIERTO`. Detalle en las filas de §3.4.
