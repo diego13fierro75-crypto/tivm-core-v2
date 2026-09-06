@@ -283,7 +283,7 @@ Cadena: auditoría `Pegado text(20260902-122640).txt` (`0dc44329…c497bd2b`, ve
 | `B-1` (V1) | Schema de issue no cerrado; `issue_sequence` preinyectable y aceptado con exit 0 | CERRADO — `122640` §6: 8 variantes preinyectadas, todas exit 2 por CLI real |
 | `M-1` (V1) | Creación de bytecode durante la ejecución documentada, contra la propiedad read-only | CERRADO — `122640` §6: `BYTECODE_FILES_CREATED = 0`; `sys.dont_write_bytecode = True` antes de importar |
 | `m-2b` | Cascada de contador no propagada a headers y Snapshot | CERRADO — `122640` §6: cascada completa contador → header → `snapshot_sha256`, base D3 §30.8 |
-| `MAJOR-1` | Rutas absolutas codificadas en `verifier.py:1289-1297`; el comando primario del README falla fuera de la máquina original y la suite no pasa (26 pruebas: 21 ok, 4 FAIL, 1 ERROR) | **CERRADO** — `152755` §9: barrido `rg` de literales de ruta = 0; raíz derivada de `Path(__file__).resolve().parents[1]`; matriz de 8 casos de resolución × 3 directorios de trabajo con salida byte-idéntica; el caso 8 demuestra que el SHA-256 normativo del informe se sigue exigiendo. **Alcance del cierre:** hace la ruta *portable*; **no elimina la dependencia**. El informe externo sigue siendo obligatorio: `default_audit_report()` ya no contiene ninguna ruta codificada y lanza si falta `TIVM_0032_AUDIT_REPORT`, y `validate_frozen_sources()` exige archivo regular legible, `sha256 == AUDIT_SHA256` y la cadena de veredicto dentro de los bytes. Eso es exactamente el criterio de cierre declarado en `122640`, que admite «**parámetro obligatorio**» como una de las tres formas válidas junto a variable de entorno y ruta relativa. La cláusula «suite 26/26 en un entorno limpio» del mismo criterio se cumplió en `152755` (37/37 con HEAD `0560026`); hoy no se cumple, pero por `V1-003` (anclaje a HEAD), no por rutas |
+| `MAJOR-1` | Rutas absolutas codificadas en `verifier.py:1289-1297`; el comando primario del README falla fuera de la máquina original y la suite no pasa (26 pruebas: 21 ok, 4 FAIL, 1 ERROR) | **CERRADO** — `152755` §9: barrido `rg` de literales de ruta = 0; raíz derivada de `Path(__file__).resolve().parents[1]`; matriz de 8 casos de resolución × 3 directorios de trabajo con salida byte-idéntica; el caso 8 demuestra que el SHA-256 normativo del informe se sigue exigiendo. **Alcance del cierre:** hace la ruta *portable*; **no elimina la dependencia**. El informe externo sigue siendo obligatorio: `default_audit_report()` ya no contiene ninguna ruta codificada y lanza si falta `TIVM_0032_AUDIT_REPORT`, y `validate_frozen_sources()` exige archivo regular legible, `sha256 == AUDIT_SHA256` y la cadena de veredicto dentro de los bytes. Eso es exactamente el criterio de cierre declarado en `122640`, que admite «**parámetro obligatorio**» como una de las tres formas válidas junto a variable de entorno y ruta relativa. La cláusula «suite 26/26 en un entorno limpio» del mismo criterio se cumplió en `152755` (37/37 con HEAD `0560026`); hoy no se cumple, pero por `V1-003` (anclaje a HEAD), no por rutas. **Consecuencia operativa:** mientras `V1-003` siga `ABIERTO`, ese segundo tramo del criterio no es reverificable; el cierre se sostiene sobre la evidencia de `152755`, no sobre una ejecución actual. **Ancla residual:** el cierre fija `AUDIT_SHA256` y `AUDIT_VERDICT` en código contra un documento externo concreto. Es criptográficamente más fuerte que una ruta, pero pertenece a la misma familia que `V1-003` —el verificador queda atado a algo que cambiará por razones ajenas a lo que verifica— y se romperá cuando una auditoría posterior supere a esa. No es hallazgo propio; debe resolverse junto con `V1-003` en el mismo parche del verificador |
 | `MAJOR-2` / `m-2a` | `test_wrong_document_hash_is_rejected` pasa de forma vacua: corre sin `--audit-report`, de modo que copia alterada y copia limpia dan el mismo exit 2 sin recorrer nunca `validate_frozen_sources()` | **CERRADO** — `152755` §10: escenario positivo+negativo reconstruido de cero en `mktemp -d` (rc 0 con 34/34 vs. rc 2 citando la ruta lógica de D2 y su SHA esperado); la prueba es ahora pareada (`test_verifier.py:319-357`): exige primero la variante limpia con rc 0 y 34/34, luego cuatro condiciones específicas y `assertNotIn(b"GOLDEN SCENE VERIFIED")` |
 | `MINOR-1` / `m-1` | El manifiesto del árbol solo se reproduce forzando `LC_ALL=C`; el README no fija la colación (documentado → `5662361f…`; con `LC_ALL=C` → `a861dfb4…`) | **CERRADO con residuo declarado** (→ `NOTE-1`) — `152755` §11: manifiesto de 650 bytes reconstruido independientemente e idéntico en tres vías (`cmp`), invariante bajo 6 condiciones adversas de locale, con contraste que demuestra que el `sort` del shell **sí** varía bajo las mismas presiones |
 | `MINOR-2` | Schema cerrado solo en `issues`; siete claves derivadas inyectadas en el nivel superior y en `records[0]` dan exit 0 y `GOLDEN SCENE VERIFIED` | **CERRADO** — `152755` §12: 46 pruebas negativas independientes sobre copias temporales ejercitando la CLI real; 46/46 rc 2 con ruta lógica precisa; ninguna alcanzó `GOLDEN SCENE VERIFIED`. **Alcance del cierre:** cerrado en **todos** los niveles, no solo en `issues`. `_require_exact_object()` se aplica en la raíz (`verifier.py:1042`), en los once objetos anidados (`:1044-1081`: `synthetic_literals`, `source`, `published_manifests`, `parser_descriptor`, `normalizer_manifest`, `normalizers[i]`, `classification_result_manifest`, `definition`, `asset`, `evidence`, `timestamps`), en `records[i]` (`:1096`), en `records[i].raw_record_source` según variante (`:1103`) y en `issues[i]` (`:1119`). Reverificado empíricamente en esta revisión: control positivo acepta la fixture congelada, y una clave desconocida inyectada en cada uno de esos niveles se rechaza con ruta lógica precisa |
@@ -311,7 +311,7 @@ comprueba si pertenece a alguna de estas.**
 |---|---|---|
 | **Cierre de instancia sin cierre de clase** | `B-1` (V1) → `MINOR-2`; `REAUDIT-001` → `REPATCH-001`; `D-7` → `RRV-001`; `D-4` → `OBS-2` (el informe de parche contó dos de los tres sitios `array_agg(DISTINCT …)`; faltaba `basis_codes`) | Todo parche responde por escrito: «¿dónde más aparece este patrón?» |
 | **Prueba vacua** | `m-2a`; escena de golden vectors incoherente; `IMP-015` (la suite pasaría en verde con toda la cadena criptográfica divergente y la ruta de finalización deshabilitada); `NOTE-1` (la prueba de invariancia de locale no invoca `setlocale`) | Una prueba debe demostrar **qué cláusula** produjo el resultado, no solo que el resultado ocurrió |
-| **Acoplamiento al entorno** | `MAJOR-1` (rutas absolutas); `MINOR-1` (colación); `V1-003` (HEAD mutable) | Nada se ancla a rutas, locale ni identificadores mutables. Anclar a contenido |
+| **Acoplamiento al entorno** | `MAJOR-1` (rutas absolutas); `MINOR-1` (colación); `V1-003` (HEAD mutable); ancla residual de `AUDIT_SHA256`/`AUDIT_VERDICT` introducida por el propio cierre de `MAJOR-1` | Nada se ancla a rutas, locale ni identificadores mutables. Anclar a contenido —y comprobar que la corrección no introduce un ancla nueva de la misma familia |
 | **Defecto solo visible en SQL** | `REAUDIT-001`, `REPATCH-001`, `D-1`–`D-5`, `RRV-001` | El análisis estático y Python no bastan. Ejecutar contra el motor |
 | **Contabilidad del informe** | Seis identificadores cruzados en `Pegado text(20260904-124153).txt`; recuento corto de `D-4` (`OBS-2`); imprecisión de causa en `OBS-1`; colisiones `B-1`/`M-1` y `D-7` entre familias; enumeración errónea de los diez gates de D3 §29 en la revisión anterior de este archivo | El registro de IDs es este archivo, no la memoria del implementador |
 | **Numeraciones paralelas sin mapeo verificado** | `F-1`…`F-9` (D3 §31.3) frente a `IMP-001`…`IMP-017`: dos series para el mismo terreno técnico, sin un solo mapeo `F-n → IMP-m` citado por ningún informe. Dentro de `Pegado text(20260902-122640).txt` conviven `B‑1`/`M‑1`/`m‑1`/`m‑2a`/`m‑2b` y `MAJOR‑1`…`MINOR‑2`, y solo dos de las cuatro quedan mapeadas (`MINOR‑1 = m‑1`, `MAJOR‑2 = m‑2a`); `MAJOR‑1` y `MINOR‑2` no tienen correspondencia declarada | Dos series que describen el mismo terreno exigen un mapeo explícito, elemento a elemento, citado en un informe. **El solapamiento de área nunca cierra un identificador** |
@@ -335,6 +335,18 @@ comprueba si pertenece a alguna de estas.**
 2. Se mueve de §1 a §3, con el informe que lo confirma **y su SHA-256**.
 3. Se registra la búsqueda de clase: dónde más se buscó el patrón y qué se encontró.
 4. Si el patrón es nuevo o reincidente, se añade fila en §4.
+5. **El criterio de cierre es el que fijó el informe que levantó el hallazgo.** Una
+   recomendación posterior de otro auditor no modifica ese criterio. Si sigue siendo
+   pertinente, se abre con identificador propio; no se usa para mantener abierto el
+   original. Cuando el cierre no agote todo lo que se discutió alrededor del hallazgo,
+   la fila declara su **alcance** en lugar de quedar `ABIERTO`.
+
+   *Origen de la regla:* en la revisión del 2026-09-06 se intentó mantener `MAJOR-1`
+   abierto porque no eliminaba la dependencia del informe externo. Esa eliminación era
+   una recomendación de un auditor posterior, no parte del criterio de `122640`, que
+   admite «parámetro obligatorio» como forma válida de cierre. Sin esta regla, cualquier
+   auditor puede bloquear indefinidamente un cierre añadiendo requisitos que el hallazgo
+   original no pedía.
 
 **En cada encargo de parche, incluir:**
 
@@ -500,3 +512,25 @@ Sellos verificados con `sha256sum -c`, todos OK: `SOURCES.sha256`,
    objetos anidados, `records[]`, `raw_record_source` por variante e `issues[]`—, no solo en
    `issues`; reverificado empíricamente contra `verifier.py`. Ninguna de las dos vuelve a
    `ABIERTO`. Detalle en las filas de §3.4.
+
+### 7.6 Adiciones de la revisión b (2026-09-06)
+
+Tres adiciones sobre la revisión anterior. **Ningún estado cambió**; las tres precisan
+reglas o alcance.
+
+1. **Regla 5 en §5 — el criterio de cierre pertenece al informe que levantó el hallazgo.**
+   Cierra una vía de bloqueo indefinido: un auditor posterior no puede impedir un cierre
+   añadiendo requisitos que el hallazgo original no pedía. Su origen documentado es el
+   intento de mantener `MAJOR-1` abierto por la dependencia del informe externo, que nunca
+   formó parte del criterio de `122640`.
+
+2. **`MAJOR-1` — consecuencia operativa declarada.** Mientras `V1-003` siga `ABIERTO`, el
+   segundo tramo del criterio («suite en verde en entorno limpio») no es reverificable. El
+   cierre se sostiene sobre la evidencia de `152755`, no sobre una ejecución actual.
+
+3. **`MAJOR-1` — ancla residual registrada.** El cierre fija `AUDIT_SHA256` y
+   `AUDIT_VERDICT` en código contra un documento externo concreto: misma familia de
+   acoplamiento que `V1-003`. No se levanta como hallazgo propio, pero queda anotado para
+   que el parche que resuelva `V1-003` aborde ambas anclas a la vez. Añadido también como
+   instancia en el patrón «Acoplamiento al entorno» de §4, con la lección ampliada:
+   comprobar que la corrección no introduce un ancla nueva de la misma familia.
