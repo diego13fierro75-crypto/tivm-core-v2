@@ -21,6 +21,7 @@ identificadores en un informe.
 | Expediente reauditoría Corpus V2 Fase A | `/home/dfierro/audits/tivm-core-v2/2026-09-06-corpus-v2-fase-a-reaudit/` |
 | Expediente registro de hallazgos Corpus | `/home/dfierro/audits/tivm-core-v2/2026-09-07-corpus-findings-registration/` |
 | Expediente parche dirigido `CORPUS-002` | `/home/dfierro/audits/tivm-core-v2/2026-09-07-corpus-002-directed-patch/` |
+| Artifact real Greenbone | `/home/dfierro/audits/tivm-core-v2/greenbone-artifact/` — GVM 22.7, XML, 216 resultados, SHA-256 `22d7325b…2209cf`. Entrada de la fase posterior al sello de Fase A; **no consumido todavía** |
 
 ---
 
@@ -441,6 +442,18 @@ comprueba si pertenece a alguna de estas.**
   resultados admitidos: `CONFIRMADO`, `DESCARTADO CON JUSTIFICACIÓN` o `DESCONOCIDO` con
   bloqueo factual demostrable. **No se adopta como hallazgo hasta que se reproduzca**, y no
   se descarta por el hecho de estar latente hoy.
+* **Representación de puerto en Greenbone.** El artifact real
+  (`22d7325b40a9f448f5201b4ec29be74dc0767553150a3130aa65c158ae2209cf`, GVM 22.7, 216
+  resultados, 8 hosts) contiene **doce filas** con `general/tcp` o `general/icmp` en el campo
+  `<port>`: un **literal centinela** que significa «hallazgo a nivel de host, sin puerto
+  concreto, sobre ese protocolo». No es `EMPTY` ni `ABSENT`, y el protocolo **sí es
+  significativo y debe conservarse**. La resolución de `A-4` —`EMPTY_EQ_ABSENT` declarada por
+  manifest para Qualys CSV V1— **no cubre este caso**: cubre una celda vacía, no un centinela
+  con contenido. **No reabre `A-4`**, cuyo criterio original quedó satisfecho para su propia
+  fuente. Decisión pendiente para el manifest de Greenbone: a qué estado de presencia mapea
+  `general` sin inventar un puerto, y cómo se declara que el protocolo permanece `PRESENT`.
+  Es la primera divergencia de representación detectada con datos reales, y no la anticipó
+  ningún vector sintético.
 * **Verificación estructural del manifest serializado.** El parche de `CORPUS-002` desplaza
   la decisión al productor mediante `PathField`. Está pendiente determinar si sobrevive
   alguna comprobación aguas abajo sobre el manifest ya serializado, con independencia del
@@ -687,3 +700,26 @@ Ningún hallazgo se cerró en esta revisión. Cuatro cambios, todos de estado o 
    manifest ya serializado tras mover la decisión al productor.
 
 Recuentos de cabecera actualizados: 12 abiertos → 11 abiertos, 1 parcheado, 1 propuesto.
+
+### 7.9 Registro del artifact real de Greenbone — 2026-09-07
+
+Ningún cambio de estado. Dos altas informativas.
+
+1. **Artifact registrado en la cabecera.** Export real de Greenbone/OpenVAS, GVM 22.7, XML
+   nativo, 2.152.807 bytes, 216 resultados sobre 8 hosts, SHA-256
+   `22d7325b40a9f448f5201b4ec29be74dc0767553150a3130aa65c158ae2209cf`. Procede de un
+   laboratorio doméstico propio, sin datos de cliente. Custodiado con permisos `700`/`600` y
+   sello propio `GREENBONE-ARTIFACT.sha256`, fuera del repositorio. **No consumido**: su
+   inspección pertenece a la fase posterior al sello de la Fase A.
+
+2. **Pendiente nuevo en §6: representación de puerto en Greenbone.** La inspección
+   estructural preliminar del artifact detectó doce filas con el centinela `general/tcp` o
+   `general/icmp`. Es una tercera forma de representar la ausencia de puerto, distinta de la
+   celda vacía de Qualys y de los estados `EMPTY`/`ABSENT` que ejercitan los vectores
+   sintéticos. Se registra ahora para que no se pierda entre el sello de la Fase A y el
+   encargo de Greenbone.
+
+Observación de método, sin ID propio: esta es la primera divergencia de representación del
+expediente **detectada por datos reales y no por análisis**. Confirma el límite declarado en
+§3.1 del encargo de Fase A y en el patrón «defecto solo visible en SQL» de §4: hay clases de
+diferencia que ninguna revisión documental ni ningún vector sintético puede anticipar.
