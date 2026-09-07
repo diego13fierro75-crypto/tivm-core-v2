@@ -9,13 +9,14 @@ identificadores en un informe.
 
 | Campo | Valor |
 |---|---|
-| Última actualización | 2026-09-06 |
+| Última actualización | 2026-09-07 |
 | Fundamento | `20260829_0032`, congelado en `a44bc84a9d8ce975882f1269bffba8394f086649` |
 | Documentos normativos | D1 `2c08291d…`, D2 `29e1a9b2…`, D3 `b17aa3eb…`, D4 `f9fceb5c…` |
-| Abiertos | 7 (`V1-003`, `NOTE-1`, `NOTE-2`, `NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`) |
+| Abiertos | 12 (`V1-003`, `NOTE-1`, `NOTE-2`, `NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`, `CORPUS-001`, `CORPUS-002`, `CORPUS-003`, `CORPUS-004`, `CORPUS-005`) |
 | Parked | 1 (`TIMESTAMP-CALENDAR-001`) |
 | Gates | 23 (`M-17`, `REAUDIT-002`, `REAUDIT-003`, `GATE-PG-FASE-B`, `GATE-D3-29-01`…`-10`, `F-1`…`F-9`) |
 | Expediente | `/home/dfierro/audits/tivm-core-v2/2026-09-02-ingestion-0032-verifier/` |
+| Expediente reauditoría Corpus V2 Fase A | `/home/dfierro/audits/tivm-core-v2/2026-09-06-corpus-v2-fase-a-reaudit/` |
 
 ---
 
@@ -56,14 +57,19 @@ identificadores en un informe.
 
 | ID | Sev. | Estado | Componente | Descripción | Evidencia |
 |---|---|---|---|---|---|
-| `V1-003` | MINOR | ABIERTO | Verificador V1 | Anclaje a un identificador mutable: `verifier.py:1472-1475` exige `HEAD == 0560026…` y el asunto del commit; el freeze a `a44bc84` lo rompió. La suite original da 22 PASS y 15 métodos en `HEAD_PRECONDITION_FAILURE`. Mismo patrón que `MAJOR-1` | `tools/tivm_conformance_corpus_v2/REPORT.md` §«V1-003»; `phase_a/evidence/v1-unittest-head.json` |
+| `V1-003` | MINOR | ABIERTO | Verificador V1 | Anclaje a un identificador mutable: `verifier.py:1472-1475` exige `HEAD == 0560026…` y el asunto del commit; el freeze a `a44bc84` lo rompió. La suite original da 22 PASS y 15 métodos en `HEAD_PRECONDITION_FAILURE`. Mismo patrón que `MAJOR-1` | `tools/tivm_conformance_corpus_v2/REPORT.md` §«V1-003»; `phase_a/evidence/v1-unittest-head.json`; `tools/tivm_conformance_corpus_v2/FINAL-REPORT.md` §14.2 y el vector `V1-003` de `phase_a/corpus/manifest.json` |
 | `NOTE-1` | OBSERVACIÓN | ABIERTO | Verificador V1 | La prueba de invariancia de locale no ejercita una colación realmente divergente: `test_tree_manifest_uses_exact_binary_order_without_locale_dependency` no invoca `setlocale`, luego no cubriría una regresión futura basada en `locale.strxfrm`. Sin impacto sobre el árbol congelado (cero API de locale en los tres `.py`) | `Pegado text(20260902-152755).txt` §20.28; `test_verifier.py:224-238` |
-| `NOTE-2` | OBSERVACIÓN | ABIERTO | Verificador V1 | Seis de las 34 entradas de `expected.json` (`raw_record.record_2` y los cinco `safe_message.issue_N`) no declaran `length`, de modo que solo se comparan por SHA-256; las otras 28 sí llevan aserción de longitud | Ídem; `verifier.py:1409-1412` |
+| `NOTE-2` | OBSERVACIÓN | ABIERTO | Verificador V1 | Seis de las 34 entradas de `expected.json` (`raw_record.record_2` y los cinco `safe_message.issue_N`) no declaran `length`, de modo que solo se comparan por SHA-256; las otras 28 sí llevan aserción de longitud | Ídem; `verifier.py:1409-1412`. La limitación **se propaga al corpus** mediante `_compare_gold()`, que solo compara las claves declaradas en la expectativa, de modo que esas seis entradas también allí se comparan solo por SHA-256 |
 | `NOTE-3` | OBSERVACIÓN | ABIERTO | Verificador V1 | `--document-root` permite disociar los bytes de documento comprobados del árbol de trabajo real. Superficie documentada y explícita para probes negativos, no alcanzable por la invocación documentada | Ídem; `verify.py:59-63`, `verifier.py:1478-1483` |
 | `OBS-1` | OBSERVACIÓN | ABIERTO | Informe de parche PostgreSQL | Imprecisión en el informe de Codex sobre el límite inline: atribuye a un conteo de caracteres el rechazo de un payload de 4096 caracteres, cuando la causa real es que el JSON canónico mide 4107 bytes frente al límite agregado de 4096 B UTF-8. La implementación es conforme; la redacción induce a error | `claude-postgresql-execution-rereview-20260905.md` §14 |
 | `OBS-2` | OBSERVACIÓN | ABIERTO | Informe de parche PostgreSQL | Cobertura incompleta del informe de Codex sobre `D-4`: describe dos `array_agg(DISTINCT …)` inválidos, pero la corrección se aplica en **tres** sitios (`cve_ids`, `selected_values` y `basis_codes`). Los tres se verificaron correctos; sin impacto en la implementación | Ídem |
 | `D-7 (0904)` | OBSERVACIÓN | ABIERTO | Suite de integración | La suite de integración no es idempotente: ejecutada dos veces sobre la misma base migrada los resultados cambian (`3 failed, 5 passed` → `1 failed, 4 passed, 3 errors`). Requiere base recién migrada por ejecución. **Colisión de identificador documentada:** este `D-7` no es el `D-7` de §3.3 — ver §6 | `claude-implementation-rereview-20260904.md` §D-7 |
-| `TIMESTAMP-CALENDAR-001` | — | PARKED | Corpus V2 / D2 | Python acepta `2026-02-30T23:59:58` como `PRESENT`. D2 §20.3 define solo el patrón léxico; §5 y §13.3 sugieren validez calendárica. Dos lecturas conformes | `phase_a/evidence/timestamp-calendar-001.json` |
+| `CORPUS-001` | MINOR | ABIERTO | Corpus V2 Fase A | Once vectores estructuralmente vacuos: su comprobación no alcanza el oracle ni ningún valor derivado de `scene.derive()`, de modo que no pueden fallar ante un defecto del oracle, de la implementación o de los documentos normativos — `CLS-002`, `ISSUE-011`, `ISSUE-012`, `LIM-011`…`LIM-015`, `ORD-005`, `REPATCH-001-D` y `SCHEMA-005`. Las cuatro corrupciones del dato base (allowlist con un código inventado, allowlist sin un código real de D2 §21.3.1, `NEVER_BASIS` fabricada y literales de `ORD-005` sustituidos) conservaron `CORPUS COMPLETE` con cero fallos | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-001`» y §20.1; evidencias `area-03-matrix/02`…`05` |
+| `CORPUS-002` | MINOR | ABIERTO | Corpus V2 Fase A / `run_corpus.py` | `_reject_absolute_paths()` no es un control estructural sino una denylist de seis cadenas (`/home/`, `/root/`, `/Users/`, `/tmp/`, `C:\`, `file:///`); quince bypasses confirmados permiten reintroducir el defecto de `DET-008`/`DET-009` sin detección. Con el defecto reintroducido, bajo `/tmp/` el corpus lo rechaza, pero bajo `/dev/shm` informa `CORPUS COMPLETE` con nueve fragmentos de ruta absoluta por vector en el manifest y el `manifest_sha256` alterado de `5a21e278…` a `b633f4bd…`. La corrección sustituyó un acoplamiento a la ruta por un acoplamiento a nombres de host y de sistema de archivos: misma familia. **DISPOSICIÓN DEL PROPIETARIO: PARCHE DIRIGIDO OBLIGATORIO ANTES DEL SELLO FINAL DE FASE A.** Esta disposición es una decisión del propietario del registro posterior al informe: **no** cambia retrospectivamente el veredicto de la reauditoría («diferencias no bloqueantes») ni la severidad `MINOR` que asignó el auditor, que se conservan tal como fueron emitidos | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-002`» y §20.1; evidencias `area-06-det008-009/01`, `area-16-defect-without-id/01` |
+| `CORPUS-003` | MINOR | ABIERTO | Corpus V2 Fase A / `cases_meta.py` | La búsqueda negativa de la cláusula calendárica en el vector `TIMESTAMP-CALENDAR-001` registra evidencia byte-idéntica (digest `5e93df00…`) haya leído D2 y D3 (264 KB) o ningún documento: `_normative_documents()` filtra con `if path.is_file()` y devuelve `{}`, con lo que el vector pasa afirmando la negativa sin haber abierto los documentos. El otro `REQUIRES_FROZEN_TREE`, `V1-003`, sí registra `PRODUCT_TREE_UNAVAILABLE`. **No cambia ni resuelve la ambigüedad normativa**, que permanece `PARKED`; el hecho de fondo se reprodujo de forma independiente con cero coincidencias | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-003`» y §20.1; evidencias `area-10-timestamp-calendar/03`, `04` |
+| `CORPUS-004` | MINOR | ABIERTO | Corpus V2 Fase A / `limits_and_boundaries` | Ningún vector ejercita `MAX_UTF8_BYTES` de `oracle/identity_binary.py`: `LIM-001`…`LIM-004` pasan íntegramente por el canonicalizador JSON, que tiene su propio tope. Medir por caracteres en la capa de identidad —la clase exacta de `IMP-017`— sobrevive a los 291 vectores con `CORPUS COMPLETE` y cero fallos, mientras la mutación equivalente en la capa JSON sí se detecta. **No reabre `IMP-017`**, que sigue `CERRADO`: el defecto está en la cobertura del corpus | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-004`» y §20.1; evidencias `area-14-mutations/02`, `03`, `04` |
+| `CORPUS-005` | OBSERVACIÓN | ABIERTO | Corpus V2 Fase A / `golden_values`, `issues` | No se ejercita la rama de rechazo de `REQ-D2-21.3.1-SET`, que el propio corpus enuncia como «valores únicos, orden ascendente por bytes UTF-8 completos y rechazo de cualquier token fuera de la allowlist»: orden invertido, códigos duplicados, conjunto vacío con `NOT_PROCESSABLE`, códigos desconocidos, minúsculas y un entero dentro del set fueron todos aceptados por la ruta probada. `REPATCH-001-B/C` demuestran que el orden y la duplicación cambian los bytes, no que se rechacen. **No reabre `REPATCH-001`**, que sigue `CERRADO` | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-005`» y §20.1; evidencias `area-09-repatch001/01`, `02`, `03` |
+| `TIMESTAMP-CALENDAR-001` | — | PARKED | Corpus V2 / D2 | Python acepta `2026-02-30T23:59:58` como `PRESENT`. D2 §20.3 define solo el patrón léxico; §5 y §13.3 sugieren validez calendárica. Dos lecturas conformes | `phase_a/evidence/timestamp-calendar-001.json`; `tools/tivm_conformance_corpus_v2/FINAL-REPORT.md` §14.1. **Límite de esa evidencia:** ver `CORPUS-003` — la búsqueda negativa del vector homónimo registra el mismo resultado aunque no haya leído D2 ni D3 |
 
 **`MAJOR-1`, `MAJOR-2`, `MINOR-1` y `MINOR-2` ya no figuran aquí.** Los cuatro pasaron a
 `CERRADO` en §3.4 con la reauditoría posparche `Pegado text(20260902-152755).txt`
@@ -309,9 +315,9 @@ comprueba si pertenece a alguna de estas.**
 
 | Patrón | Instancias | Lección |
 |---|---|---|
-| **Cierre de instancia sin cierre de clase** | `B-1` (V1) → `MINOR-2`; `REAUDIT-001` → `REPATCH-001`; `D-7` → `RRV-001`; `D-4` → `OBS-2` (el informe de parche contó dos de los tres sitios `array_agg(DISTINCT …)`; faltaba `basis_codes`) | Todo parche responde por escrito: «¿dónde más aparece este patrón?» |
-| **Prueba vacua** | `m-2a`; escena de golden vectors incoherente; `IMP-015` (la suite pasaría en verde con toda la cadena criptográfica divergente y la ruta de finalización deshabilitada); `NOTE-1` (la prueba de invariancia de locale no invoca `setlocale`) | Una prueba debe demostrar **qué cláusula** produjo el resultado, no solo que el resultado ocurrió |
-| **Acoplamiento al entorno** | `MAJOR-1` (rutas absolutas); `MINOR-1` (colación); `V1-003` (HEAD mutable); ancla residual de `AUDIT_SHA256`/`AUDIT_VERDICT` introducida por el propio cierre de `MAJOR-1` | Nada se ancla a rutas, locale ni identificadores mutables. Anclar a contenido —y comprobar que la corrección no introduce un ancla nueva de la misma familia |
+| **Cierre de instancia sin cierre de clase** | `B-1` (V1) → `MINOR-2`; `REAUDIT-001` → `REPATCH-001`; `D-7` → `RRV-001`; `D-4` → `OBS-2` (el informe de parche contó dos de los tres sitios `array_agg(DISTINCT …)`; faltaba `basis_codes`); `IMP-017` → `CORPUS-004` (el cierre de `IMP-017` corrigió la medición por bytes UTF-8 en la capa de canonicalización JSON, pero **no cubrió la capa `identity_binary`**, que mantiene su propio `MAX_UTF8_BYTES` y que ningún vector ejercita) | Todo parche responde por escrito: «¿dónde más aparece este patrón?» |
+| **Prueba vacua** | `m-2a`; escena de golden vectors incoherente; `IMP-015` (la suite pasaría en verde con toda la cadena criptográfica divergente y la ruta de finalización deshabilitada); `NOTE-1` (la prueba de invariancia de locale no invoca `setlocale`); `CORPUS-001` (once vectores cuya comprobación no alcanza el oracle: cuatro corrupciones del dato base no producen ningún fallo); `CORPUS-003` (la búsqueda negativa registra la misma evidencia haya leído D2 y D3 o ningún documento); `CORPUS-005` (la rama de rechazo de `REQ-D2-21.3.1-SET` no se ejercita: se registra que los bytes cambian, no que la entrada se rechace) | Una prueba debe demostrar **qué cláusula** produjo el resultado, no solo que el resultado ocurrió |
+| **Acoplamiento al entorno** | `MAJOR-1` (rutas absolutas); `MINOR-1` (colación); `V1-003` (HEAD mutable); ancla residual de `AUDIT_SHA256`/`AUDIT_VERDICT` introducida por el propio cierre de `MAJOR-1`; `CORPUS-002` (denylist de seis cadenas en `_reject_absolute_paths()`) — **cuarta instancia comprobada**, y la introdujo la corrección de `DET-008`/`DET-009` | Nada se ancla a rutas, locale ni identificadores mutables. Anclar a contenido —y comprobar que la corrección no introduce un ancla nueva de la misma familia. **Sustituir una ruta absoluta por una denylist de nombres de host, prefijos o sistemas de archivos conserva la misma familia de acoplamiento; una ruta del manifest debe validarse estructuralmente.** |
 | **Defecto solo visible en SQL** | `REAUDIT-001`, `REPATCH-001`, `D-1`–`D-5`, `RRV-001` | El análisis estático y Python no bastan. Ejecutar contra el motor |
 | **Contabilidad del informe** | Seis identificadores cruzados en `Pegado text(20260904-124153).txt`; recuento corto de `D-4` (`OBS-2`); imprecisión de causa en `OBS-1`; colisiones `B-1`/`M-1` y `D-7` entre familias; enumeración errónea de los diez gates de D3 §29 en la revisión anterior de este archivo | El registro de IDs es este archivo, no la memoria del implementador |
 | **Numeraciones paralelas sin mapeo verificado** | `F-1`…`F-9` (D3 §31.3) frente a `IMP-001`…`IMP-017`: dos series para el mismo terreno técnico, sin un solo mapeo `F-n → IMP-m` citado por ningún informe. Dentro de `Pegado text(20260902-122640).txt` conviven `B‑1`/`M‑1`/`m‑1`/`m‑2a`/`m‑2b` y `MAJOR‑1`…`MINOR‑2`, y solo dos de las cuatro quedan mapeadas (`MINOR‑1 = m‑1`, `MAJOR‑2 = m‑2a`); `MAJOR‑1` y `MINOR‑2` no tienen correspondencia declarada | Dos series que describen el mismo terreno exigen un mapeo explícito, elemento a elemento, citado en un informe. **El solapamiento de área nunca cierra un identificador** |
@@ -325,7 +331,7 @@ comprueba si pertenece a alguna de estas.**
 
 1. Lo asigna **quien audita**, no quien implementa.
 2. ID nuevo, nunca reutilizado. Prefijo por origen: `IMP-`, `REAUDIT-`, `REPATCH-`,
-   `RRV-`, `V1-`, `D-`, `F-`, `NP-`, `NOTE-`, `OBS-`.
+   `RRV-`, `V1-`, `D-`, `F-`, `NP-`, `NOTE-`, `OBS-`, `CORPUS-`.
 3. Se añade a §1 con severidad, componente, descripción de una línea y puntero a la
    evidencia.
 
@@ -534,3 +540,73 @@ reglas o alcance.
    que el parche que resuelva `V1-003` aborde ambas anclas a la vez. Añadido también como
    instancia en el patrón «Acoplamiento al entorno» de §4, con la lección ampliada:
    comprobar que la corrección no introduce un ancla nueva de la misma familia.
+
+### 7.7 Incorporación de la reauditoría del Corpus V2 Fase A — 2026-09-07
+
+Origen: **reauditoría externa, independiente, adversarial y read-only** del corpus
+`TIVM_CONFORMANCE_CORPUS_V2` Fase A, realizada los días 2026-09-06 y 2026-09-07. Es la única
+reauditoría externa general autorizada para esa fase. Veredicto emitido por el auditor:
+**`DIFERENCIAS NO BLOQUEANTES — LA FASE A PUEDE SELLARSE`**, el tercero de los cuatro
+resultados permitidos.
+
+| Artefacto | SHA-256 |
+|---|---|
+| `REAUDIT-CORPUS-V2-FASE-A.md` | `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2` |
+| `REAUDIT-DELIVERY.sha256` | `739ad72880e31293807106a32bb4490791b30e267215fe03734bb47bf731a34b` |
+
+Sello de la entrega verificado en esta incorporación: `LC_ALL=C sha256sum -c
+REAUDIT-DELIVERY.sha256` → **64/64 OK**, cero `FAILED`. Expediente:
+`/home/dfierro/audits/tivm-core-v2/2026-09-06-corpus-v2-fase-a-reaudit/`.
+
+#### Filas añadidas
+
+| ID | Sev. | Estado | Bloquea el sello final de Fase A |
+|---|---|---|---|
+| `CORPUS-001` | MINOR | ABIERTO | No |
+| `CORPUS-002` | MINOR | ABIERTO | **Sí — parche dirigido obligatorio, por disposición del propietario** |
+| `CORPUS-003` | MINOR | ABIERTO | No |
+| `CORPUS-004` | MINOR | ABIERTO | No |
+| `CORPUS-005` | OBSERVACIÓN | ABIERTO | No |
+
+**Las cinco permanecen `ABIERTO`.** Ninguna se cierra, ninguna pasa a `PARKED`.
+
+#### Disposición sobre `CORPUS-002`
+
+`CORPUS-002` queda **autorizado para un parche dirigido antes del sello final de la Fase A**.
+La autorización alcanza al defecto reproducido y a su misma clase; no reabre una auditoría
+general del corpus, de D2, de D3 ni de `0032`.
+
+Esta disposición es una **decisión del propietario del registro**, posterior y externa al
+informe. Conforme a la regla 5 de §5, **no** modifica retrospectivamente el veredicto del
+auditor —que clasificó las cinco diferencias como no bloqueantes— ni la severidad `MINOR`
+que asignó. Ambos se conservan tal como fueron emitidos.
+
+Los otros cuatro hallazgos son **no bloqueantes para el sello**.
+
+#### Lo que no cambió
+
+* Ningún hallazgo `CERRADO` cambió de estado ni de alcance.
+* `TIMESTAMP-CALENDAR-001` sigue `PARKED`. `CORPUS-003` afecta al **alcance de su evidencia
+  dentro del corpus**, no a la ambigüedad normativa, que sigue esperando decisión de D2.
+* Los 23 `GATE` siguen intactos: `M-17`, `REAUDIT-002`, `REAUDIT-003`, `GATE-PG-FASE-B`,
+  `GATE-D3-29-01`…`-10` y `F-1`…`F-9`. La reauditoría **no** alcanzó PostgreSQL y su
+  veredicto no cierra, no satisface ni debilita ninguno de ellos.
+* `IMP-016` **no** se creó.
+* `IMP-017` sigue `CERRADO`: `CORPUS-004` describe una laguna de **cobertura del corpus** en
+  la capa `identity_binary`, no una reapertura.
+* `REPATCH-001` y `REAUDIT-001` siguen `CERRADOS`: `CORPUS-005` no reabre el primero, y la
+  reauditoría generalizó el segundo a su clase sin encontrar fallo.
+* El total de **38 identificadores** incorporados en §7.2 pertenece a la revisión de
+  2026-09-06 y no se altera. Los recuentos de la cabecera sí quedan actualizados: abiertos
+  **7 → 12**, `Parked` 1 y `Gates` 23 sin cambio.
+* No se modificó el corpus, `0032`, D1–D4 ni el verificador V1. Los conjuntos protegidos se
+  verificaron idénticos antes y después: 19/19, 4/4, 6/6, los 39 archivos del corpus y el
+  sello vigente de la Fase A 38/38.
+
+#### Estado de la Fase A
+
+**La Fase A todavía no se declara sellada.** Queda pendiente el parche dirigido de
+`CORPUS-002` y su verificación limitada a ese defecto y a su misma clase.
+
+**No se solicita rediseño, ampliación general ni nueva auditoría global**, que quedan fuera
+de alcance. No procede una décima ronda general.
