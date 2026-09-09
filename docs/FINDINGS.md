@@ -9,18 +9,21 @@ identificadores en un informe.
 
 | Campo | Valor |
 |---|---|
-| Última actualización | 2026-09-07 |
 | Fundamento | `20260829_0032`, congelado en `a44bc84a9d8ce975882f1269bffba8394f086649` |
 | Documentos normativos | D1 `2c08291d…`, D2 `29e1a9b2…`, D3 `b17aa3eb…`, D4 `f9fceb5c…` |
-| Abiertos | 11 (`V1-003`, `NOTE-1`, `NOTE-2`, `NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`, `CORPUS-001`, `CORPUS-003`, `CORPUS-004`, `CORPUS-005`) |
-| Parcheados | 1 (`CORPUS-002` — corrección aplicada 2026-09-07, pendiente de verificación independiente) |
-| Propuestos | 1 (`CORPUS-006` — candidato sin reproducir) |
+| Última actualización | 2026-09-09 |
+| Abiertos | 15 (`V1-003`, `NOTE-1`, `NOTE-2`, `NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`, `CORPUS-001`, `CORPUS-003`, `CORPUS-004`, `CORPUS-005`, `CORPUS-006`, `CORPUS-007`, `CORPUS-008`, `CORPUS-009`) |
+| Parcheados | 1 (`CORPUS-002` — corrección aplicada, verificación devolvió `NEEDS REPATCH` por `CORPUS-007`) |
+| Propuestos | 0 |
+| Bloqueantes | 2 (`CORPUS-007` para el cierre de `CORPUS-002`; `CORPUS-009` para el sello de Fase A) |
 | Parked | 1 (`TIMESTAMP-CALENDAR-001`) |
 | Gates | 23 (`M-17`, `REAUDIT-002`, `REAUDIT-003`, `GATE-PG-FASE-B`, `GATE-D3-29-01`…`-10`, `F-1`…`F-9`) |
 | Expediente | `/home/dfierro/audits/tivm-core-v2/2026-09-02-ingestion-0032-verifier/` |
 | Expediente reauditoría Corpus V2 Fase A | `/home/dfierro/audits/tivm-core-v2/2026-09-06-corpus-v2-fase-a-reaudit/` |
 | Expediente registro de hallazgos Corpus | `/home/dfierro/audits/tivm-core-v2/2026-09-07-corpus-findings-registration/` |
 | Expediente parche dirigido `CORPUS-002` | `/home/dfierro/audits/tivm-core-v2/2026-09-07-corpus-002-directed-patch/` |
+| Expediente reauditoría limitada `CORPUS-002` | `/home/dfierro/audits/tivm-core-v2/2026-09-07-corpus-002-limited-reaudit/` — 37/37 OK |
+| Expediente repatch bloqueado | `/home/dfierro/audits/tivm-core-v2/2026-09-09-corpus-sealed-json-repatch/` — veredicto `BLOCKED`, sin editar código |
 | Artifact real Greenbone | `/home/dfierro/audits/tivm-core-v2/greenbone-artifact/` — GVM 22.7, XML, 216 resultados, SHA-256 `22d7325b…2209cf`. Entrada de la fase posterior al sello de Fase A; **no consumido todavía** |
 
 ---
@@ -72,11 +75,14 @@ identificadores en un informe.
 | `OBS-2` | OBSERVACIÓN | ABIERTO | Informe de parche PostgreSQL | Cobertura incompleta del informe de Codex sobre `D-4`: describe dos `array_agg(DISTINCT …)` inválidos, pero la corrección se aplica en **tres** sitios (`cve_ids`, `selected_values` y `basis_codes`). Los tres se verificaron correctos; sin impacto en la implementación | Ídem |
 | `D-7 (0904)` | OBSERVACIÓN | ABIERTO | Suite de integración | La suite de integración no es idempotente: ejecutada dos veces sobre la misma base migrada los resultados cambian (`3 failed, 5 passed` → `1 failed, 4 passed, 3 errors`). Requiere base recién migrada por ejecución. **Colisión de identificador documentada:** este `D-7` no es el `D-7` de §3.3 — ver §6 | `claude-implementation-rereview-20260904.md` §D-7 |
 | `CORPUS-001` | MINOR | ABIERTO | Corpus V2 Fase A | Once vectores estructuralmente vacuos: su comprobación no alcanza el oracle ni ningún valor derivado de `scene.derive()`, de modo que no pueden fallar ante un defecto del oracle, de la implementación o de los documentos normativos — `CLS-002`, `ISSUE-011`, `ISSUE-012`, `LIM-011`…`LIM-015`, `ORD-005`, `REPATCH-001-D` y `SCHEMA-005`. Las cuatro corrupciones del dato base (allowlist con un código inventado, allowlist sin un código real de D2 §21.3.1, `NEVER_BASIS` fabricada y literales de `ORD-005` sustituidos) conservaron `CORPUS COMPLETE` con cero fallos | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-001`» y §20.1; evidencias `area-03-matrix/02`…`05` |
-| `CORPUS-002` | MINOR | PARCHEADO | Corpus V2 Fase A / `run_corpus.py` | `_reject_absolute_paths()` no es un control estructural sino una denylist de seis cadenas (`/home/`, `/root/`, `/Users/`, `/tmp/`, `C:\`, `file:///`); quince bypasses confirmados permiten reintroducir el defecto de `DET-008`/`DET-009` sin detección. Con el defecto reintroducido, bajo `/tmp/` el corpus lo rechaza, pero bajo `/dev/shm` informa `CORPUS COMPLETE` con nueve fragmentos de ruta absoluta por vector en el manifest y el `manifest_sha256` alterado de `5a21e278…` a `b633f4bd…`. La corrección sustituyó un acoplamiento a la ruta por un acoplamiento a nombres de host y de sistema de archivos: misma familia. **DISPOSICIÓN DEL PROPIETARIO: PARCHE DIRIGIDO OBLIGATORIO ANTES DEL SELLO FINAL DE FASE A.** Esta disposición es una decisión del propietario del registro posterior al informe: **no** cambia retrospectivamente el veredicto de la reauditoría («diferencias no bloqueantes») ni la severidad `MINOR` que asignó el auditor, que se conservan tal como fueron emitidos. **Parche aplicado 2026-09-07** — ver nota debajo de esta tabla | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-002`» y §20.1; evidencias `area-06-det008-009/01`, `area-16-defect-without-id/01`. Parche: `/home/dfierro/audits/tivm-core-v2/2026-09-07-corpus-002-directed-patch/`, sello `CORPUS-002-PATCH.sha256` 20/20 OK |
+| `CORPUS-002` | MINOR | PARCHEADO | Corpus V2 Fase A / `run_corpus.py` | `_reject_absolute_paths()` no es un control estructural sino una denylist de seis cadenas (`/home/`, `/root/`, `/Users/`, `/tmp/`, `C:\`, `file:///`); quince bypasses confirmados permiten reintroducir el defecto de `DET-008`/`DET-009` sin detección. Con el defecto reintroducido, bajo `/tmp/` el corpus lo rechaza, pero bajo `/dev/shm` informa `CORPUS COMPLETE` con nueve fragmentos de ruta absoluta por vector en el manifest y el `manifest_sha256` alterado de `5a21e278…` a `b633f4bd…`. La corrección sustituyó un acoplamiento a la ruta por un acoplamiento a nombres de host y de sistema de archivos: misma familia. **DISPOSICIÓN DEL PROPIETARIO: PARCHE DIRIGIDO OBLIGATORIO ANTES DEL SELLO FINAL DE FASE A.** Esta disposición es una decisión del propietario del registro posterior al informe: **no** cambia retrospectivamente el veredicto de la reauditoría («diferencias no bloqueantes») ni la severidad `MINOR` que asignó el auditor, que se conservan tal como fueron emitidos. **Parche aplicado 2026-09-07; verificación independiente 2026-09-07 devolvió `NEEDS CORPUS-002 REPATCH`.** La gramática, la contención y `DET-011`/`DET-012` pasaron limpias; lo que impide el cierre es `CORPUS-007`. `CORPUS-002` **permanece `PARCHEADO`**, no vuelve a `ABIERTO`: su corrección sigue aplicada y verificada en su parte gramatical. Su cierre está condicionado a la resolución de `CORPUS-007` — ver nota debajo de esta tabla | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-002`» y §20.1; evidencias `area-06-det008-009/01`, `area-16-defect-without-id/01`. Parche: `/home/dfierro/audits/tivm-core-v2/2026-09-07-corpus-002-directed-patch/`, sello `CORPUS-002-PATCH.sha256` 20/20 OK |
 | `CORPUS-003` | MINOR | ABIERTO | Corpus V2 Fase A / `cases_meta.py` | La búsqueda negativa de la cláusula calendárica en el vector `TIMESTAMP-CALENDAR-001` registra evidencia byte-idéntica (digest `5e93df00…`) haya leído D2 y D3 (264 KB) o ningún documento: `_normative_documents()` filtra con `if path.is_file()` y devuelve `{}`, con lo que el vector pasa afirmando la negativa sin haber abierto los documentos. El otro `REQUIRES_FROZEN_TREE`, `V1-003`, sí registra `PRODUCT_TREE_UNAVAILABLE`. **No cambia ni resuelve la ambigüedad normativa**, que permanece `PARKED`; el hecho de fondo se reprodujo de forma independiente con cero coincidencias | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-003`» y §20.1; evidencias `area-10-timestamp-calendar/03`, `04` |
 | `CORPUS-004` | MINOR | ABIERTO | Corpus V2 Fase A / `limits_and_boundaries` | Ningún vector ejercita `MAX_UTF8_BYTES` de `oracle/identity_binary.py`: `LIM-001`…`LIM-004` pasan íntegramente por el canonicalizador JSON, que tiene su propio tope. Medir por caracteres en la capa de identidad —la clase exacta de `IMP-017`— sobrevive a los 291 vectores con `CORPUS COMPLETE` y cero fallos, mientras la mutación equivalente en la capa JSON sí se detecta. **No reabre `IMP-017`**, que sigue `CERRADO`: el defecto está en la cobertura del corpus | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-004`» y §20.1; evidencias `area-14-mutations/02`, `03`, `04` |
 | `CORPUS-005` | OBSERVACIÓN | ABIERTO | Corpus V2 Fase A / `golden_values`, `issues` | No se ejercita la rama de rechazo de `REQ-D2-21.3.1-SET`, que el propio corpus enuncia como «valores únicos, orden ascendente por bytes UTF-8 completos y rechazo de cualquier token fuera de la allowlist»: orden invertido, códigos duplicados, conjunto vacío con `NOT_PROCESSABLE`, códigos desconocidos, minúsculas y un entero dentro del set fueron todos aceptados por la ruta probada. `REPATCH-001-B/C` demuestran que el orden y la duplicación cambian los bytes, no que se rechacen. **No reabre `REPATCH-001`**, que sigue `CERRADO` | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-005`» y §20.1; evidencias `area-09-repatch001/01`, `02`, `03` |
-| `CORPUS-006` | — | PROPUESTO | Corpus V2 Fase A / `run_portability.py`, `run_conformance.py` | **Candidato, no reproducido por auditor independiente.** El implementador del parche de `CORPUS-002` señaló que `run_portability.py` graba `stderr_tail` y `run_conformance.py` graba `f"{type(error)}: {error}"` en artefactos sellados; una traza o un `OSError` colocaría allí una ruta absoluta dependiente del host. Hoy es latente: cero fallos y cero errores en los archivos vigentes, de modo que ninguna ruta aparece. No se corrigió: sería un cambio no revisado dentro del árbol sellado, en artefactos distintos del defecto reproducido. Misma familia que `CORPUS-002` | Informe del parche `CORPUS-002-PATCH-REPORT.md`, en `/home/dfierro/audits/tivm-core-v2/2026-09-07-corpus-002-directed-patch/`. **Verificación pendiente:** §13 del encargo de reauditoría limitada de `CORPUS-002` |
+| `CORPUS-006` | MINOR | ABIERTO | Corpus V2 Fase A / `run_portability.py`, `run_conformance.py` | **Confirmado por reauditoría independiente 2026-09-07.** `run_portability.py` graba `stderr_tail` y `run_conformance.py` graba `f"{type(error)}: {error}"` en artefactos sellados; una traza o un `OSError` coloca allí una ruta absoluta dependiente del host. Clasificado **NONBLOCKING** por el auditor: no impide el cierre de `CORPUS-002` ni el sello de Fase A por sí mismo. Comparte frontera de protección con `CORPUS-007` y `CORPUS-009` | Reauditoría limitada `2026-09-07-corpus-002-limited-reaudit/`, §13; expediente 37/37 OK |
+| `CORPUS-007` | MINOR | ABIERTO | Corpus V2 Fase A / `run_corpus.py`, `_validate_declared_paths()` | **Confirmado por reauditoría independiente 2026-09-07. BLOQUEANTE para el cierre de `CORPUS-002`.** No existe verificación estructural sobre el manifest ya serializado: `_validate_declared_paths()` solo recorre punteros declarados y `_stable()` —único control independiente del tipo— rechaza objetos `PathLike`/`PurePath` pero **nunca cadenas**. Cobertura medida: **21 de 10 426 cadenas, 0,201 %**. Cuatro mutaciones colocan una ruta absoluta del host en `corpus/manifest.json`, entrada sellada, con `CORPUS COMPLETE` y `rc=0`: declaración eliminada; campo conocido no tipado; ruta embebida en lista, excepción o `repr()`; productor nuevo. **El control que el parche de `CORPUS-002` eliminó habría marcado las cuatro.** | Reauditoría limitada, §8.1; expediente 37/37 OK |
+| `CORPUS-008` | OBSERVACIÓN | ABIERTO | Corpus V2 Fase A / `portable_path.py` | `PATH_NOT_CANONICAL` es inalcanzable: la condición `"/".join(value.split("/")) != value` es la identidad para toda `str`. El código se publica en el manifest vía `path_rejection_codes` pero no puede dispararse. **No es prueba vacua**: ninguna de las 50 clases de `DET-011` lo declara como esperado. Cierre de clase ejecutado: de los quince códigos, es el único inalcanzable (502 801 cadenas, cero contraejemplos). Instancia única, sin familia. NONBLOCKING | Reauditoría limitada, §7 y cierre de clase |
+| `CORPUS-009` | MINOR | ABIERTO | Corpus V2 Fase A / `inventory.py`, `oracle/rules.py` | `SEALED_JSON_ABSOLUTE_PATH_BYPASS`. **BLOQUEANTE para el sello de Fase A.** Uno o más JSON generados pueden contener rutas absolutas del host y ser aceptados por el flujo de completitud o incluidos por `inventory.py --seal`, porque no existe barrera estructural común sobre **todos** los JSON que entran al sello. Instancias confirmadas: `corpus/requirements.json` y `results/matrix.json`. Reproducción: ruta absoluta en `oracle/rules.py` → `/requirements/116/statement` y `/out_of_phase_a_scope/0/statement`; ausente de `corpus/manifest.json`; `rc=0`, `CORPUS COMPLETE`, ambos archivos sellados. **Toda instancia nueva de esta clase en otro `.json` sellado queda comprendida por este ID**; una fuga en un formato sellado distinto de JSON es superficie diferente y no recibe este ID | Asignado por el propietario del registro 2026-09-09; encargo de repatch consolidado |
 | `TIMESTAMP-CALENDAR-001` | — | PARKED | Corpus V2 / D2 | Python acepta `2026-02-30T23:59:58` como `PRESENT`. D2 §20.3 define solo el patrón léxico; §5 y §13.3 sugieren validez calendárica. Dos lecturas conformes | `phase_a/evidence/timestamp-calendar-001.json`; `tools/tivm_conformance_corpus_v2/FINAL-REPORT.md` §14.1. **Límite de esa evidencia:** ver `CORPUS-003` — la búsqueda negativa del vector homónimo registra el mismo resultado aunque no haya leído D2 ni D3 |
 
 ### Parche dirigido de `CORPUS-002` — aplicado, pendiente de verificación
@@ -352,9 +358,9 @@ comprueba si pertenece a alguna de estas.**
 
 | Patrón | Instancias | Lección |
 |---|---|---|
-| **Cierre de instancia sin cierre de clase** | `B-1` (V1) → `MINOR-2`; `REAUDIT-001` → `REPATCH-001`; `D-7` → `RRV-001`; `D-4` → `OBS-2` (el informe de parche contó dos de los tres sitios `array_agg(DISTINCT …)`; faltaba `basis_codes`); `IMP-017` → `CORPUS-004` (el cierre de `IMP-017` corrigió la medición por bytes UTF-8 en la capa de canonicalización JSON, pero **no cubrió la capa `identity_binary`**, que mantiene su propio `MAX_UTF8_BYTES` y que ningún vector ejercita) | Todo parche responde por escrito: «¿dónde más aparece este patrón?» |
+| **Cierre de instancia sin cierre de clase** | `B-1` (V1) → `MINOR-2`; `REAUDIT-001` → `REPATCH-001`; `D-7` → `RRV-001`; `D-4` → `OBS-2` (el informe de parche contó dos de los tres sitios `array_agg(DISTINCT …)`; faltaba `basis_codes`); `IMP-017` → `CORPUS-004` (el cierre de `IMP-017` corrigió la medición por bytes UTF-8 en la capa de canonicalización JSON, pero **no cubrió la capa `identity_binary`**, que mantiene su propio `MAX_UTF8_BYTES` y que ningún vector ejercita) | Todo parche responde por escrito: «¿dónde más aparece este patrón?»; `CORPUS-007` — el parche de `CORPUS-002` cerró la causa raíz moviendo la decisión al productor y **eliminó la red de seguridad aguas abajo**: el control retirado habría marcado las cuatro mutaciones |
 | **Prueba vacua** | `m-2a`; escena de golden vectors incoherente; `IMP-015` (la suite pasaría en verde con toda la cadena criptográfica divergente y la ruta de finalización deshabilitada); `NOTE-1` (la prueba de invariancia de locale no invoca `setlocale`); `CORPUS-001` (once vectores cuya comprobación no alcanza el oracle: cuatro corrupciones del dato base no producen ningún fallo); `CORPUS-003` (la búsqueda negativa registra la misma evidencia haya leído D2 y D3 o ningún documento); `CORPUS-005` (la rama de rechazo de `REQ-D2-21.3.1-SET` no se ejercita: se registra que los bytes cambian, no que la entrada se rechace) | Una prueba debe demostrar **qué cláusula** produjo el resultado, no solo que el resultado ocurrió |
-| **Acoplamiento al entorno** | `MAJOR-1` (rutas absolutas); `MINOR-1` (colación); `V1-003` (HEAD mutable); ancla residual de `AUDIT_SHA256`/`AUDIT_VERDICT` introducida por el propio cierre de `MAJOR-1`; `CORPUS-002` (denylist de seis cadenas en `_reject_absolute_paths()`) — **cuarta instancia comprobada**, y la introdujo la corrección de `DET-008`/`DET-009` | Nada se ancla a rutas, locale ni identificadores mutables. Anclar a contenido —y comprobar que la corrección no introduce un ancla nueva de la misma familia. **Sustituir una ruta absoluta por una denylist de nombres de host, prefijos o sistemas de archivos conserva la misma familia de acoplamiento; una ruta del manifest debe validarse estructuralmente.** |
+| **Acoplamiento al entorno** | `MAJOR-1` (rutas absolutas); `MINOR-1` (colación); `V1-003` (HEAD mutable); ancla residual de `AUDIT_SHA256`/`AUDIT_VERDICT` introducida por el propio cierre de `MAJOR-1`; `CORPUS-002` (denylist de seis cadenas en `_reject_absolute_paths()`) — **cuarta instancia comprobada**, y la introdujo la corrección de `DET-008`/`DET-009` | Nada se ancla a rutas, locale ni identificadores mutables. Anclar a contenido —y comprobar que la corrección no introduce un ancla nueva de la misma familia. **Sustituir una ruta absoluta por una denylist de nombres de host, prefijos o sistemas de archivos conserva la misma familia de acoplamiento; una ruta del manifest debe validarse estructuralmente.**; `CORPUS-006` y `CORPUS-009` — la misma clase alcanza artefactos sellados distintos del manifest |
 | **Defecto solo visible en SQL** | `REAUDIT-001`, `REPATCH-001`, `D-1`–`D-5`, `RRV-001` | El análisis estático y Python no bastan. Ejecutar contra el motor |
 | **Contabilidad del informe** | Seis identificadores cruzados en `Pegado text(20260904-124153).txt`; recuento corto de `D-4` (`OBS-2`); imprecisión de causa en `OBS-1`; colisiones `B-1`/`M-1` y `D-7` entre familias; enumeración errónea de los diez gates de D3 §29 en la revisión anterior de este archivo | El registro de IDs es este archivo, no la memoria del implementador |
 | **Numeraciones paralelas sin mapeo verificado** | `F-1`…`F-9` (D3 §31.3) frente a `IMP-001`…`IMP-017`: dos series para el mismo terreno técnico, sin un solo mapeo `F-n → IMP-m` citado por ningún informe. Dentro de `Pegado text(20260902-122640).txt` conviven `B‑1`/`M‑1`/`m‑1`/`m‑2a`/`m‑2b` y `MAJOR‑1`…`MINOR‑2`, y solo dos de las cuatro quedan mapeadas (`MINOR‑1 = m‑1`, `MAJOR‑2 = m‑2a`); `MAJOR‑1` y `MINOR‑2` no tienen correspondencia declarada | Dos series que describen el mismo terreno exigen un mapeo explícito, elemento a elemento, citado en un informe. **El solapamiento de área nunca cierra un identificador** |
@@ -454,6 +460,29 @@ comprueba si pertenece a alguna de estas.**
   `general` sin inventar un puerto, y cómo se declara que el protocolo permanece `PRESENT`.
   Es la primera divergencia de representación detectada con datos reales, y no la anticipó
   ningún vector sintético.
+* **Ambigüedad `/tmp/x`: JSON Pointer frente a ruta POSIX absoluta.** El repatch consolidado de
+  `CORPUS-006`/`-007`/`-009` se detuvo con `BLOCKED` antes de editar, invocando la condición de
+  parada del encargo. Contraejemplo: `"/tmp/x"` es simultáneamente una ruta POSIX absoluta y un
+  JSON Pointer RFC 6901 válido; el corpus vigente ya contiene cuatro casos `/cases/…` en
+  `corpus/schema.json`. Rechazarla incumple el control positivo de JSON Pointer; aceptarla permite
+  una ruta absoluta; distinguirla por campo o productor reintroduce la allowlist que `CORPUS-002`
+  prohíbe. **La detención fue correcta.** Requiere decisión del propietario sobre cómo se define la
+  propiedad protegida. Dos vías registradas, sin elegir: **(a) reformular la propiedad** de «ruta
+  absoluta del host» —una forma, ambigua— a «cadena que varía con el entorno de ejecución» —el
+  defecto real reproducido en `DET-008`/`DET-009`—, comprobable con los valores concretos del
+  entorno de esta ejecución y, para el residuo, por comparación diferencial entre dos entornos con
+  raíces distintas, mecanismo que el corpus ya usa para `portable_manifest_sha256`; **(b)**
+  representación estructurada explícita de los JSON Pointer, vía que el propio encargo autorizaba
+  y que cambia bytes de artefactos sellados. Registrar también que el encargo mezcla dos
+  propiedades distintas —determinismo, que es el defecto, e higiene de rutas, que es preferible
+  pero no bloqueante— y que perseguir ambas con un solo mecanismo reproduce el conflicto.
+* **Prediseño del módulo Intelligence — pendiente de revisión.** Documento
+  `EXPLOITABILITY-INTELLIGENCE-DEFERRED-SCOPE.md` en
+  `~/audits/tivm-core-v2/2026-09-07-exploitability-deferred-scope/`, redactado por ChatGPT.
+  **No revisado por ningún auditor.** No forma parte del fundamento `0032` congelado, no es
+  normativo y no ha pasado por el ciclo de auditoría del expediente. Su revisión pertenece a una
+  fase posterior al sello de la Fase A y a la validación con Greenbone. Registrado aquí para que
+  no se pierda entre fases.
 * **Verificación estructural del manifest serializado.** El parche de `CORPUS-002` desplaza
   la decisión al productor mediante `PathField`. Está pendiente determinar si sobrevive
   alguna comprobación aguas abajo sobre el manifest ya serializado, con independencia del
@@ -723,3 +752,49 @@ Observación de método, sin ID propio: esta es la primera divergencia de repres
 expediente **detectada por datos reales y no por análisis**. Confirma el límite declarado en
 §3.1 del encargo de Fase A y en el patrón «defecto solo visible en SQL» de §4: hay clases de
 diferencia que ninguna revisión documental ni ningún vector sintético puede anticipar.
+
+### 7.10 Incorporación de la reauditoría limitada de `CORPUS-002` — 2026-09-09
+
+Veredicto de la reauditoría independiente del parche: **`NEEDS CORPUS-002 REPATCH`**.
+Expediente `2026-09-07-corpus-002-limited-reaudit/`, 37/37 OK. Auditor declaró
+independencia: no implementó el parche, sesión nueva, sin contexto heredado.
+
+**Lo que el parche resolvió y queda verificado.** Gramática desacoplada del host con cero
+discrepancias en 49 entradas contra un oracle independiente que calcula el conjunto completo
+de violaciones sin cortocircuitar; NFC y NFD como cadenas distintas, sin reescritura;
+contención 13/13 reconstruida con `realpath`+`commonpath`; 291/291 casos históricos byte a
+byte idénticos; un solo `portable_manifest_sha256` en 16 ejecuciones; `DET-011`/`DET-012`
+detectando seis mutaciones con atribución limpia. **Nada de esto se toca.**
+
+**Por qué falla igualmente.** `CORPUS-007`: la decisión se movió al productor y con ella
+desapareció la red de seguridad aguas abajo. Cobertura 0,201 %.
+
+**Cambios de estado aplicados en esta revisión**
+
+1. `CORPUS-006`: `PROPUESTO` → `ABIERTO`, confirmado por ejecución, `NONBLOCKING`.
+2. `CORPUS-007`: alta, MINOR, `ABIERTO`, **bloqueante para el cierre de `CORPUS-002`**.
+3. `CORPUS-008`: alta, OBSERVACIÓN, `ABIERTO`, `NONBLOCKING`.
+4. `CORPUS-009`: alta, MINOR, `ABIERTO`, **bloqueante para el sello de Fase A**. Asignado por
+   el propietario del registro, con regla de agrupación: toda instancia nueva de la clase en
+   otro `.json` sellado queda comprendida por este ID.
+5. `CORPUS-002`: permanece `PARCHEADO`, con el resultado de la verificación anotado. **No
+   vuelve a `ABIERTO`**: su corrección sigue aplicada y verificada en su parte gramatical; lo
+   que impide el cierre es `CORPUS-007`.
+
+**Disciplina del auditor, registrada como precedente.** Tres aciertos de método que conviene
+conservar: (a) refutó uno de sus cuatro preliminares —`PATH_NOT_CANONICAL` no pertenece al
+patrón de prueba vacua porque ninguna de las 50 clases de `DET-011` lo declara— y lo publicó
+como resultado válido en lugar de encajarlo en el patrón que tenía a mano; (b) no preasignó
+identificadores: `CORPUS-007` y `CORPUS-008` se asignaron al escribir el informe, tras
+confirmar por ejecución; (c) cerró la clase con datos —502 801 cadenas contra los quince
+códigos— demostrando instancia única en vez de suponerla. Declaró además tres artefactos
+propios y los revirtió, con el hash del árbol devuelto a `8e4fa738…`.
+
+**Repatch consolidado detenido.** El encargo posterior de `CORPUS-006`/`-007`/`-009` devolvió
+`BLOCKED` antes de editar, por la ambigüedad `/tmp/x`. Cero archivos creados o modificados,
+untracked 46/46 con manifest idéntico, `docs/FINDINGS.md` intacto. Ver §6.
+
+**Patrones actualizados (§4).** `CORPUS-007` se añade a «cierre de instancia sin cierre de
+clase»: el parche corrigió la causa raíz y abrió un hueco aguas abajo. `CORPUS-006` y
+`CORPUS-009` se añaden a «acoplamiento al entorno»: la misma clase alcanza artefactos
+sellados distintos del manifest.
