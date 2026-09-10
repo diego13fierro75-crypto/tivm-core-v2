@@ -11,8 +11,8 @@ identificadores en un informe.
 |---|---|
 | Fundamento | `20260829_0032`, congelado en `a44bc84a9d8ce975882f1269bffba8394f086649` |
 | Documentos normativos | D1 `2c08291d…`, D2 `29e1a9b2…`, D3 `b17aa3eb…`, D4 `f9fceb5c…` |
-| Última actualización | 2026-09-09 |
-| Abiertos | 12 (`V1-003`, `NOTE-1`, `NOTE-2`, `NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`, `CORPUS-001`, `CORPUS-003`, `CORPUS-004`, `CORPUS-005`, `CORPUS-008`) |
+| Última actualización | 2026-09-10 |
+| Abiertos | 15 (`V1-003`, `NOTE-1`…`NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`, `CORPUS-001`, `CORPUS-003`, `CORPUS-004`, `CORPUS-005`, `CORPUS-008`, `QUALYS-001`, `QUALYS-002`, `QUALYS-003`) |
 | Parcheados | 0 |
 | Parked | 2 (`TIMESTAMP-CALENDAR-001`; `CORPUS-009` — perímetro del control diferencial) |
 | Cerrados en esta revisión | 3 (`CORPUS-002`, `CORPUS-006`, `CORPUS-007`) |
@@ -25,7 +25,9 @@ identificadores en un informe.
 | Expediente reauditoría limitada `CORPUS-002` | `/home/dfierro/audits/tivm-core-v2/2026-09-07-corpus-002-limited-reaudit/` — 37/37 OK |
 | Expediente repatch bloqueado | `/home/dfierro/audits/tivm-core-v2/2026-09-09-corpus-sealed-json-repatch/` — veredicto `BLOCKED`, sin editar código |
 | Expediente reauditoría independiente JSON sellados | `/home/dfierro/audits/tivm-core-v2/2026-09-09-corpus-sealed-json-independent-reaudit/` — 22 archivos, `DELIVERY.sha256` 21/21 OK; informe SHA-256 `ecbaa73ced021b66284c6089a5927cfef24e6c9a947e2031197becbfb104f36f` |
-| Artifact real Qualys | `/home/dfierro/audits/tivm-core-v2/qualys-artifact/` — CSV, **992 filas**, 506 QID, 6 hosts, SHA-256 `c21b7ebd011df3d7957a324f92c8cbb99a050426ccdabd34396715f7433f1c7a`. **No consumido**; primero en la cola |
+| Artifact real Qualys — perfil **sin trending** | `~/audits/tivm-core-v2/qualys-artifact/` — CSV, **28 columnas, 992 registros**, 506 QID, 6 hosts, SHA-256 `c21b7ebd011df3d7957a324f92c8cbb99a050426ccdabd34396715f7433f1c7a`. Inspeccionado 2026-09-10 |
+| Artifact real Qualys — perfil **con trending** | `~/audits/tivm-core-v2/qualys-artifact-trending/` — CSV, **36 columnas, 196 registros**, 76 QID, SHA-256 `c5428e1fd1249079541ead0f438249fc02049586bda89c618696483d9b9b5041`. Mismo escaneo del 2026-09-03, plantilla `Technical Report - TIVM trending`. **No inspeccionado todavía** |
+| Expediente inspección Qualys | `/home/dfierro/audits/tivm-core-v2/2026-09-10-qualys-artifact-inspection/` |
 | Artifact real Tenable | `/home/dfierro/audits/tivm-core-v2/tenable-artifact/` — CSV, **1019 filas**, 353 plugins, 3 hosts del laboratorio propio de Tenable, SHA-256 `d5e2b94d0b52efccffdd3587532509f42f08839aeed00220e192394e3c9d54a6`. **No consumido** |
 | Artifact real Greenbone | `/home/dfierro/audits/tivm-core-v2/greenbone-artifact/` — GVM 22.7, XML, 216 resultados, SHA-256 `22d7325b…2209cf`. Entrada de la fase posterior al sello de Fase A; **no consumido todavía** |
 
@@ -86,6 +88,9 @@ identificadores en un informe.
 | `CORPUS-007` | MINOR | **CERRADO** | Corpus V2 Fase A / `run_corpus.py`, `sealed_json.py` | Verificación estructural del manifest serializado: **resuelto en su enunciado literal**. Cobertura del **0,201 %** (21 de 10 426 cadenas) al **100 %** — 15 665 claves y cadenas en 10 JSON, reconstruidas de forma independiente como 9 182 claves + 6 483 strings, cero infractores. Las cuatro mutaciones que lo definían —declaración eliminada, campo conocido no tipado, ruta embebida en lista/excepción/`repr`, productor nuevo— son ahora **todas detectadas**. **Decisión del propietario:** se cierra con esta constancia. El auditor lo dejó a criterio del propietario, señalando que su cierre estaba condicionado a la resolución de la clase; la clase permanece abierta bajo `CORPUS-009`, que es donde corresponde. Mantener `CORPUS-007` abierto confundiría dos cosas distintas | Reauditoría independiente 2026-09-09, §4 y §11 |
 | `CORPUS-008` | OBSERVACIÓN | ABIERTO | Corpus V2 Fase A / `portable_path.py` | `PATH_NOT_CANONICAL` es inalcanzable: la condición `"/".join(value.split("/")) != value` es la identidad para toda `str`. El código se publica en el manifest vía `path_rejection_codes` pero no puede dispararse. **No es prueba vacua**: ninguna de las 50 clases de `DET-011` lo declara como esperado. Cierre de clase ejecutado: de los quince códigos, es el único inalcanzable (502 801 cadenas, cero contraejemplos). Instancia única, sin familia. NONBLOCKING | Reauditoría limitada, §7 y cierre de clase |
 | `CORPUS-009` | MINOR | **PARKED** | Corpus V2 Fase A / `sealed_json.py`, `verify_differential()` | `SEALED_JSON_ABSOLUTE_PATH_BYPASS`. **Refutado por reauditoría independiente 2026-09-09; no se cierra.** Ver el perímetro exacto del control diferencial en la nota debajo de esta tabla. Tres hallazgos convergentes, todos atribuidos a este ID sin crear identificadores nuevos. **Matiz declarado por el auditor:** el enunciado literal de este ID habla de *rutas absolutas*, y los tres hallazgos son cadenas dependientes del entorno **sin** forma de ruta; se atribuyen aquí porque la clase se definió como «una cadena dependiente del entorno alcanza un artefacto sellado». **Cuarta y última ronda de parche sobre esta clase**: por decisión del propietario no se abre otra iteración | Reauditoría independiente 2026-09-09 §11, hallazgos 1 a 3; expediente `DELIVERY.sha256` 21/21 OK |
+| `QUALYS-001` | MAJOR | ABIERTO | Contrato universal / manifest Qualys | **El contrato depende de la configuración de exportación del escáner, y esa dependencia no está declarada en ninguna parte.** El artifact real de 992 registros presenta **28 columnas**; el descriptor candidato de D2 §13.2 declara **33**. Faltan siete, entre ellas **`Last Detected`**, que D2 §13.3 exige como ancla local de ocurrencia y que participa en `qualys_source_occurrence_fingerprint_v1`. Causa determinada en la consola de Qualys: las siete dependen del modo **`Include trending`** de la plantilla, **desmarcado por defecto** en `Technical Report`, que es plantilla de sistema. No existe casilla por columna en `Display → Detailed Results`: es un modo del informe, no un campo seleccionable. Consecuencia: un cliente que exporte con la plantilla de fábrica produce un archivo que TIVM no puede procesar, sin haber cometido ningún error. Un segundo export con trending activado presenta **36 columnas**, tampoco 33. **Ningún perfil generado coincide con el descriptor candidato** | Inspección `2026-09-10-qualys-artifact-inspection/`; artifacts `c21b7ebd…` (28 col) y `c5428e1f…` (36 col); capturas de plantilla `Technical Report` |
+| `QUALYS-002` | MAJOR | ABIERTO | Contrato universal / modelo de importación | **Los dos perfiles de exportación del mismo escaneo no son el mismo conjunto de datos con más columnas: son consultas distintas.** Medido: sin trending, **992 registros, 506 QID, `Type` = 602 `Practice` + 254 `Ig` + 136 `Vuln`**; con trending, **196 registros, 76 QID, `Type` = 196 `Vuln`**. Los 196 contienen los 136 `Vuln` del escaneo **más 60 claves que no aparecen en el otro export**, y ningún `Practice` ni `Ig`. Es decir: sin trending Qualys responde «qué detectó este escaneo»; con trending responde «cuál es el estado actual de vulnerabilidades confirmadas del host», incluyendo hallazgos de escaneos anteriores. **El export que trae el ancla temporal contiene menos hallazgos y de distinta naturaleza; el que contiene todos los hallazgos no trae el ancla.** No hay un perfil que dé ambas cosas. Requiere decisión normativa sobre cuál es el export canónico, o sobre si el modelo de importación debe admitir más de uno | Inspección 2026-09-10; comparación de claves `(IP, QID, Port, Protocol)` entre ambos artifacts |
+| `QUALYS-003` | OBSERVACIÓN | ABIERTO | Identidad de exposición | **Consecuencia real y medida de una decisión deliberada.** D3 §27.2 excluye `source_indicator` de `exposure_identity_v1`. En el artifact de 992 registros existen **cinco grupos** que difieren **únicamente** en la columna `SSL`; su identidad de exposición colapsa por diseño y las tuplas distintas bajan de **992 a 987**. No es un defecto: es el comportamiento que el contrato especifica. Se registra porque el artifact de 89 filas usado para diseñar el manifest **no contenía ningún caso así**, de modo que la decisión se tomó sin evidencia de su efecto. Material para revisar si el colapso es aceptable | Inspección 2026-09-10, `Q25` y `Q53`; recuento de claves únicas confirmado de forma independiente |
 | `TIMESTAMP-CALENDAR-001` | — | PARKED | Corpus V2 / D2 | Python acepta `2026-02-30T23:59:58` como `PRESENT`. D2 §20.3 define solo el patrón léxico; §5 y §13.3 sugieren validez calendárica. Dos lecturas conformes | `phase_a/evidence/timestamp-calendar-001.json`; `tools/tivm_conformance_corpus_v2/FINAL-REPORT.md` §14.1. **Límite de esa evidencia:** ver `CORPUS-003` — la búsqueda negativa del vector homónimo registra el mismo resultado aunque no haya leído D2 ni D3 |
 
 ### `CORPUS-009` — perímetro exacto del control diferencial
@@ -553,6 +558,32 @@ comprueba si pertenece a alguna de estas.**
   por manifest para Qualys— no cubre las otras dos. Diferencia de fondo, no solo de forma:
   Greenbone y Tenable informan «hallazgo de host **sobre TCP**»; Qualys solo «hallazgo de
   host». Cada manifest debe declarar a qué estado mapea su forma, sin inventar puerto.
+* **Contrato de columnas mínimas por escáner — decisión de arquitectura pendiente.**
+  Planteada por el propietario el 2026-09-10 a raíz de `QUALYS-001` y `QUALYS-002`. La
+  cuestión: en vez de declarar una firma de columnas exacta por escáner —hoy 33 para
+  Qualys, que no coincide con ninguno de los dos exports reales—, declarar el
+  **conjunto mínimo de columnas que TIVM necesita**, aceptar cualquier export que lo
+  contenga e ignorar las demás. Consecuencias a evaluar, sin decidir aquí: (a) la
+  abstención por `UNSUPPORTED_SOURCE_CONTRACT` dejaría de dispararse por columnas
+  sobrantes o reordenadas; (b) el rechazo pasaría a ser por **campo obligatorio
+  ausente**, con un mensaje accionable que nombre la columna y su origen; (c) habría
+  que decidir si `Result Errors` y `Result Debug` —presentes en el export sin trending,
+  ausentes en el de trending, y sin destino declarado en el contrato— son prescindibles;
+  (d) el mismo criterio debería aplicarse a Greenbone y Tenable, cuyos artifacts ya
+  están custodiados. Gobierna: D2 §13.2 y el descriptor de manifest de D3.
+* **Comportamiento en producción ante un export incompleto.** Hoy la consecuencia de
+  subir un informe sin las columnas requeridas es abstención del lote entero, sin
+  mensaje que indique qué falta ni cómo obtenerlo. Decisión pendiente sobre el
+  comportamiento esperado: qué se le dice al operador, si el rechazo es del lote o
+  parcial, y si el manifest debe declarar la plantilla y el modo de exportación
+  requeridos. Nace de `QUALYS-001`.
+* **Auditoría del artifact de Qualys con trending.** El segundo export
+  (`c5428e1f…`, 36 columnas, 196 registros) está custodiado pero **no inspeccionado**.
+  Su inspección responde preguntas que el primero no puede: formato y poblado de
+  `Last Detected` y `First Detected`, semántica de `Times Detected` y `Vuln Status`,
+  y si el ancla temporal permite calcular `qualys_source_occurrence_fingerprint_v1`.
+  Debe hacerse con el mismo encargo de inspección, adaptado, y **antes** de decidir
+  cuál es el export canónico.
 * **Prediseño del módulo Intelligence — pendiente de revisión.** Documento
   `EXPLOITABILITY-INTELLIGENCE-DEFERRED-SCOPE.md` en
   `~/audits/tivm-core-v2/2026-09-07-exploitability-deferred-scope/`, redactado por ChatGPT.
@@ -918,3 +949,39 @@ producido un falso hallazgo.
 **Material real incorporado.** Tres artifacts de escáner custodiados y sellados, ninguno
 consumido todavía: Qualys 992 filas, Greenbone 216, Tenable 1019. Ver cabecera. La cola de
 trabajo posterior al sello es Qualys → Greenbone → Tenable, en ese orden y de uno en uno.
+
+### 7.12 Inspección del primer artifact real — Qualys, 2026-09-10
+
+Primera fase de descubrimiento del expediente. No es verificación: no había respuesta
+correcta conocida. Expediente `2026-09-10-qualys-artifact-inspection/`.
+
+**Resultado principal.** Los 992 registros del artifact real **no pueden procesarse**:
+su firma de 28 columnas no coincide con el descriptor candidato de 33, lo que según
+D2 §13.2 produce `UNSUPPORTED_SOURCE_CONTRACT` y **abstención del lote completo**. La
+inspección distingue correctamente esa abstención de `NOT_PROCESSABLE`: sin envelope no
+se alcanza ese estado, de modo que el recuento no es «992 no procesables» sino «992 en
+abstención».
+
+**Causa determinada fuera del código.** Las siete columnas ausentes dependen del modo
+`Include trending` de la plantilla de Qualys, desmarcado por defecto en `Technical
+Report`, que es plantilla de sistema. Se verificó en la consola: no existe casilla por
+columna, es un modo del informe.
+
+**Hallazgo no anticipado.** Un segundo export del mismo escaneo con trending activado
+produce **196 registros en vez de 992**, todos `Type = Vuln`, con 60 claves que no
+aparecen en el primero. Los dos perfiles no son el mismo conjunto con más columnas:
+responden a preguntas distintas. Ese hecho no lo anticipó nadie y solo apareció al
+generar el segundo export.
+
+**Altas.** `QUALYS-001` MAJOR, `QUALYS-002` MAJOR, `QUALYS-003` OBSERVACIÓN. Los tres
+propuestos por la inspección o derivados de ella, aplicados por el propietario.
+
+**Tres pendientes nuevos en §6:** el contrato de columnas mínimas, el comportamiento en
+producción ante un export incompleto, y la inspección del artifact con trending.
+
+**Lo que esto confirma sobre el método.** Nueve rondas de auditoría documental, 293
+vectores sintéticos y cuatro reproducciones independientes de
+`qualys_source_occurrence_fingerprint_v1` verificaron que la fórmula era correcta.
+Ninguna podía detectar que **su entrada obligatoria no existe en el export real**,
+porque todas verificaban la fórmula, no la disponibilidad de sus insumos. El primer
+contacto con datos reales lo encontró en la primera pasada.
