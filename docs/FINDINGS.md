@@ -11,12 +11,12 @@ identificadores en un informe.
 |---|---|
 | Fundamento | `20260829_0032`, congelado en `a44bc84a9d8ce975882f1269bffba8394f086649` |
 | Documentos normativos | D1 `2c08291d…`, D2 `29e1a9b2…`, D3 `b17aa3eb…`, D4 `f9fceb5c…` |
-| Última actualización | 2026-09-10 (rev. b) |
-| Abiertos | 17 (`V1-003`, `NOTE-1`…`NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`, `CORPUS-001`, `CORPUS-003`, `CORPUS-004`, `CORPUS-005`, `CORPUS-008`, `QUALYS-001`…`QUALYS-005`) |
+| Última actualización | 2026-09-10 (rev. c) |
+| Abiertos | 19 (`V1-003`, `NOTE-1`…`NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`, `CORPUS-001`, `CORPUS-003`, `CORPUS-004`, `CORPUS-005`, `CORPUS-008`, `QUALYS-001`, `QUALYS-002`, `QUALYS-003`, `QUALYS-005`, `GB-001`, `GB-002`, `GB-004`) |
 | Parcheados | 0 |
 | Parked | 2 (`TIMESTAMP-CALENDAR-001`; `CORPUS-009` — perímetro del control diferencial) |
 | Cerrados en esta revisión | 3 (`CORPUS-002`, `CORPUS-006`, `CORPUS-007`) |
-| Bloqueantes | 1 — `QUALYS-001`: ningún export real de Qualys es procesable hoy |
+| Bloqueantes | 2 — `QUALYS-001` (ningún export real de Qualys es procesable) y `GB-004` (el mecanismo de firma no tiene forma aplicable a XML) |
 | Gates | 23 (`M-17`, `REAUDIT-002`, `REAUDIT-003`, `GATE-PG-FASE-B`, `GATE-D3-29-01`…`-10`, `F-1`…`F-9`) |
 | Expediente | `/home/dfierro/audits/tivm-core-v2/2026-09-02-ingestion-0032-verifier/` |
 | Expediente reauditoría Corpus V2 Fase A | `/home/dfierro/audits/tivm-core-v2/2026-09-06-corpus-v2-fase-a-reaudit/` |
@@ -30,7 +30,8 @@ identificadores en un informe.
 | Expediente inspección Qualys sin trending | `/home/dfierro/audits/tivm-core-v2/2026-09-10-qualys-artifact-inspection/` |
 | Expediente inspección Qualys con trending | `/home/dfierro/audits/tivm-core-v2/2026-09-10-qualys-trending-inspection/` |
 | Artifact real Tenable | `/home/dfierro/audits/tivm-core-v2/tenable-artifact/` — CSV, **1019 filas**, 353 plugins, 3 hosts del laboratorio propio de Tenable, SHA-256 `d5e2b94d0b52efccffdd3587532509f42f08839aeed00220e192394e3c9d54a6`. **No consumido** |
-| Artifact real Greenbone | `/home/dfierro/audits/tivm-core-v2/greenbone-artifact/` — GVM 22.7, XML, 216 resultados, SHA-256 `22d7325b…2209cf`. Entrada de la fase posterior al sello de Fase A; **no consumido todavía** |
+| Expediente inspección Greenbone | `/home/dfierro/audits/tivm-core-v2/2026-09-10-greenbone-artifact-inspection/` — 11 archivos, sello `FINAL-GREENBONE-INSPECTION.sha256` 9/9 OK; informe SHA-256 `3e6e5bfd30de74e557d9339dd79c57f37c07c6508b5b4f0527005d299dd7cab0` |
+| Artifact real Greenbone | `/home/dfierro/audits/tivm-core-v2/greenbone-artifact/` — GVM 22.7, XML, 216 resultados, SHA-256 `22d7325b…2209cf`. Inspeccionado 2026-09-10. **Vista filtrada: 216 de 2 127** — ver `GB-002` |
 
 ---
 
@@ -92,9 +93,13 @@ identificadores en un informe.
 | `QUALYS-001` | **CRÍTICO** | ABIERTO | Contrato universal / descriptor de manifest Qualys | **El descriptor candidato de 33 columnas de D2 §13.2 no es generable por ninguna configuración de Qualys.** Confirmado por conteo y por inspección de la consola: `33 = 28 − 2 + 7`, es decir, las 28 del perfil sin trending, **menos** `Result Errors` y `Result Debug`, **más** las siete de trending. Pero los siete campos de trending solo existen con `Include trending` activo, y con trending activo `Result Errors` y `Result Debug` **desaparecen**. Los dos conjuntos son **mutuamente excluyentes**: el descriptor es una unión conceptual de dos perfiles que la herramienta nunca produce juntos. Consecuencia medida: **ambos artifacts reales producen `UNSUPPORTED_SOURCE_CONTRACT` y abstención del lote completo** — el de 28 columnas por siete faltantes, el de 36 por tres sobrantes (`First/Last/Times Reopened`). **Ningún export real de Qualys es procesable hoy.** La firma exacta no discrimina entre un export incompleto y uno completo: rechaza los dos. Origen: `Include trending` está desmarcado por defecto en `Technical Report`, plantilla de sistema, y no existe casilla por columna en `Display → Detailed Results` | Inspecciones `2026-09-10-qualys-artifact-inspection/` y `2026-09-10-qualys-trending-inspection/`; artifacts `c21b7ebd…` y `c5428e1f…` |
 | `QUALYS-002` | MAJOR | ABIERTO | Contrato universal / modelo de importación | **Los dos perfiles de exportación del mismo escaneo son consultas distintas, no el mismo conjunto con más columnas.** Sin trending: **992 registros, 506 QID**, `Type` = 602 `Practice` + 254 `Ig` + 136 `Vuln`. Con trending: **196 registros, 76 QID**, `Type` = 196 `Vuln`. **Refutada la hipótesis de pérdida de vulnerabilidades:** los 136 `Vuln` del escaneo están **íntegros** en el perfil con trending, que además aporta 60 claves de escaneos anteriores. Lo que se pierde son las 856 filas `Practice` e `Ig`. Sin trending Qualys responde «qué detectó este escaneo»; con trending, «cuál es el estado actual de vulnerabilidades confirmadas del host». **No existe un perfil que dé todos los hallazgos y el ancla temporal a la vez.** Requiere decisión normativa sobre el perfil canónico o sobre si el modelo de importación debe admitir más de uno | Inspección 2026-09-10 trending, `Q11`–`Q16`; comparación de claves `(IP, QID, Port, Protocol)` |
 | `QUALYS-003` | OBSERVACIÓN | ABIERTO | Identidad de exposición | **Consecuencia real y medida de una decisión deliberada.** D3 §27.2 excluye `source_indicator` de `exposure_identity_v1`. En el artifact de 992 registros existen **cinco grupos** que difieren **únicamente** en la columna `SSL`; su identidad de exposición colapsa por diseño y las tuplas distintas bajan de **992 a 987**. No es un defecto: es el comportamiento que el contrato especifica. Se registra porque el artifact de 89 filas usado para diseñar el manifest **no contenía ningún caso así**, de modo que la decisión se tomó sin evidencia de su efecto. Material para revisar si el colapso es aceptable | Inspección 2026-09-10, `Q25` y `Q53`; recuento de claves únicas confirmado de forma independiente |
-| `QUALYS-004` | **MAJOR** | ABIERTO | Contrato universal / envelope | **La columna `Type` de Qualys no tiene destino en el envelope.** `Practice`, `Ig` y `Vuln` **se pierden en la ingesta**: ningún campo de D2 §21 los recibe y la escena congelada de D3 §30 no contiene `source_type`. Consecuencia: la distinción que separa los dos perfiles de exportación —el sin trending trae las tres categorías, el de trending solo `Vuln`— **no sobrevive al contrato**. Elegir un perfil u otro cambia qué registros entran, pero no deja rastro de por qué. Afecta además a la clasificación futura: `Ig` es información recopilada, no vulnerabilidad, y sin `Type` no hay forma contractual de distinguirlo | Inspección 2026-09-10 trending, `Q38` y clasificación de columnas |
+| `QUALYS-004` | — | **DESCARTADO** | Contrato universal / envelope | **Hallazgo descartado: su premisa es falsa.** La fila afirmaba que la columna `Type` de Qualys «no tiene destino en el envelope», sobre dos fundamentos —«ningún campo de D2 §21 los recibe» y «la escena congelada de D3 §30 no contiene `source_type`»—, **ambos refutados por medición directa sobre las fuentes normativas**: (1) D2 §21 incluye `source_type` entre las claves exactas del objeto `definition`; (2) D2 §13.3 mapea `Type` → `definition.source_type`; (3) D3 §30.2 contiene en **ambos** envelopes congelados `"source_type":{"state":"PRESENT","value":"Vulnerability"}`; (4) el expediente **sellado** `2026-09-10-qualys-trending-inspection/COLUMN-MAP-TRENDING.md` —la evidencia que esta misma fila invocaba— clasifica `Type` como `DESTINO_NORMATIVO_EXPLÍCITO`. **`Practice`, `Ig` y `Vuln` no se pierden en la ingesta: tienen receptor declarado.** **Origen del error: redacción del registro a partir de un resumen de sesión y no del informe sellado.** Ver el patrón correspondiente en §4. Lo que sí permanece abierto se registra en `GB-001` | Inspección `2026-09-10-greenbone-artifact-inspection/`, §4.0 y §4.0.1; cuatro citas literales verificadas |
 | `QUALYS-005` | **MAJOR** | ABIERTO | Occurrence fingerprint / migración de perfil | **Cambiar de perfil de exportación duplica el historial de ocurrencias.** Medido: al pasar del perfil sin trending al de trending, **el 100 % de los registros `Vuln` reaparece como ocurrencia nueva**. Ninguna identidad de definición, activo ni exposición cambia —esas son estables entre perfiles— pero el `source_occurrence_fingerprint` sí, porque `last_seen_at` procede de fuentes distintas en cada perfil. Escenario real y no hipotético: es exactamente lo que ocurre cuando un cliente corrige su plantilla para incluir el ancla que el contrato exige. **Corregir la configuración según se le indique produce, hoy, duplicación de su historial** | Inspección 2026-09-10 trending, `Q36`, ambas direcciones |
 | `QUALYS-006` | — | **CERRADO** | Occurrence fingerprint / ancla temporal | **El ancla temporal funciona: hecho positivo verificado.** `Last Detected` poblada en **196/196** registros, formato `MM/DD/YYYY HH:MM:SS` inequívoco —demostrado con ejemplos donde el primer componente supera 12 y no admite lectura `DD/MM`—. `First Detected` poblada en 196/196 y **siempre ≤ `Last Detected`**: cero inconsistencias cronológicas, luego no se dispara `SOURCE_TIMESTAMP_INCONSISTENT`. Los **ocho componentes** de `qualys_source_occurrence_fingerprint_v1` (D3 §27.1) son derivables de este artifact **sin inventar información**. Se registra cerrado porque la pregunta que motivó la inspección quedó respondida afirmativamente; su consecuencia operativa vive en `QUALYS-005` | Inspección 2026-09-10 trending, `Q1`–`Q10` |
+| `GB-001` | OBSERVACIÓN | ABIERTO | Contrato universal / representación física de `0032` | **Ningún campo semántico del envelope tiene proyección tipada ni participa en identidad materializada.** Medido sobre D3 §5.1: `ingestion.staging_canonical_observations` no tiene columna para `source_type`, `title`, `source_description`, `source_category` ni `reported_severity`; todos viven dentro de `canonical_envelope_bytes`, cubiertos por `canonical_envelope_sha256`. Y ninguno participa en identidad: D3 §6.1 fija la rama con ID estable como `authority_key` + `normalized_source_definition_id`, **dos componentes**, y `0032` materializa basis `UNAVAILABLE` para la rama semántica. **Es el diseño de D3 §3.1, no un defecto.** Se registra porque es el único sentido en que la lectura estrecha de `QUALYS-004` era cierta — y en ese sentido no es un hallazgo sobre `Type`, sino sobre **todos** los campos semánticos por igual. Material para decidir si la consulta y el filtrado por campo semántico exigirán proyección tipada en una migración posterior | Inspección Greenbone 2026-09-10, §4.0.1 (b) y (c) |
+| `GB-002` | **MAJOR** | ABIERTO | Contrato universal / modelo de importación | **Un artifact puede declararse incompleto y el contrato no tiene dónde registrarlo.** Medido: el artifact real de Greenbone declara `result_count/full` = **2 127** frente a `filtered` = **216**, con filtro embebido `apply_overrides=0 levels=chml rows=1000 min_qod=70` — **1 911 resultados del escaneo no están en el fichero**, y el fichero lo dice de forma legible por máquina. Ningún campo del envelope de D2 §21, del batch ni de `staging_issues` recibe ese dato, y ninguno de los 12 códigos de issue de D3 §12 lo cubre. **La asimetría con Qualys es el hecho relevante para D4:** ninguno de sus dos exports indica si es completo, de modo que la bifurcación de `QUALYS-002` solo se descubrió comparando dos artifacts entre sí, mientras que en Greenbone un adapter puede detectarlo antes de procesar nada. Abre decisión normativa: si el contrato debe exigir declaración de completitud, y qué hacer cuando la fuente **no permite** determinarla. **Consecuencia colateral: todas las cifras de la inspección de Greenbone son sobre una vista filtrada**, incluida la ausencia total de resultados `threat=Log`, que es la clase informativa | Inspección Greenbone 2026-09-10, §1.1 y §7.1; artifact `22d7325b…2209cf` |
+| `GB-003` | — | **CERRADO** | Occurrence fingerprint / identidad de ocurrencia | **Greenbone aporta identificador fuerte por registro y ancla temporal en un único export: hecho positivo verificado.** `result/@id` presente y no vacío en **216/216**, con 216 valores distintos, todos **UUID v4**, luego opaco y no derivable del contenido. `creation_time` en 216/216 con forma `YYYY-MM-DDTHH:MM:SSZ`, **zona explícita** —no `UNSPECIFIED` como Qualys—, 88 valores distintos, todos dentro de `[scan_start, scan_end]`. Los ocho componentes del fingerprint fallback de D3 §27.1 y los de la rama `STRONG_ID` de D2 §11.6 son derivables sin inventar información. Es la respuesta afirmativa a lo que `QUALYS-005` dejó como problema estructural. **Dos reservas medidas, ambas `DESCONOCIDO` con un solo artifact:** (1) no puede determinarse si el UUID sobrevive a reexportación o reescaneo, y al ser aleatorio no sería reconstruible si cambiara; (2) las tripletas `(host, port, nvt/@oid)` distintas son **208 para 216 resultados** —cuatro agrupan más de uno, una de ellas cinco—, de modo que un fingerprint que no las separe por el ancla las colapsaría, análogo estructural de `QUALYS-003` | Inspección Greenbone 2026-09-10, §6, preguntas 27–36 |
+| `GB-004` | **MAJOR** | ABIERTO | Contrato universal / descriptor y firma de contrato fuente | **El mecanismo de firma exacta de D2 §13.2 no tiene forma aplicable a un artifact que no sea CSV.** Es una lista ordenada de columnas con encoding, delimitador, preámbulo y header exacto en un registro lógico concreto. Un artifact XML no tiene columnas, ni header, ni orden fijo de campos. Medido: el conjunto de elementos presentes **varía por resultado** —`nvt/refs` en 203/216, `detection` en 39/216, los otros 16 hijos en 216/216—, de modo que una firma exacta de elementos rechazaría 13 y 177 resultados respectivamente, o tendría que declarar campos opcionales, que es justo la flexibilidad que hoy se le niega a Qualys y que produjo `QUALYS-001`. Además, **dos campos de `integrity` que D2 §21 declara sin estado de presencia —luego obligatorios— no tienen origen inequívoco en XML**: `raw_record_sha256`, porque un `<result>` es un subárbol sin frontera de bytes normativa, e `integrity.locator`, cuyo único `kind` ejercitado en D3 §30.2 es `CSV_RECORD`. **Consecuencia para D1: el mínimo común de campos no falla por falta de datos —el envelope es construible desde ambas fuentes— sino por el mecanismo de reconocimiento del contrato fuente** | Inspección Greenbone 2026-09-10, `ENVELOPE-ORIGIN-MATRIX.md` §11.43 |
 | `TIMESTAMP-CALENDAR-001` | — | PARKED | Corpus V2 / D2 | Python acepta `2026-02-30T23:59:58` como `PRESENT`. D2 §20.3 define solo el patrón léxico; §5 y §13.3 sugieren validez calendárica. Dos lecturas conformes | `phase_a/evidence/timestamp-calendar-001.json`; `tools/tivm_conformance_corpus_v2/FINAL-REPORT.md` §14.1. **Límite de esa evidencia:** ver `CORPUS-003` — la búsqueda negativa del vector homónimo registra el mismo resultado aunque no haya leído D2 ni D3 |
 
 ### `CORPUS-009` — perímetro exacto del control diferencial
@@ -437,6 +442,7 @@ comprueba si pertenece a alguna de estas.**
 | **Acoplamiento al entorno** | `MAJOR-1` (rutas absolutas); `MINOR-1` (colación); `V1-003` (HEAD mutable); ancla residual de `AUDIT_SHA256`/`AUDIT_VERDICT` introducida por el propio cierre de `MAJOR-1`; `CORPUS-002` (denylist de seis cadenas en `_reject_absolute_paths()`) — **cuarta instancia comprobada**, y la introdujo la corrección de `DET-008`/`DET-009` | Nada se ancla a rutas, locale ni identificadores mutables. Anclar a contenido —y comprobar que la corrección no introduce un ancla nueva de la misma familia. **Sustituir una ruta absoluta por una denylist de nombres de host, prefijos o sistemas de archivos conserva la misma familia de acoplamiento; una ruta del manifest debe validarse estructuralmente.**; `CORPUS-006` y `CORPUS-009` — la misma clase alcanza artefactos sellados distintos del manifest |
 | **Defecto solo visible en SQL** | `REAUDIT-001`, `REPATCH-001`, `D-1`–`D-5`, `RRV-001` | El análisis estático y Python no bastan. Ejecutar contra el motor |
 | **Contabilidad del informe** | Seis identificadores cruzados en `Pegado text(20260904-124153).txt`; recuento corto de `D-4` (`OBS-2`); imprecisión de causa en `OBS-1`; colisiones `B-1`/`M-1` y `D-7` entre familias; enumeración errónea de los diez gates de D3 §29 en la revisión anterior de este archivo | El registro de IDs es este archivo, no la memoria del implementador |
+| **La salida de sesión no es un artefacto** | `QUALYS-004` — fila registrada a partir de un resumen de pantalla y no del informe sellado; sus dos fundamentos resultaron falsos y hubo que descartarla tras un commit publicado. Inspección de Greenbone — el informe existió solo en la salida de la sesión; el expediente **no estaba en disco** y hubo que rehacerlo | Un hallazgo se registra desde el **informe sellado**, nunca desde un resumen. Y todo encargo verifica que sus entregables **existen en disco** antes de cerrar, con `ls -la` y `sha256sum -c` del sello |
 | **Numeraciones paralelas sin mapeo verificado** | `F-1`…`F-9` (D3 §31.3) frente a `IMP-001`…`IMP-017`: dos series para el mismo terreno técnico, sin un solo mapeo `F-n → IMP-m` citado por ningún informe. Dentro de `Pegado text(20260902-122640).txt` conviven `B‑1`/`M‑1`/`m‑1`/`m‑2a`/`m‑2b` y `MAJOR‑1`…`MINOR‑2`, y solo dos de las cuatro quedan mapeadas (`MINOR‑1 = m‑1`, `MAJOR‑2 = m‑2a`); `MAJOR‑1` y `MINOR‑2` no tienen correspondencia declarada | Dos series que describen el mismo terreno exigen un mapeo explícito, elemento a elemento, citado en un informe. **El solapamiento de área nunca cierra un identificador** |
 | **Veredicto sin auditor identificable** | La cadena `VERIFIER REQUIERE PARCHE` aparece con idéntica literalidad en `Pegado text(20260902-033207).txt` —**autoinforme del constructor**— y en `Pegado text(20260902-122640).txt` —reauditoría independiente | Un veredicto se cita con el SHA-256 de su informe y la naturaleza de quien lo emite. Un autoinforme no emite veredicto de auditoría |
 
@@ -605,6 +611,19 @@ comprueba si pertenece a alguna de estas.**
   sigue siendo adecuado cuando la fuente reparte la información en dos consultas
   excluyentes. Interlocutores previstos: propietario del registro, D2 y el equipo de
   implementación.
+* **Declaración de completitud del artifact — decisión normativa nueva (D7).** Abierta por
+  `GB-002`. Greenbone declara en el propio fichero que entrega 216 de 2 127 resultados;
+  Qualys no declara nada equivalente en ninguno de sus dos exports. El contrato no tiene
+  campo para registrar ese dato ni código de issue que lo cubra. Qué decidir: si el
+  contrato debe **exigir** declaración de completitud, si debe **registrarla** cuando la
+  fuente la ofrece, y qué hacer cuando la fuente **no permite** determinarla —que es el
+  caso de Qualys—. Es la decisión que más ha cambiado de peso: convierte D4 de «cuál
+  perfil aceptamos» en «puede el contrato saber si tiene el conjunto completo».
+* **Mecanismo de reconocimiento del contrato fuente para formatos no CSV (`GB-004`).**
+  La firma exacta de D2 §13.2 es una lista ordenada de columnas: no tiene forma aplicable
+  a XML. Y dos campos de `integrity` declarados obligatorios —`raw_record_sha256` e
+  `integrity.locator`— no tienen origen inequívoco en un artifact XML. **Condiciona D1:**
+  el mínimo común de campos existe, pero el mecanismo que reconoce el contrato fuente no.
 * **Prediseño del módulo Intelligence — pendiente de revisión.** Documento
   `EXPLOITABILITY-INTELLIGENCE-DEFERRED-SCOPE.md` en
   `~/audits/tivm-core-v2/2026-09-07-exploitability-deferred-scope/`, redactado por ChatGPT.
@@ -1045,3 +1064,44 @@ pendiente normativo, con los cinco datos que la condicionan.
 bloqueante, en dos días. Frente a nueve rondas de auditoría documental que verificaron
 correctamente una fórmula cuya entrada obligatoria no existe en el mundo real. La diferencia
 no es de rigor: es de si se mira el papel o el dato.
+
+### 7.14 Inspección del artifact real de Greenbone — 2026-09-10
+
+Tercera inspección de descubrimiento. Expediente
+`2026-09-10-greenbone-artifact-inspection/`, 11 archivos, sello 9/9 OK, informe SHA-256
+`3e6e5bfd30de74e557d9339dd79c57f37c07c6508b5b4f0527005d299dd7cab0`.
+
+**`QUALYS-004` descartado, y el error era del registro.** La fila la redactó el propietario
+a partir de un resumen de sesión, no del informe sellado de la inspección de trending. Sus
+dos fundamentos son falsos y el auditor los refutó con cuatro citas literales verificadas,
+incluida la del expediente sellado que la propia fila invocaba como evidencia. `Type` sí
+tiene receptor declarado: `definition.source_type`. Se descarta, no se reformula: no queda
+afirmación que preservar.
+
+**Altas.** `GB-001` OBSERVACIÓN — ningún campo semántico tiene proyección tipada ni entra en
+identidad, que es el único sentido en que la lectura estrecha de `QUALYS-004` era cierta, y
+lo es para todos los campos por igual, no solo para `Type`. `GB-002` MAJOR — la completitud
+declarada. `GB-003` CERRADO — hecho positivo: Greenbone da identificador fuerte y ancla
+temporal en un único export. `GB-004` MAJOR — la firma exacta no tiene forma aplicable a
+XML.
+
+**El hallazgo de mayor alcance.** El artifact declara ser una vista filtrada: 216 de 2 127,
+con `levels=chml min_qod=70`. Y lo declara **de forma legible por máquina**, cosa que Qualys
+no hace en ninguno de sus dos exports. Tres escáneres, tres maneras de no entregar el
+conjunto completo, y solo una de ellas lo dice. Eso convierte D4 en una pregunta distinta:
+no «cuál perfil aceptamos», sino **«puede el contrato saber si tiene el conjunto completo»**.
+
+**Para D1, la respuesta es doble.** El mínimo común de campos **existe**: cero campos que
+Qualys pueda dar y Greenbone no. Pero el mecanismo que reconoce el contrato fuente —firma
+exacta de columnas— no tiene forma aplicable a XML, y dos campos de `integrity` declarados
+obligatorios no tienen origen inequívoco en ese formato. El problema no son los datos: es el
+reconocimiento.
+
+**Corrección de dos supuestos del propietario.** El filtro `min_qod=70` no excluye la clase
+informativa: los 216 incluyen 47 `Log`. Y la reformulación de `QUALYS-004` con severidad
+menor, que el propietario había propuesto, no procedía: era una forma de salvar el hallazgo
+sin evidencia para hacerlo.
+
+**Nota de método.** El informe existió primero solo en la salida de la sesión; el expediente
+no estaba en disco y hubo que rehacerlo. Junto con el origen de `QUALYS-004`, son dos
+instancias del mismo patrón, añadido a §4: **la salida de una sesión no es un artefacto**.
