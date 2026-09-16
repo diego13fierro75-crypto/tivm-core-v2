@@ -2,8 +2,8 @@
 
 | Campo | Valor |
 | --- | --- |
-| Versión | `0.7` |
-| Fecha | `2026-09-01` |
+| Versión | `0.9` |
+| Fecha | `2026-09-12` |
 | Estado | `BORRADOR PARA REVISIÓN` |
 | Proyecto | `TIVM Core v2` |
 
@@ -249,7 +249,8 @@ obtiene del request tenant. `external_definition_id` está excluido del payload
 y del semantic fingerprint global; permanece en la definición canónica de
 origen y puede servir únicamente como señal tenant de drift.
 
-Para `QUALYS_SCAN_REPORT_CSV_V1`, la proyección incluye title, description,
+En el descriptor histórico no implementable `QUALYS_SCAN_REPORT_CSV_V1`, la
+proyección congelada de `0032` incluye title, description,
 impact, recommendation, category y source type confirmados estables por QID.
 Aplica el sanitizer contractual, incluido reemplazo de URLs por `[URL]`, y
 excluye QID, CVE, severidad y `Results`. Si quedan identificadores de ocurrencia
@@ -338,10 +339,12 @@ incompatible produce abstención; no hay conversiones silenciosas ni match por
 identificador externo. Compatibilidades explícitas entre versiones se difieren
 y nunca se presumen.
 
-`QUALYS_SCAN_REPORT_CSV_V1` es un descriptor candidato cerrado del contrato
-universal con `QUALYS` y `QUALYS_QID_CATALOG`, pero no es un manifest aprobado,
-sembrado ni efectivo en `0032`. La revisión futura del adapter deberá aportar
-mapping, normalizadores, golden vectors y suite de conformidad antes de crearlo.
+`QUALYS_SCAN_REPORT_CSV_V1` es un descriptor histórico no implementable: sus 33
+columnas combinan dos perfiles Qualys mutuamente excluyentes. Solo explica la
+escena congelada de `0032`; no es un manifest aprobado, sembrado ni efectivo y
+ninguna revisión futura debe crearlo. Cada formato/perfil real exige un contrato
+propio con mapping, normalizadores, occurrence, golden vectors y suite de
+conformidad antes de habilitarse.
 Tampoco existen manifests universales aprobados para Tenable o Greenbone y no
 se inventan sin artifacts/golden vectors. Persistent Pentest conserva su
 contrato histórico, pero no habilita reglas universales hasta resolver la
@@ -914,8 +917,9 @@ Recomendaciones listas para revisión:
 
 Pendientes reales:
 
-- implementar el manifest Qualys V1 cerrado y cerrar con evidencia propia los
-  manifests Tenable, Greenbone y Persistent Pentest universal;
+- diseñar y validar contratos separados por formato/perfil para Qualys,
+  Tenable, Greenbone y Persistent Pentest; nunca implementar el descriptor
+  imposible `QUALYS_SCAN_REPORT_CSV_V1` de 33 columnas;
 - aprobar y materializar el contrato universal V1 antes de activar reglas;
 - resolver parsers que mezclan definición y evidencia;
 - capability humana `imports.classification_rules.read`;
@@ -931,7 +935,7 @@ Pendientes reales:
 
 Veredictos separados:
 
-- **PENDIENTE DE REVISIÓN EXTERNA** para el fundamento universal 0.4;
+- **PENDIENTE DE REVISIÓN EXTERNA** para el fundamento universal 0.6;
 - **NO AUTORIZADO** reanudar `20260829_0032` desde este documento;
 - **NO-GO** para reglas universales hasta que el fundamento supere sus gates;
 - **NO-GO** para Machine Learning mientras falten datasets, manifests
@@ -939,7 +943,7 @@ Veredictos separados:
 
 Condiciones posteriores para reglas:
 
-1. someter este documento 0.7 y el contrato universal 0.4 a revisión externa;
+1. someter este documento 0.9 y el contrato universal 0.6 a revisión externa;
 2. habilitar solo manifests aprobados, con authority del catálogo dueño real;
 3. demostrar que cada regla recibe una proyección universal validada y nunca
    evidencia o payload específico del scanner;
@@ -952,3 +956,58 @@ Condiciones posteriores para reglas:
    regla decide equivalencia cross-scanner.
 
 Este documento no crea `0032`, no activa reglas y no entrena modelos.
+
+## 23. Completitud y límites de la clasificación multiescáner
+
+Esta sección adopta D2 §22 y D3 §33 sin convertir reglas futuras en parte de
+`0032`. La completitud describe el alcance del batch; no clasifica una
+Definition ni altera sus identidades.
+
+El descriptor histórico `QUALYS_SCAN_REPORT_CSV_V1` de 33 columnas no es un
+pendiente de implementación. Los perfiles Qualys reales se contratan por
+separado y solo llegan a clasificación si su contrato concreto es
+`PUBLISHABLE`.
+
+### 23.1 Regla de inferencia
+
+| Situación | Permitido | Prohibido |
+| --- | --- | --- |
+| observación positiva en `COMPLETE`, `PARTIAL` o `UNKNOWN` | clasificar/publicar si el contrato es `PUBLISHABLE` y la row es `PROCESSABLE` | elevar calidad por completitud |
+| ausencia entre dos scopes `COMPLETE` y comparables | evaluación futura bajo regla versionada y auditada | cierre automático antes de aprobar esa regla |
+| ausencia con `PARTIAL`, `UNKNOWN` o scopes no comparables | registrar `NOT_EVALUABLE`/abstención calificada | inferir remediación, cierre o desaparición |
+| `source_status=FIXED` explícito | tratar como evidencia positiva bajo contrato aprobado | equipararlo silenciosamente a ausencia |
+
+El resolver exacto y ML no reciben la falta de una fila como feature positiva
+si la comparación no supera este gate. El estado `UNKNOWN` será normal al
+inicio: tres de los cuatro artifacts medidos no declaran completitud.
+
+### 23.2 Identidad y campos condicionales
+
+Las reglas consumen solo la proyección universal validada. No pueden exigir que
+todos los scanners aporten el mismo tipo de asset, `source_type`, categoría,
+severidad, puerto o protocolo. Un campo condicional ausente conserva su estado y
+no se fabrica para satisfacer una regla.
+
+`source_extensions` no participa en semantic fingerprint V1, reglas,
+deduplicación ni ML salvo una futura versión que nombre campos concretos,
+justifique su estabilidad y supere revisión. CVE y evidencia variante continúan
+fuera de identidad y no convierten las 1 019 rows Tenable en Findings distintos.
+
+### 23.3 Tenable y scanners no analizados
+
+El CSV Tenable inspeccionado no llega a clasificación/publicación: su
+`occurrence_strategy=NONE` lo deja `NOT_PROCESSABLE`. Un archivo Tenable futuro
+con otro perfil o formato no se fuerza dentro de ese contrato. Se reconoce como
+otro `SourceContractKey`, se inspecciona y solo se habilita después de descriptor,
+mapping, normalizadores, occurrence, golden vectors y conformidad.
+
+Un scanner no analizado comienza en `DISCOVERY_REQUIRED`: puede custodiarse
+solo si el formato y los límites permiten hacerlo con seguridad; no se
+autoaprende, no se mapea por semejanza y no se publica mediante reglas o ML.
+
+### 23.4 Estado normativo
+
+Las reglas, resolver, drift y ML continúan sin aprobarse ni implementarse. Esta
+versión documenta sus precondiciones multiescáner; no crea migration, binding,
+dataset, endpoint, job ni modelo. `0032` conserva exclusivamente
+`NOT_EVALUATED`.

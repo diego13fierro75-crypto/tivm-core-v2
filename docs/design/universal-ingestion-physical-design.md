@@ -2,9 +2,9 @@
 
 | Campo | Valor |
 | --- | --- |
-| Versión | `0.4` |
-| Fecha | `2026-09-01` |
-| Estado | `PARCHE NORMATIVO PARA REVISIÓN EXTERNA` |
+| Versión | `0.7` |
+| Fecha | `2026-09-13` |
+| Estado | `PARCHE FINAL MULTIESCÁNER PARA REVISIÓN EXTERNA` |
 | Proyecto | `TIVM Core v2` |
 | Migración conceptual | `20260829_0032` |
 | `down_revision` | `20260828_0031` |
@@ -292,17 +292,23 @@ DELETE y cualquier UPDATE distinto de `APPROVED → RETIRED` con incremento
 unitario de versión. Descriptor, authority, tool, contrato, hashes y versiones
 son inmutables.
 
-El check de occurrence exige exactamente una política: `STRONG_ID` lleva solo
+En la infraestructura histórica de `0032/V1`, el check de occurrence exige
+exactamente una política: `STRONG_ID` lleva solo
 `occurrence_identity_version`; `FINGERPRINT` lleva solo
-`occurrence_fingerprint_version`. Nunca admite ambos o ninguno.
+`occurrence_fingerprint_version`. Nunca admite ambos o ninguno. Los contratos
+posteriores con estrategia `NONE` pertenecen al delta de §33 y no convierten
+esta restricción histórica en una regla futura.
 
-`0032` puede insertar únicamente `QUALYS_QID_CATALOG` registry V1. No inserta
-`QUALYS_SCAN_REPORT_CSV_V1`: ese manifest se crea en la revisión del adapter,
-cuando existan descriptor canónico, mapping, normalizadores, golden vectors y
-suite de conformidad con hashes verificados. No habilita un adapter, no crea un
-source instance y no crea bindings. No se crean
-entries Tenable, Greenbone o Persistent Pentest. Para estos, optar a V2 devuelve
-`UNSUPPORTED_SOURCE_CONTRACT` hasta una revisión posterior con manifest exacto.
+`0032` puede insertar únicamente `QUALYS_QID_CATALOG` registry V1.
+`QUALYS_SCAN_REPORT_CSV_V1` queda rotulado **HISTÓRICO NO IMPLEMENTABLE — NO
+CONSTITUYE MANIFEST OPERATIVO**: la reconstrucción de 33 columnas no representa
+ningún perfil Qualys real y `0032` no la siembra. No puede crearse, registrarse,
+activarse, vincularse ni implementarse después para «completar» `0032`; tampoco
+habilita un adapter, source instance o binding productivo. Los perfiles Qualys
+reales siguen la unidad formato×perfil de D2 §22 y §29 de este documento. No se
+crean entries Tenable, Greenbone o Persistent Pentest. Para estos, optar a V2
+devuelve `UNSUPPORTED_SOURCE_CONTRACT` hasta una revisión posterior con contrato
+exacto y evidencia propia.
 
 El modelo futuro es híbrido: el manifest declarativo fija mappings, aliases,
 límites, selectores y versiones; parser y normalizadores viven en código
@@ -737,6 +743,16 @@ batch, fila o locator.
 
 ### 6.5 Occurrence, replay y record
 
+Esta sección fija exclusivamente los bytes históricos de `0032`/V1 y sus
+golden vectors. Su inclusión de `manifest_key/version` no es la fórmula de los
+contratos posteriores a la enmienda multiescáner: para ellos gobiernan D2
+§22.7 y D3 §33.2, con `occurrence_semantics_key/version` independiente del
+manifest técnico.
+
+> **HISTÓRICO CONGELADO — 0032/V1 — NO REUTILIZABLE EN CONTRATOS FUTUROS.**
+> Las dos preimágenes siguientes describen únicamente los bytes congelados de
+> `0032/V1`; no constituyen una alternativa a las fórmulas futuras de §33.2.
+
 Con occurrence ID fuerte:
 
 ```text
@@ -792,8 +808,8 @@ SHA-256(
 Qualys V1 fija `occurrence_strategy=FINGERPRINT`. `Last Detected` es obligatorio
 y tiene precisión de segundos; ausencia o parse inválido impide el hash.
 
-Cada manifest declara exactamente `STRONG_ID` o `FINGERPRINT`, nunca ambos ni
-ninguno. Toda canonical observation `PROCESSABLE` materializa exactamente el
+En `0032`, cada manifest declara exactamente `STRONG_ID` o `FINGERPRINT`, nunca
+ambos ni ninguno. Toda canonical observation `PROCESSABLE` materializa exactamente el
 par version/hash de esa estrategia. Fallo de normalización del occurrence ID,
 versión desconocida, source asset identity ausente o ancla contractual ausente
 produce `NOT_PROCESSABLE` y bloquea publicación.
@@ -870,6 +886,11 @@ manifests congelados: es el resultado posterior que consume la comparación
 histórica.
 
 ### 6.8 Inventario de hashes y unicidad
+
+Las filas de occurrence ligadas a manifest en este inventario son
+**HISTÓRICO CONGELADO — 0032/V1 — NO REUTILIZABLE EN CONTRATOS FUTUROS**.
+Los contratos posteriores usan `occurrence_semantics_key/version` y las
+preimágenes exactas de §33.2; cambiar solo una versión técnica no cambia replay.
 
 | Finalidad | Columna autoritativa | Versión | Scope/unique definitivo | Momento | Fallback |
 | --- | --- | ---: | --- | --- | --- |
@@ -1364,7 +1385,9 @@ artifact SHA-256, storage provider/reference, status y aislamiento tenant. En
 
 Para V2:
 
-- `raw_record_sha256` vigente cubre la unidad lógica;
+- para contratos posteriores a D2 §22, `raw_record_sha256` cubre el slice
+  exacto de bytes del artifact original y nunca una reserialización; los hashes
+  congelados de `0032` conservan solo su significado histórico;
 - `evidence_sha256` del envelope cubre evidencia completa según manifest;
 - evidencia inline sanitizada tiene límite independiente de 4.096 bytes UTF-8;
 - texto semántico tiene límites por campo definidos por manifest y hard ceiling
@@ -1464,6 +1487,12 @@ Los advisory keys se construyen con domain estable y UUIDs completos; no son la
 
 ### 15.1 Scope exacto de unicidad
 
+La descripción «manifest dentro del hash» para occurrence es
+**HISTÓRICO CONGELADO — 0032/V1 — NO REUTILIZABLE EN CONTRATOS FUTUROS**.
+Los índices futuros conservan el scope de unicidad, pero su hash de occurrence
+se calcula exclusivamente conforme a §33.2, sin manifest técnico en la
+preimagen.
+
 | Nombre | Columnas/predicado | Semántica |
 | --- | --- | --- |
 | `pk_def_authority_registry` | authority key + registry version | descriptor authority exacto |
@@ -1481,7 +1510,7 @@ Los advisory keys se construyen con domain estable y UUIDs completos; no son la
 | `uq_asset_ids_strong_v2` | tenant + source instance + type + namespace + normalizer version + normalized value; V2 strong, `NULLS NOT DISTINCT` | un strong ID no apunta a dos Assets |
 | `uq_findings_identity_v2` | tenant + asset + scheme + Finding identity version/hash | un Finding universal, sin classification |
 | `uq_obs_occ_identity_v2` | tenant + source instance + namespace + occurrence identity version/hash; strategy strong | un occurrence fuerte publicado |
-| `uq_obs_occ_fingerprint_v2` | tenant + source instance + namespace + occurrence fingerprint version/hash; strategy fingerprint | un fallback publicado; manifest dentro del hash |
+| `uq_obs_occ_fingerprint_v2` | tenant + source instance + namespace + occurrence fingerprint version/hash; strategy fingerprint | un fallback publicado; para `0032/V1`, manifest dentro del hash histórico; contratos futuros usan §33.2 sin versión técnica |
 | `uq_technical_snapshots_v2_batch` | tenant + batch | un Snapshot V2 |
 | `uq_tech_snapshot_v2_record_staging` | tenant + snapshot + staging record | membresía record exacta |
 | `uq_tech_snapshot_v2_issue_id` | tenant + snapshot + staging issue | membresía issue exacta |
@@ -1685,7 +1714,7 @@ normalized payload, artifacts y filas históricas nunca son parte del rollback.
 | Tenable Nessus | Sigue V1 | Artifact representativo, manifest/golden vectors y authority aprobada |
 | Greenbone | Sigue V1 | Igual; no inferir OID authority sin contrato |
 | Genérico/mapping tenant | Sigue V1 | No puede optar V2 sin manifest global exacto |
-| Qualys | Infraestructura declarada, sin adapter/manifest | Adapter posterior crea manifest solo tras superar gates |
+| Qualys | Infraestructura declarada, sin adapter/manifest | Cada formato/perfil real requiere contrato nuevo bajo §29; nunca el descriptor histórico de 33 columnas |
 
 Manifest ausente, desconocido o incompatible produce
 `UNSUPPORTED_SOURCE_CONTRACT`. No existe fallback heurístico, mapping aprendido
@@ -1705,8 +1734,9 @@ ni reinterpretación histórica.
 | Snapshot mutable | UPDATE post-finalize | historia cambiante | trigger y ACL | UPDATE/DELETE rechazado |
 | Snapshot omite canonical concurrente | insert contra finalize | membresía incompleta | advisory SHARED/EXCLUSIVE + OPEN/SEALED | carrera real |
 | Manifest retirado aún utilizable | lookup solo descriptor | continuar fuente comprometida | effective status + revalidación | retiro concurrente |
-| Replay incorrecto | fecha posterior omitida | perder Observation | occurrence fp con ancla manifest | Qualys reobservación |
-| Scope fallback divergente | manifest fuera de hash/índice | replay cross-version | key/version dentro de bytes | versiones de manifest |
+| Replay incorrecto en `0032/V1` — histórico congelado, no reutilizable en contratos futuros | fecha posterior omitida | perder Observation | fingerprint histórico con ancla de manifest | Qualys V1 reobservación |
+| Scope fallback divergente en `0032/V1` — histórico congelado, no reutilizable en contratos futuros | manifest fuera de hash/índice V1 | replay cross-version V1 | key/version dentro de bytes V1 | versiones históricas de manifest |
+| Replay incorrecto en contratos futuros | cambio técnico tratado como cambio semántico | falso `REOBSERVED` | misma `occurrence_semantics_key/version` y mismos bytes/ID producen el mismo hash de §33.2 | cambio compatible de parser, mapping, manifest o contrato |
 | NULL en unique V2 | source scope null | duplicados | source instance obligatorio + NULLS NOT DISTINCT | null negativo |
 | IP tratada como strong | resolver fusiona Assets por IP | merge incorrecto | strength CONTEXTUAL + fuera de unique strong | dos Assets, misma IP |
 | Snapshot manifest gigante | lista en bytea | límite/DoS | member tables + cadena hash streaming | 10M boundary |
@@ -1721,7 +1751,14 @@ ni reinterpretación histórica.
 | Migración parcial | DDL/grants incompletos | schema inseguro | transacción Alembic + postchecks | fallo inyectado |
 | Cache suspendida | identidad/regla stale | decisión incorrecta | `0032` no contiene reglas; snapshots materializados | regresión futura |
 
-## 21. Matriz de pruebas futura
+## 21. Matriz de pruebas de `0032/V1` y contratos futuros
+
+Las pruebas heredadas de §§21.1–21.6 que nombran el manifest Qualys V1 o hacen
+variar occurrence por `manifest_key/version` quedan calificadas expresamente
+como **HISTÓRICO CONGELADO — 0032/V1 — NO REUTILIZABLE EN CONTRATOS FUTUROS**.
+Solo describen la norma y los golden vectors congelados de `0032/V1`.
+Las expectativas rotuladas «contratos futuros» en esta sección y las fórmulas
+binarias de §33.2 son la única familia normativa futura.
 
 ### 21.1 Unitarias
 
@@ -1745,8 +1782,20 @@ ni reinterpretación histórica.
   golden vectors y domain separation;
 - finding identity V2 excluye clasificación/severidad/CVE;
 - timestamps UNSPECIFIED sin instant UTC;
-- Last Detected local cambia occurrence fingerprint Qualys;
-- manifest key/version cambian occurrence fingerprint fallback;
+- **HISTÓRICO CONGELADO — 0032/V1 — NO REUTILIZABLE EN CONTRATOS
+  FUTUROS:** Last Detected local cambia el occurrence fingerprint Qualys V1;
+- **HISTÓRICO CONGELADO — 0032/V1 — NO REUTILIZABLE EN CONTRATOS
+  FUTUROS:** manifest key/version cambian el occurrence fingerprint fallback
+  de `0032/V1`;
+- contratos futuros: un cambio técnico compatible de manifest, parser,
+  mapping o versión técnica del contrato conserva la misma source occurrence
+  identity/fingerprint cuando no cambian source instance, namespace,
+  `occurrence_semantics_key/version` y el ID normalizado o
+  `occurrence_semantic_bytes`;
+- contratos futuros: nombre de archivo, digest del artifact completo, número
+  o posición de fila e ID de batch/importación no participan en la preimagen;
+- contratos futuros: cambiar `occurrence_semantics_version` exige una
+  transición semántica explícita y produce otra identity/fingerprint;
 - strategy strong/fingerprint exige exactamente un par version/hash;
 - múltiples CVE ordenados/deduplicados, límite 64 y rechazo 65;
 - evidencia semántica e inline con límites independientes.
@@ -1803,7 +1852,14 @@ ni reinterpretación histórica.
 - batch V2 solo mediante binding efectivo resuelto desde source contract;
 - replay devuelve Observation; reobservación crea UUID nuevo; nuevo crea
   Finding V2;
-- replay bajo mismo manifest; misma entrada bajo otra versión no colisiona;
+- **HISTÓRICO CONGELADO — 0032/V1 — NO REUTILIZABLE EN CONTRATOS
+  FUTUROS:** replay bajo el mismo manifest V1; la misma entrada bajo otra
+  versión histórica no colisiona;
+- contratos futuros: cambiar solo `manifest_version`, parser, mapping o
+  versión técnica del contrato devuelve la misma occurrence y no fabrica
+  `REOBSERVED`;
+- contratos futuros: cambiar `occurrence_semantics_version` sigue una
+  transición explícita y produce una occurrence identity/fingerprint distinta;
 - identity/fingerprint version desconocida es `NOT_PROCESSABLE`;
 - Qualys sin Last Detected es `NOT_PROCESSABLE`;
 - misma occurrence/evidencia distinta produce conflicto;
@@ -1849,7 +1905,10 @@ ni reinterpretación histórica.
 | Qualys sin Last Detected | `NOT_PROCESSABLE`, no publicación |
 | Mismo fallback y evidence distinto | Conflicto; no overwrite |
 | Last Detected posterior | Nueva Observation, mismo Finding, `REOBSERVED` |
-| Otra manifest version | Bytes/hash de occurrence distintos y sin colisión de unique |
+| Otra manifest version en `0032/V1` — **HISTÓRICO CONGELADO — 0032/V1 — NO REUTILIZABLE EN CONTRATOS FUTUROS** | Bytes/hash históricos distintos y sin colisión de unique |
+| Contrato futuro: cambio técnico compatible, semántica idéntica | Misma source occurrence identity/fingerprint; no crea `REOBSERVED` |
+| Contrato futuro: cambia `occurrence_semantics_version` | Transición semántica explícita; identity/fingerprint diferente |
+| Contrato futuro: cambia `manifest_version` sin cambio semántico | Occurrence inalterada |
 | Identifier V2 con source instance null | Rechazo por check |
 | Source namespace null o vacío | Rechazo; la columna y las preimágenes exigen 1..128 bytes UTF-8 |
 | Identifier débil igual en dos Assets | No merge automático ni unique strong |
@@ -2304,9 +2363,13 @@ batch_state=VALIDATING AND snapshot_state=FINALIZED -> 0 filas
 
 ## 27. Identidades, replay y materialización de `0032`
 
-### 27.1 Occurrence final
+### 27.1 Occurrence final congelada en `0032`
 
-La única semántica normativa es:
+> **HISTÓRICO CONGELADO — 0032/V1 — NO REUTILIZABLE EN CONTRATOS FUTUROS.**
+> Las fórmulas y consecuencias de esta subsección documentan el legado exacto;
+> para cualquier contrato posterior gobiernan D2 §22.7 y D3 §33.2.
+
+La única semántica normativa de `0032` es:
 
 - `source_occurrence_identity` para `STRONG_ID`;
 - `source_occurrence_fingerprint` para fallback contractual;
@@ -2338,10 +2401,13 @@ SHA-256(
 )
 ```
 
-Los pares se persisten solo en columnas occurrence. Cambiar manifest version
-cambia el fingerprint y la primera reimportación puede producir
-`REOBSERVED`; medir ese volumen es gate previo a versionar un manifest
-productivo. Replay exacto/evidencia variante/conflicto siguen D2 §21.2.
+Los pares se persisten solo en columnas occurrence. Dentro del contrato
+histórico congelado de `0032`, cambiar `manifest_version` cambia el fingerprint
+y la primera reimportación puede producir `REOBSERVED`; esta consecuencia no se
+exporta a contratos futuros. Después de la enmienda multiescáner, un cambio
+técnico de manifest conserva occurrence y solo un cambio explícito de
+`occurrence_semantics_key/version` puede alterarla, bajo el plan de transición
+de D2 §22.7. Replay exacto/evidencia variante/conflicto siguen D2 §21.2.
 
 La decisión es físicamente verificable mediante el candidato
 `staging_record_id`/canonical row, el `observation_id` previo y el
@@ -2498,9 +2564,27 @@ orden anterior y falla si un nivel menor precede a uno mayor.
 ## 29. Seeds, división y gates previos a producción
 
 `0032` puede sembrar `QUALYS_QID_CATALOG`; no siembra
-`QUALYS_SCAN_REPORT_CSV_V1` ni bindings. El manifest nace con la revisión del
-adapter, descriptor/mapping/normalizadores existentes, golden vectors y suite
-de conformidad. El downgrade solo conoce el seed authority propio exacto y
+`QUALYS_SCAN_REPORT_CSV_V1` ni bindings. Ese descriptor de 33 columnas es
+**HISTÓRICO NO IMPLEMENTABLE — NO CONSTITUYE MANIFEST OPERATIVO**: no puede
+crearse, sembrarse, registrarse, activarse, vincularse ni implementarse en una
+revisión posterior, no habilita bindings productivos y no es un entregable
+pendiente para completar `0032`.
+
+Cada formato/perfil Qualys real requiere un contrato separado y una identidad
+distinta del descriptor histórico. Antes de cualquier binding explícito
+posterior, ese contrato futuro exige: artifact real o corpus representativo;
+encabezados y estructura comprobados; delimitación exacta de registros;
+estrategias temporal y de occurrence; mapping; normalizadores; golden vectors;
+suite de conformidad; y revisión independiente. Manifest, descriptor, código y
+source contract deben coincidir exactamente antes del binding; ninguno se
+infiere del nombre de archivo o del descriptor histórico imposible.
+
+Los golden vectors de §30 conservan el nombre histórico solo para reproducir
+los bytes sellados de `0032/V1`; no prueban la existencia de un perfil real ni
+autorizan un objeto operativo. Si la implementación congelada contiene algún
+camino que trate ese descriptor como operativo, la divergencia queda bajo gate
+para una corrección de implementación futura y separada; este documento no
+modifica código. El downgrade solo conoce el seed authority propio exacto y
 falla cerrado ante ledger/dependencias; no elimina receipts ni usa `CASCADE`.
 
 No se divide normativamente `0032` ahora. La recomendación externa queda
@@ -2524,11 +2608,17 @@ Antes del primer binding productivo son obligatorios:
 | Runbook de issues | owner, severidad, triage, retry y escalamiento | simulacro completo sin pérdida de fila |
 | Cadena de custodia externa | decisión explícita sobre firma/KMS/HSM y paquete exportable | aceptar riesgo TCB o aprobar mecanismo externo antes de afirmarlo |
 
-D4, reglas, resolver, drift y ML permanecen no aprobados/no implementados. D2
-es el contrato conceptualmente cerrado por este parche, D3 el diseño físico en
-revisión y D4 referencia este fundamento; el fundamento no depende de D4.
+D2, D3 y D4 permanecen en revisión externa; este parche no autodeclara aprobado
+ninguno. Reglas, resolver, drift y ML permanecen no aprobados/no implementados.
+D3 es el diseño físico en revisión y D4 referencia este fundamento; el
+fundamento no depende de D4.
 
 ## 30. Golden vectors normativos
+
+> **HISTÓRICO NO IMPLEMENTABLE — NO CONSTITUYE MANIFEST OPERATIVO.** El nombre
+> `QUALYS_SCAN_REPORT_CSV_V1` que aparece en esta escena reproduce únicamente
+> bytes congelados de `0032/V1`; no autoriza crearlo, sembrarlo, activarlo,
+> vincularlo o implementarlo para un perfil Qualys real.
 
 Todos los hashes son SHA-256 sobre los bytes exactos indicados, sin newline
 final. Los objetos JSON se serializan recursivamente con
@@ -2930,26 +3020,26 @@ que el código pausado cumpla el parche. `D2` es
 | A-2 | RESUELTO ENTRE VARIOS | D2 §8 y D3 §11.4/§26.2: timestamp publicado por lineage inmutable |
 | A-3 | RESUELTO EN D3 | §26.3: barrera compartida/exclusiva incluye issues |
 | A-4 | RESUELTO ENTRE VARIOS | D2 §11.2 y D3 §25.6.2/§25.6.4/§27.2: token exclusivo `0x06` solo en identidad, sin alterar raw/envelope |
-| A-5 | RESUELTO EN D3 | §6.5/§27.1: manifest e instancia dentro de strong occurrence |
+| A-5 | RESUELTO EN D3 | Histórico `0032/V1`, §§6.5/27.1: manifest e instancia dentro de strong occurrence; no reutilizable en contratos futuros |
 | A-6 | RESUELTO EN D3 | §26.1 y §27.5: canonicidad, caller inputs y alcance real de SHA-256/TCB |
 | A-7 | RESUELTO ENTRE VARIOS | D3 §27.4/§29 y D4 cabecera/§15: solo `NOT_EVALUATED`, cero binding productivo y reevaluación derivada futura |
-| A-8 | RESUELTO ENTRE VARIOS | Cabeceras D2 0.4, D3 0.4 y D4 0.7: todos permanecen en revisión |
+| A-8 | RESUELTO ENTRE VARIOS | Cabeceras D2 0.6, D3 0.7 y D4 0.9: todos permanecen en revisión |
 | M-1 | RESUELTO EN D3 | §6.4/§27.2: tenant+asset en preimagen y lookup completo |
 | M-2 | RESUELTO EN D3 | §27.4: igualdad de projection state mediante constraint trigger |
 | M-3 | RESUELTO EN D3 | §25.4: identidades exactas de contadores |
 | M-4 | RESUELTO EN D3 | §26.1/§27.5: principal desde contexto IAM |
 | M-5 | RESUELTO EN D3 | §28: orden total único |
 | M-6 | RESUELTO ENTRE VARIOS | D2 §11.7/§21.2 y D3 §27.1: evidence hash y resultados verificables |
-| M-7 | RESUELTO EN D3 | §4.2/§29: manifest Qualys no se siembra hasta existir descriptores |
+| M-7 | RESUELTO EN D3 | §§4.2/29: el descriptor Qualys imposible nunca se siembra ni se implementa; perfiles reales requieren contratos separados |
 | M-8 | RESUELTO ENTRE VARIOS | D2 §8 y D3 §12: `SOURCE_TIMESTAMP_INCONSISTENT` y efecto |
 | M-9 | RESUELTO EN D2 | §3.1/§20: severidad única como texto; raw separado |
 | M-10 | RESUELTO EN D2 | §3.1/§21: una sola ruta occurrence serializada |
 | M-11 | RESUELTO EN D3 | §27.3: matriz de nombres calificados por dominio |
 | M-12 | RESUELTO EN D2 | §21: `times_detected`/`source_status` solo en envelope |
 | M-13 | RESUELTO ENTRE VARIOS | D2 §7.1/§21.1 y D3 §26.2: sin ID estable = `NOT_PROCESSABLE`, semantic futuro |
-| M-14 | RESUELTO EN D3 | §27.1/§29: efecto `REOBSERVED` y gate de medición antes de versionar manifest |
+| M-14 | RESUELTO EN D3 | Histórico `0032/V1` en §27.1; para contratos futuros solo un cambio de `occurrence_semantics_version` puede producir identidad distinta, bajo transición explícita |
 | M-15 | RESUELTO ENTRE VARIOS | D2 §11.2 y D3 §27.2: source indicator fuera; TLS normalizado dentro |
-| M-16 | RESUELTO EN D3 | §4.2/§29: infraestructura sin adapter/binding; primer binding bajo gates |
+| M-16 | RESUELTO EN D3 | §§4.2/29: infraestructura sin adapter/binding; cada perfil real exige contrato propio y binding explícito bajo gates |
 | M-17 | DIFERIDO CON GATE EXPLÍCITO | §29: medir locks/downgrade y dividir solo por beneficio demostrado |
 | B-1 | RESUELTO EN D3 | §14.2: `search_path=pg_catalog,pg_temp`, nombres calificados |
 | B-2 | RESUELTO EN D2 | §21: identifier sequence refleja orden canónico exacto |
@@ -3004,14 +3094,14 @@ Se mantienen explícitos aunque dupliquen IDs anteriores.
 | NP-2 / A-2 | Timestamp local publicado | RESUELTO ENTRE VARIOS: D2 §8, D3 §11.4 |
 | NP-3 / A-3 | Issues fuera de barrera | RESUELTO EN D3 §26.3 |
 | NP-4 / A-4 | `EMPTY`/`ABSENT` fragmenta exposición | RESUELTO ENTRE VARIOS: D2 §11.2, D3 §25.6.2/§25.6.4/§27.2 |
-| NP-5 / A-5 | Strong occurrence sin manifest | RESUELTO EN D3 §27.1 |
+| NP-5 / A-5 | Strong occurrence sin manifest | RESUELTO históricamente para `0032/V1` en D3 §27.1; contratos futuros siguen §33.2 |
 | NP-6 / A-7 | `NOT_EVALUATED` irreversible | RESUELTO ENTRE VARIOS: D3 §27.4/§29, D4 §15 |
-| NP-7 / A-8 | Gobernanza de estados | RESUELTO ENTRE VARIOS: cabeceras 0.4/0.4/0.7 |
+| NP-7 / A-8 | Gobernanza de estados | RESUELTO ENTRE VARIOS: cabeceras 0.6/0.7/0.9 |
 | NP-8 / M-1 | Finding sin asset en bytes | RESUELTO EN D3 §6.4/§27.2 |
 | NP-9 / M-3 | Checks laxos de conteos | RESUELTO EN D3 §25.4 |
 | NP-10 / M-4 | Origen del principal | RESUELTO EN D3 §26.1/§27.5 |
 | NP-11 / M-6 | Evidencia variante sin dato verificable | RESUELTO ENTRE VARIOS: D2 §21.2, D3 §27.1 |
-| NP-12 / M-7 | Seed con descriptores inexistentes | RESUELTO EN D3 §4.2/§29 |
+| NP-12 / M-7 | Seed con descriptores inexistentes | RESUELTO EN D3 §§4.2/29: solo authority; descriptor imposible no operativo |
 | NP-13 / M-8 | Issue cronológico ausente | RESUELTO ENTRE VARIOS: D2 §8, D3 §12 |
 
 ### 31.5 Reauditoría externa N-1 a N-10
@@ -3057,3 +3147,243 @@ tablas y cadena incremental; coexistencia V1/V2; ausencia de backfill;
 downgrade fail-closed; reglas/drift/ML fuera de `0032`; ninguna equivalencia
 cross-scanner automática; ningún merge por texto. D4 continúa borrador y sus
 reglas futuras no validan retroactivamente la implementación pausada.
+
+## 33. Delta físico multiescáner posterior a `0032`
+
+Esta sección traduce D2 §22 a requisitos físicos sin afirmar que estén
+implementados. La migración conceptual `20260829_0032`, sus golden vectors y la
+implementación pausada permanecen congelados. El delta se implementará, si se
+autoriza, en una migración posterior cuyo número no se reserva aquí.
+
+### 33.1 Precedencia y compatibilidad
+
+- D2 §22 gobierna contratos y bindings creados después de la enmienda
+  multiescáner y prevalece sobre las fórmulas y expectativas históricas
+  incompatibles de §§6.5, 6.8, 15.1, 20, 21 y 27.1.
+- `CanonicalSecurityObservationV1` y `TIVM_GOLDEN_SCENE_0032_V1` no cambian.
+- No se añaden claves a un envelope V1 cerrado ni se recalculan snapshots.
+- Todo cambio de envelope requiere versión nueva; todo cambio de identidad u
+  occurrence usa su versión semántica propia.
+- La coexistencia V1/V2 y la ausencia de backfill permanecen congeladas.
+
+### 33.2 Objetos físicos mínimos futuros
+
+| Área | Requisito físico | Invariante |
+| --- | --- | --- |
+| Source contract | `scanner_family`, `artifact_format`, `export_profile`, `contract_version`, hashes de recognition/encoding/mapping | la clave completa es única e inmutable; lifecycle global existente |
+| Capacidades | nivel máximo `CUSTODIABLE/CANONICALIZABLE/PUBLISHABLE` y estrategia occurrence | el binding no puede exceder la capacidad aprobada |
+| Occurrence | `occurrence_semantics_key/version`, separadas del manifest | un parche técnico no cambia replay |
+| Scope | estado `COMPLETE/PARTIAL/UNKNOWN`, descriptor canónico y digest ligados al batch/artifact | ausencia o remediación por desaparición solo con scopes completos comparables |
+| Locator raw | variante cerrada CSV/XML con offsets y longitud | el digest cubre el slice original, no reserializado |
+| Source extensions | schema/version/hash, bytes inline canónicos o referencia privada+size+SHA | sin objeto libre, sin truncamiento y fuera de identidad |
+| Asset selector | selector scheme, scope, normalizer y precedencia | exactamente un basis; fallback determinista |
+| Recognition | descriptor required/optional/forbidden y resultado de selección | exactamente un candidato o abstención |
+
+Los nombres de columnas/tablas y la distribución exacta requieren revisión de
+schema contra la implementación vigente; esta sección fija semántica e
+invariantes, no un DDL improvisado.
+
+Para los contratos futuros, ambas preimágenes de occurrence contienen
+`source_instance_id`, `source_namespace`,
+`occurrence_semantics_key/version` y, según la estrategia, el ID normalizado o
+los bytes semánticos cerrados por el contrato. Excluyen `manifest_key/version`,
+parser, mapping, `contract_version` técnico, nombre de archivo, hash del
+artifact completo, número/posición de fila e ID de batch/importación. Si solo cambia uno de esos
+componentes técnicos, replay debe producir la misma occurrence. Si cambia la
+semántica, debe cambiar `occurrence_semantics_key/version` y existir una
+transición probada contra falsos replay y falsos `REOBSERVED`.
+
+Las fórmulas binarias futuras son exactas y usan las primitivas de §25.6:
+
+```text
+source_occurrence_identity_v2 =
+SHA-256(
+  ascii("TIVM/SOURCE_OCCURRENCE_IDENTITY_V2") || 0x00
+  || uint16_be(occurrence_identity_version)
+  || uuid_bytes(source_instance_id)
+  || lp_utf8(source_namespace)
+  || lp_utf8(occurrence_semantics_key)
+  || uint16_be(occurrence_semantics_version)
+  || lp_utf8(normalized_source_occurrence_id)
+)
+
+source_occurrence_fingerprint_v2 =
+SHA-256(
+  ascii("TIVM/SOURCE_OCCURRENCE_FINGERPRINT_V2") || 0x00
+  || uint16_be(occurrence_fingerprint_version)
+  || uuid_bytes(source_instance_id)
+  || lp_utf8(source_namespace)
+  || lp_utf8(occurrence_semantics_key)
+  || uint16_be(occurrence_semantics_version)
+  || uint32_be(octet_length(occurrence_semantic_bytes))
+  || occurrence_semantic_bytes
+)
+```
+
+`occurrence_semantic_bytes` son los bytes cerrados y versionados por
+`occurrence_semantics_key/version`; no incluyen el nombre o versión del
+manifest técnico. Cambiar su composición exige cambiar esa versión semántica.
+Un contrato `NONE` no calcula ninguno de los dos hashes.
+
+### 33.3 Estado de soporte y publicación
+
+La función controlada que abre un batch verifica server-side:
+
+1. un único `SourceContractKey` habilitado;
+2. reconocimiento determinista contra el descriptor sellado;
+3. nivel requerido por la operación;
+4. hashes de parser, recognition, encoding, mapping y normalizadores;
+5. estrategia occurrence aprobada;
+6. scope inicial derivado de fuente o `UNKNOWN`;
+7. expected versions vigentes.
+
+Un contrato `CUSTODIABLE` no crea canonical rows. Uno
+`CANONICALIZABLE` puede finalizar un snapshot canónico con filas
+`NOT_PROCESSABLE`, pero no publicar. Solo `PUBLISHABLE` llega a resolución y
+publicación. La aplicación no eleva el nivel ni sustituye `UNKNOWN`.
+
+### 33.4 Raw locator y decodificación
+
+Los locators futuros se serializan bajo `TIVM_CANONICAL_JSON_V1` mediante
+schemas cerrados:
+
+```json
+{"byte_length":456,"byte_start":123,"kind":"CSV_LOGICAL_RECORD_V1","logical_record_ordinal":8}
+```
+
+```json
+{"byte_length":456,"byte_start":123,"kind":"XML_ELEMENT_SLICE_V1","logical_record_ordinal":1,"record_selector":"/get_reports_response/report/results/result","source_element_id":{"state":"ABSENT"}}
+```
+
+Los enteros son no negativos, `byte_length > 0`, el rango debe estar contenido
+en el artifact y el slice recalculado debe reproducir `raw_record_sha256`.
+`source_element_id` no es occurrence ID. El terminador externo CSV queda fuera;
+los saltos quoted quedan dentro.
+
+El decoder opera por campo bajo una política versionada. Un fallo produce
+`SOURCE_TEXT_DECODING_INVALID`, estado `INVALID` y referencia raw. Se prohíbe
+fallback global. La función controlada deriva processability según la
+participación del campo; el caller no puede elegirla.
+
+### 33.5 Completitud y comparación histórica
+
+El descriptor de scope incluye, cuando la fuente los aporta, filtros, totals,
+paginación, ventana temporal, targets y versión. Sus bytes y hash quedan ligados
+al batch y al Snapshot. `UNKNOWN` usa un descriptor cerrado que declara la
+ausencia de prueba; no usa `NULL` ambiguo.
+
+La comparación histórica calcula `scope_comparable` server-side. Requiere dos
+estados `COMPLETE`, misma familia semántica y equivalencia exacta de los campos
+de alcance definidos por el contrato. Con `PARTIAL`, `UNKNOWN` o scopes no
+comparables:
+
+- se permiten señales positivas observadas;
+- se bloquean cierre, remediación o ausencia inferidos;
+- se emite un resultado calificado y auditable, nunca silencio.
+
+### 33.6 Cardinalidad source row–Finding–occurrence
+
+Se mantiene una canonical row/member por registro fuente. Antes de introducir
+una relación muchos-a-uno se exige un corpus publicable que demuestre la
+cardinalidad y cierre:
+
+- preimagen exacta de occurrence;
+- asociación de todas las rows y variantes de evidencia;
+- unión canónica de CVE sin incorporarlos a identidad;
+- orden y member bytes;
+- participación en roots y `snapshot_sha256`;
+- lifecycle, concurrencia, RLS/ACL y downgrade.
+
+El artifact Tenable no supera el primer requisito porque carece de occurrence.
+Sus 1 019 rows y 544 tuplas candidatas no autorizan a crear 544 occurrences.
+
+### 33.7 `source_extensions`
+
+Una futura versión del envelope incorpora `source_extensions` como objeto
+cerrado con `schema_key`, `schema_version` y valores tipados declarados. Los
+bytes inline participan en `canonical_envelope_sha256`; el objeto completo queda
+fuera de todas las preimágenes identitarias. El límite agregado se calcula
+dentro del ceiling de 1 MiB de §24, descontando el peor caso de los demás campos.
+No se fija otro número hasta publicar ese cálculo.
+
+Overflow inline produce referencia privada, `size_bytes` y SHA-256. Si falla la
+custodia, la row queda `NOT_PROCESSABLE`; no se trunca. Se requieren golden
+vectors con cero, uno y múltiples campos, Unicode, bytes inválidos,
+externalización y exceso no custodiable.
+
+### 33.8 Tenable CSV medido
+
+El contrato candidato Tenable debe fijar, como mínimo:
+
+| Tema | Decisión física obligatoria |
+| --- | --- |
+| Definition | authority aprobada + `Plugin ID`; no inferir `source_type` |
+| Asset | FQDN válido o `SOURCE_HOSTNAME` source-scoped; no inventar IP |
+| Port | token físico `0` → `NOT_APPLICABLE`; `1..65535` → `PRESENT` |
+| Protocol | conservar `tcp`, `udp` o `icmp` medido |
+| CVE | colección 0..64; la forma de una fila no cambia el modelo many-to-many |
+| Encoding | bytes raw + decoder por campo; tres daños no autorizan cp1252 global |
+| Occurrence | `NONE` para el CSV inspeccionado |
+| Publicación | bloqueada para sus 1 019 rows; no inventar fecha |
+| Completitud | `UNKNOWN` |
+
+Antes del binding se necesitan golden vectors del mismo export profile y una
+segunda muestra para separar campos opcionales/licenciados de marcadores
+estables.
+
+### 33.8.1 Qualys CSV sin trending medido
+
+El perfil de 28 columnas fija `occurrence_strategy=NONE`: carece de ID y de
+fecha de detección por resultado. `Launch Date` y la generación del reporte son
+metadata de scan/artifact y no pueden poblar occurrence. Sus 992 filas son no
+publicables y, cuando exista un contrato `CANONICALIZABLE`, se conservan como
+canonical rows `NOT_PROCESSABLE`. Habilitar una futura estrategia scan-level
+requiere otro contrato y otra `occurrence_semantics_key/version`, con scan ID,
+tiempo, pertenencia y estabilidad de reexportación demostrados.
+
+### 33.9 Matriz de resolución documental 2026-09-12
+
+| Hallazgo/decisión | Disposición | Norma | Implementación |
+| --- | --- | --- | --- |
+| `QUALYS-001` | PARCHEADO documentalmente | D2 §22.4 | descriptor por perfil pendiente |
+| `GB-002` | PARCHEADO documentalmente | D2 §22.3; D3 §33.5 | persistencia scope pendiente |
+| `GB-004` | PARCHEADO documentalmente | D2 §§22.4–22.5 | recognition/locator XML pendiente |
+| `TENABLE-001` | ABIERTO | D2 §22.10 confirma `NONE` | encontrar formato con occurrence o mantener no publicable |
+| `TENABLE-002` | GATE | D2 §22.10; D3 §33.6 | diseño muchos-a-uno diferido |
+| `TENABLE-003` | PARCHEADO documentalmente | D2 §§22.4–22.6 | recognition/decoder pendiente |
+| `TENABLE-004` | PARCHEADO documentalmente | D2 §§22.8, 22.10 | capacidades condicionales pendientes |
+| `TENABLE-005` | PARCHEADO documentalmente | D2 §22.9; D3 §33.8 | adapter y golden vectors pendientes |
+| `D1`–`D12` | RESUELTO ENTRE D2/D3/D4 | D2 §22; D3 §33; D4 §23 | ninguna programación autorizada |
+| `AUD-MS-001` | CERRADO por reauditoría externa | D2 §§4, 20.4 y 22.5; D3 §§13 y 33.4 | raw slice futuro único; `0032` intacta |
+| `AUD-MS-002` | PARCHEADO documentalmente; requiere reauditoría final | D2 §§11.6 y 22.7; D3 §§6.5, 21, 27.1 y 33.2 | pruebas V1 rotuladas; cambio técnico futuro conserva occurrence |
+| `AUD-MS-003` | PARCHEADO documentalmente; requiere reauditoría final | `FINDINGS.md` §§0, 1, 6, 7.7, 7.17 y 7.18 | cortes históricos marcados y estado vigente único |
+| `AUD-MS-004` | CERRADO por reauditoría externa | `FINDINGS.md` §§0 y 6 | clave cualificada por familia y alias explícitos |
+| `AUD-MS-005` | PARCHEADO documentalmente; requiere reauditoría final | D2 §§13.2 y 19; D3 §§4.2, 29 y 30; D4 §§6, 21 y 23 | descriptor imposible solo histórico; perfiles reales separados |
+| `AUD-MS-006` | CERRADO por reauditoría externa | D2 §§22.10 y 22.12; D3 §33.8.1 | Qualys sin trending fija `NONE` |
+| `AUD-MS-007` | CERRADO por reauditoría externa | `FINDINGS.md` §§7.17 y 7.18 | `tools/` queda evidencia histórica fuera de Git |
+
+Los cuatro cierres proceden de la reauditoría externa sustantiva del
+2026-09-12, SHA-256
+`2f2612c97cd93a5477d4e478b2de06229983e37b97a3bafdde97efa2611cbdc0`;
+no son autocierres de este parche. `PARCHEADO documentalmente` significa
+corrección aplicada y pendiente de reauditoría final independiente; no equivale
+a `CERRADO` ni a conformidad física.
+
+### 33.10 Gates de implementación y aceptación
+
+Antes de programar un adapter nuevo o completo:
+
+1. dos muestras selladas del mismo perfil y, cuando exista, CSV/XML del mismo
+   evento;
+2. descriptor de reconocimiento sin cero ni múltiples candidatos;
+3. raw slices reproducibles con multiline, terminadores y XML complejo;
+4. decoder con daño localizado y sin corrupción de texto válido;
+5. sentinelas, selectores y extensiones con golden vectors;
+6. replay del mismo artifact sin crecimiento;
+7. reexport del mismo scan y scan posterior;
+8. prueba de scope/completitud e inferencias negativas;
+9. revisión de límites, locks, RLS/ACL y downgrade;
+10. reauditoría documental externa antes de modificar código.
+
+No se reanuda `0032`, no se crean bindings productivos y no se declara soporte
+de Tenable XML/.nessus, Qualys XML ni Greenbone CSV sin artifacts medidos.
