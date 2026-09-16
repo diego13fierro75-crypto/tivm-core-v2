@@ -7,6 +7,7 @@ from unittest.mock import patch
 from fastapi.exceptions import RequestValidationError
 from starlette.requests import Request
 
+from tivm_core.db.schema_contract import SCHEMA_CONTRACT_ID, SchemaResult, SchemaStatus
 from tivm_core.main import app, health, readiness, request_validation_error_handler
 
 
@@ -19,33 +20,41 @@ def test_health_returns_service_status() -> None:
 
 
 def test_health_does_not_check_database() -> None:
-    with patch("tivm_core.main.database_is_ready") as database_check:
+    with patch("tivm_core.db.schema_contract.get_schema_contract_result") as database_check:
         response = health()
 
     assert response["status"] == "ok"
     database_check.assert_not_called()
 
 
-def test_readiness_returns_503_without_database_details() -> None:
-    with patch("tivm_core.main.database_is_ready", return_value=False):
+def test_readiness_returns_503_for_incompatible_contract() -> None:
+    result = SchemaResult(SchemaStatus.SCHEMA_CONTRACT_INCOMPATIBLE)
+    with patch("tivm_core.db.schema_contract.get_schema_contract_result", return_value=result):
         response = readiness()
 
     assert response.status_code == 503
     assert json.loads(response.body) == {
         "status": "unavailable",
         "service": "tivm-core-v2",
+        "code": "SCHEMA_CONTRACT_INCOMPATIBLE",
+        "schema_contract": SCHEMA_CONTRACT_ID,
+        "issues": [],
     }
     assert b"database" not in response.body.lower()
 
 
-def test_readiness_returns_ready_when_database_responds() -> None:
-    with patch("tivm_core.main.database_is_ready", return_value=True):
+def test_readiness_returns_ready_for_compatible_contract() -> None:
+    result = SchemaResult(SchemaStatus.COMPATIBLE)
+    with patch("tivm_core.db.schema_contract.get_schema_contract_result", return_value=result):
         response = readiness()
 
     assert response.status_code == 200
     assert json.loads(response.body) == {
         "status": "ready",
         "service": "tivm-core-v2",
+        "code": "COMPATIBLE",
+        "schema_contract": SCHEMA_CONTRACT_ID,
+        "issues": [],
     }
 
 
@@ -73,7 +82,8 @@ def test_existing_api_urls_are_preserved() -> None:
 
 
 def test_health_responses_do_not_expose_secrets() -> None:
-    with patch("tivm_core.main.database_is_ready", return_value=False):
+    result = SchemaResult(SchemaStatus.DATABASE_UNAVAILABLE)
+    with patch("tivm_core.db.schema_contract.get_schema_contract_result", return_value=result):
         payloads = [health(), json.loads(readiness().body)]
 
     serialized = json.dumps(payloads).lower()

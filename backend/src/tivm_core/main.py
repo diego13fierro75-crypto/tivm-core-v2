@@ -5,7 +5,9 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
-from tivm_core.db.health import database_is_ready
+from tivm_core.db import schema_contract
+from tivm_core.db.schema_contract import SchemaStatus
+from tivm_core.db.schema_guard import SchemaContractGuardMiddleware
 from tivm_core.modules.asset_identity.http_assets import router as asset_router
 from tivm_core.modules.iam.http_auth import (
     NO_STORE_HEADERS,
@@ -30,6 +32,7 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 app.add_middleware(SlidingSessionTouchMiddleware)
+app.add_middleware(SchemaContractGuardMiddleware)
 app.state.session_touch = _touch
 app.include_router(iam_auth_router)
 app.include_router(iam_tenant_router)
@@ -93,10 +96,9 @@ def health() -> dict[str, str]:
 
 @app.get("/ready", tags=["system"])
 def readiness() -> JSONResponse:
-    """Comprueba que la aplicación puede consultar PostgreSQL."""
-    if not database_is_ready():
-        return JSONResponse(
-            status_code=503,
-            content={"status": "unavailable", "service": "tivm-core-v2"},
-        )
-    return JSONResponse(content={"status": "ready", "service": "tivm-core-v2"})
+    """Comprueba el contrato físico observable por el rol de aplicación."""
+    result = schema_contract.get_schema_contract_result()
+    return JSONResponse(
+        status_code=200 if result.status == SchemaStatus.COMPATIBLE else 503,
+        content=result.payload(),
+    )
