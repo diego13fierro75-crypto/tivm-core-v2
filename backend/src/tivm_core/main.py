@@ -1,5 +1,8 @@
 """Punto de entrada ASGI de VulnPlatform — Core v2."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -23,6 +26,14 @@ from tivm_core.modules.ingestion.http_imports import router as import_router
 from tivm_core.modules.source_management.http_sources import router as source_router
 from tivm_core.modules.vulnerability_management.http_findings import router as finding_router
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Calcula el contrato físico antes de atender tráfico; no ejecuta DDL."""
+    schema_contract.get_schema_contract_result(refresh=True)
+    yield
+
+
 app = FastAPI(
     title="VulnPlatform",
     description="VulnPlatform sobre arquitectura Core v2",
@@ -30,6 +41,7 @@ app = FastAPI(
     docs_url="/api/docs",
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
+    lifespan=lifespan,
 )
 app.add_middleware(SlidingSessionTouchMiddleware)
 app.add_middleware(SchemaContractGuardMiddleware)
@@ -97,7 +109,7 @@ def health() -> dict[str, str]:
 @app.get("/ready", tags=["system"])
 def readiness() -> JSONResponse:
     """Comprueba el contrato físico observable por el rol de aplicación."""
-    result = schema_contract.get_schema_contract_result()
+    result = schema_contract.get_schema_contract_result(refresh=True)
     return JSONResponse(
         status_code=200 if result.status == SchemaStatus.COMPATIBLE else 503,
         content=result.payload(),

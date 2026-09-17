@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from tivm_core.db import schema_contract
 from tivm_core.db.schema_contract import SchemaStatus
 
-_PUBLIC_PATHS = frozenset({"/health", "/ready", "/api/docs", "/api/redoc", "/api/openapi.json"})
+_PUBLIC_PATHS = frozenset({"/health", "/ready"})
 
 
 class SchemaContractGuardMiddleware:
