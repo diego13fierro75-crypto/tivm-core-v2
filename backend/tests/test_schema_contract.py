@@ -206,6 +206,18 @@ def test_cached_result_requires_explicit_readiness_refresh() -> None:
     schema_contract._cached_result = None
 
 
+def test_lifespan_forces_startup_probe() -> None:
+    from tivm_core.main import app, lifespan
+
+    async def exercise() -> None:
+        async with lifespan(app):
+            pass
+
+    with patch("tivm_core.db.schema_contract.get_schema_contract_result") as probe:
+        asyncio.run(exercise())
+    probe.assert_called_once_with(refresh=True)
+
+
 def test_actual_app_blocks_representative_router_paths() -> None:
     from tivm_core.main import app
 
