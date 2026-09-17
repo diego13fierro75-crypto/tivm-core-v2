@@ -12,11 +12,12 @@ colisiona. Nadie reasigna, renumera ni reordena identificadores en un informe.
 | Fundamento | `20260829_0032`, congelado en `a44bc84a9d8ce975882f1269bffba8394f086649` |
 | Documentos normativos vigentes | D1 `2c08291ddff84b7dcc93f94fd34a362f1f3b04f2c77222365bc4fd27c2f1f2fa`; D2 `1460cf2e3d6266a3eae58667ef6f98544660fec51317649d63f9e90345c20bab`; D3 `fe27d01da0e63ed4a55bcdb9cd6a486ac3dd05165e7471933c26d75de2d02904`; D4 `96595934f5829010c3f59221791788ef818243c24165da5cf5f138689c0c32c9` |
 | Última actualización | 2026-09-16 |
-| Abiertos | 18 (`V1-003`, `NOTE-1`…`NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`, `D-8`, `CORPUS-001`, `CORPUS-003`, `CORPUS-004`, `CORPUS-005`, `CORPUS-008`, `QUALYS-002`, `QUALYS-003`, `QUALYS-005`, `GB-001`, `TENABLE-001`) |
+| Abiertos | 17 (`V1-003`, `NOTE-1`…`NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`, `CORPUS-001`, `CORPUS-003`, `CORPUS-004`, `CORPUS-005`, `CORPUS-008`, `QUALYS-002`, `QUALYS-003`, `QUALYS-005`, `GB-001`, `TENABLE-001`) |
 | Parcheados | 6 (`QUALYS-001`, `GB-002`, `GB-004`, `TENABLE-003`, `TENABLE-004`, `TENABLE-005`) |
 | Parked | 2 (`TIMESTAMP-CALENDAR-001`; `CORPUS-009` — perímetro del control diferencial) |
 | Cerrados en revisiones independientes | 10 (`CORPUS-002`, `CORPUS-006`, `CORPUS-007`, `AUD-MS-001`, `AUD-MS-002`, `AUD-MS-003`, `AUD-MS-004`, `AUD-MS-005`, `AUD-MS-006`, `AUD-MS-007`) |
-| Bloqueantes | 4 — `QUALYS-001` y `GB-004` permanecen bloqueantes hasta reauditar su parche documental; `TENABLE-001` bloquea la publicación del CSV Tenable inspeccionado; `D-8` bloquea declarar soportada la combinación de `HEAD` con PostgreSQL `0029` |
+| Cerrados por validación técnica controlada | 1 (`D-8`) |
+| Bloqueantes | 3 — `QUALYS-001` y `GB-004` permanecen bloqueantes hasta reauditar su parche documental; `TENABLE-001` bloquea la publicación del CSV Tenable inspeccionado |
 | Gates | 25 (`M-17`, `REAUDIT-002`, `REAUDIT-003`, `GATE-PG-FASE-B`, `GATE-D3-29-01`…`-10`, `F-1`…`F-9`, `GB-003`, `TENABLE-002`) |
 | Ciclo documental multiescáner | **CERRADO** — `AUD-MS-005 FINAL RE-AUDIT PASSED`; no queda otra ronda documental requerida antes de evidencia operativa |
 | Expediente | `/home/dfierro/audits/tivm-core-v2/2026-09-02-ingestion-0032-verifier/` |
@@ -100,7 +101,7 @@ seis entradas debe usar la clave cualificada; no se crean aliases implícitos.
 | `OBS-1` | OBSERVACIÓN | ABIERTO | Informe de parche PostgreSQL | Imprecisión en el informe de Codex sobre el límite inline: atribuye a un conteo de caracteres el rechazo de un payload de 4096 caracteres, cuando la causa real es que el JSON canónico mide 4107 bytes frente al límite agregado de 4096 B UTF-8. La implementación es conforme; la redacción induce a error | `claude-postgresql-execution-rereview-20260905.md` §14 |
 | `OBS-2` | OBSERVACIÓN | ABIERTO | Informe de parche PostgreSQL | Cobertura incompleta del informe de Codex sobre `D-4`: describe dos `array_agg(DISTINCT …)` inválidos, pero la corrección se aplica en **tres** sitios (`cve_ids`, `selected_values` y `basis_codes`). Los tres se verificaron correctos; sin impacto en la implementación | Ídem |
 | `D-7 (0904)` | OBSERVACIÓN | ABIERTO | Suite de integración | La suite de integración no es idempotente: ejecutada dos veces sobre la misma base migrada los resultados cambian (`3 failed, 5 passed` → `1 failed, 4 passed, 3 errors`). Requiere base recién migrada por ejecución. **Colisión de identificador documentada:** este `D-7` no es el `D-7` de §3.3 — ver §6 | `claude-implementation-rereview-20260904.md` §D-7 |
-| `D-8` | **MAJOR** | **ABIERTO** | Compatibilidad aplicación ↔ PostgreSQL / readiness | **`PIPELINE_VERSION_MISMATCH`.** PostgreSQL permanece en `20260824_0029`, mientras `HEAD` contiene modelos de `20260829_0032`. El listado ejecuta `sa.select(Finding)` y proyecta columnas de identidad inexistentes en `0029`; el enriquecimiento mediante `sa.select(AssetIdentifier)` exige también `source_instance_id`, `identifier_namespace`, `normalizer_key`, `normalizer_version` e `identity_strength`. El resumen funcionaba porque reducía la proyección a columnas compatibles; el listado paginado devolvía HTTP 503 antes de serializar. `sort=last_observed_desc` no fue la causa. El backend del commit `689c4acb8fdb9e80b7def087e1e1d877a4f124fb`, cuyo árbol termina en `0029`, devolvió 596 accionables, 291 informativos, 0 en cuarentena y Activos accesible; los listados y detalles funcionaron en la interfaz. Esa ejecución temporal demuestra compatibilidad del pipeline existente, pero no es solución definitiva. `/ready=200` en el backend incompatible no detectó el desfase. Permanece abierto hasta definir y probar la matriz soportada aplicación↔revisión PostgreSQL, el fallo de arranque o readiness ante revisión incompatible y una regresión HTTP que cubra listados completos y enriquecimiento | Diagnóstico controlado read-only 2026-09-16; `UndefinedColumn: findings.definition_identity_version`; `UndefinedColumn: asset_identifiers.source_instance_id`; resultado `0029_COMPATIBLE_BACKEND_CONFIRMED`; candidato `689c4acb8fdb9e80b7def087e1e1d877a4f124fb`; revisión real `20260824_0029` |
+| `D-8` | **MAJOR** | **CERRADO** | Compatibilidad aplicación ↔ PostgreSQL / readiness | **`PIPELINE_VERSION_MISMATCH`.** La causa original queda preservada: PostgreSQL `20260824_0029` no contenía columnas que los modelos `0032` proyectaban; el resumen reducido funcionaba y los listados completos fallaban antes de serializar. Se adopta modo no preparado con guard global y dos contratos físicos inequívocos. `main` exige `TIVM_SCHEMA_CONTRACT_0032_V1`; la línea `stabilize/0029-operational-baseline` exige `TIVM_SCHEMA_CONTRACT_0029_V1`. El cierre técnico no aplica `0032`, no equipara el contrato físico con Alembic y no declara persistente la instancia temporal de validación | Cierre técnico controlado 2026-09-16, detalle bajo esta tabla; `main` `4b791803caaa9615fb4c87961e0a3ca67880fba4`; línea `0029` `954fc1a6b9826e54c753c10850823bfa7c5c9e96`; confirmación manual de los ocho resultados; preflight Alembic de operador `0029 → PASS`, `main/0032 → BLOCK` |
 | `CORPUS-001` | MINOR | ABIERTO | Corpus V2 Fase A | Once vectores estructuralmente vacuos: su comprobación no alcanza el oracle ni ningún valor derivado de `scene.derive()`, de modo que no pueden fallar ante un defecto del oracle, de la implementación o de los documentos normativos — `CLS-002`, `ISSUE-011`, `ISSUE-012`, `LIM-011`…`LIM-015`, `ORD-005`, `REPATCH-001-D` y `SCHEMA-005`. Las cuatro corrupciones del dato base (allowlist con un código inventado, allowlist sin un código real de D2 §21.3.1, `NEVER_BASIS` fabricada y literales de `ORD-005` sustituidos) conservaron `CORPUS COMPLETE` con cero fallos | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-001`» y §20.1; evidencias `area-03-matrix/02`…`05` |
 | `CORPUS-002` | MINOR | **CERRADO** | Corpus V2 Fase A / `run_corpus.py` | La denylist de seis cadenas fue sustituida por tipado en el productor (`framework.PathField`), gramática léxica portable de 15 reglas (`corpus/portable_path.py`) y contención contra raíz autorizada. Verificado de forma independiente: gramática **49/49** contra un oracle propio, contención **13/13** reconstruida con `realpath`+`commonpath`, NFC y NFD como cadenas distintas sin reescritura, los 15 bypasses rechazados. Su cierre estaba condicionado a `CORPUS-007`, ahora resuelto. **Decisión del propietario 2026-09-09** | Reauditoría limitada `2026-09-07-corpus-002-limited-reaudit/` 37/37 OK; reauditoría independiente 2026-09-09 §9 regresión dirigida |
 | `CORPUS-003` | MINOR | ABIERTO | Corpus V2 Fase A / `cases_meta.py` | La búsqueda negativa de la cláusula calendárica en el vector `TIMESTAMP-CALENDAR-001` registra evidencia byte-idéntica (digest `5e93df00…`) haya leído D2 y D3 (264 KB) o ningún documento: `_normative_documents()` filtra con `if path.is_file()` y devuelve `{}`, con lo que el vector pasa afirmando la negativa sin haber abierto los documentos. El otro `REQUIRES_FROZEN_TREE`, `V1-003`, sí registra `PRODUCT_TREE_UNAVAILABLE`. **No cambia ni resuelve la ambigüedad normativa**, que permanece `PARKED`; el hecho de fondo se reprodujo de forma independiente con cero coincidencias | Informe de reauditoría `REAUDIT-CORPUS-V2-FASE-A.md` (SHA-256 `f3255cc235b565b5cbfc97a170d9826579ad407030d941cb0770bfda7fc20dd2`) §4 «`CORPUS-003`» y §20.1; evidencias `area-10-timestamp-calendar/03`, `04` |
@@ -133,6 +134,105 @@ seis entradas debe usar la clave cualificada; no se crean aliases implícitos.
 | `AUD-MS-006` | **MAJOR** | **CERRADO** | D2/D3 / Qualys sin trending | El perfil sin trending fija `occurrence_strategy=NONE`, no usa `Launch Date` ni fecha de reporte y no publica sus 992 rows; cierre confirmado externamente | Reauditoría sustantiva independiente 2026-09-12, `/home/dfierro/audits/tivm-core-v2/external-multiscanner-document-reaudit-20260912/tivm-multiscanner-document-reaudit-substantive-20260912.md`, SHA-256 `2f2612c97cd93a5477d4e478b2de06229983e37b97a3bafdde97efa2611cbdc0`, §6.6 |
 | `AUD-MS-007` | MINOR | **CERRADO** | `tools/` / evidencia histórica | El árbol untracked queda fuera de Git y se clasifica como evidencia histórica de `0032`, no como prueba multiescáner actual; cierre confirmado externamente | Reauditoría sustantiva independiente 2026-09-12, `/home/dfierro/audits/tivm-core-v2/external-multiscanner-document-reaudit-20260912/tivm-multiscanner-document-reaudit-substantive-20260912.md`, SHA-256 `2f2612c97cd93a5477d4e478b2de06229983e37b97a3bafdde97efa2611cbdc0`, §6.7 |
 | `TIMESTAMP-CALENDAR-001` | — | PARKED | Corpus V2 / D2 | Python acepta `2026-02-30T23:59:58` como `PRESENT`. D2 §20.3 define solo el patrón léxico; §5 y §13.3 sugieren validez calendárica. Dos lecturas conformes | `phase_a/evidence/timestamp-calendar-001.json`; `tools/tivm_conformance_corpus_v2/FINAL-REPORT.md` §14.1. **Límite de esa evidencia:** ver `CORPUS-003` — la búsqueda negativa del vector homónimo registra el mismo resultado aunque no haya leído D2 ni D3 |
+
+### `D-8` — cierre técnico controlado de compatibilidad
+
+**Política adoptada.** TIVM usa modo no preparado. `/health` conserva liveness y
+responde 200. En cada arranque se ejecuta un probe de metadatos de solo lectura; cada
+`/ready` fuerza un probe nuevo. El último resultado queda cacheado para que las rutas de
+negocio no ejecuten reflexión en cada petición. Solo `/health` y `/ready` integran la
+allowlist durante una incompatibilidad; autenticación, rutas tenant, negocio, OpenAPI y
+documentación quedan bloqueadas antes de ejecutar dependencias o consultas del dominio.
+Una recuperación de PostgreSQL o una transición de incompatible a compatible exige un
+nuevo probe mediante `/ready` o un nuevo arranque; el valor cacheado por sí solo nunca
+habilita el servicio.
+
+El probe usa únicamente `information_schema.columns` y `pg_catalog`, con relaciones
+completamente cualificadas, parámetros enlazados, transacción `READ ONLY`,
+`statement_timeout = 2s` y `lock_timeout = 1s`. Distingue
+`DATABASE_UNAVAILABLE`, `SCHEMA_METADATA_UNAVAILABLE` —incluidos timeout y permisos—,
+`SCHEMA_CONTRACT_INCOMPATIBLE` y `COMPATIBLE`. Sus respuestas contienen solo códigos
+estables, el identificador del contrato y nombres contractuales conocidos; no incluyen
+DSN, credenciales ni trazas.
+
+**Alcance físico.** Ambos contratos cubren todos los campos mapeados de las entidades
+que alimentan Accionables, Informativos, Cuarentena y Activos:
+`finding.findings`, `finding.finding_references`, `detection.observations`,
+`asset.assets`, `asset.asset_identifiers`, `source.source_instances`,
+`source.source_systems`, `ingestion.import_batches`,
+`ingestion.ingestion_artifacts` e `ingestion.staging_records`. El contrato `0032`
+requiere 240 columnas mapeadas y `ingestion.technical_snapshots_v2`. El contrato `0029`
+requiere sus 211 columnas mapeadas y rechaza 29 columnas marcadoras posteriores, además
+de `source.intelligence_source_configs`, `iam.principal_platform_capabilities` e
+`ingestion.technical_snapshots_v2`. Las pruebas anclan schema, tabla, columna, tipo y
+nullabilidad de modelos y marcadores críticos mediante manifests programáticos; fallan
+ante drift no acompañado por revisión explícita del contrato.
+
+**Separación de Alembic.** El backend no consulta `public.alembic_version`, no recibe
+credenciales migradoras y no afirma conocer la revisión Alembic. Antes de activar una
+línea, un operador o migrator autorizado debe comparar en una transacción de solo lectura
+la revisión exacta esperada con la observada y bloquear la activación si difieren. Este
+preflight y el contrato runtime son controles complementarios y no equivalentes. El
+2026-09-17T02:28:42Z se observaron estos resultados:
+
+| Línea | Commit | Alembic esperado | Alembic observado | Resultado |
+| --- | --- | --- | --- | --- |
+| `main` | `4b791803caaa9615fb4c87961e0a3ca67880fba4` | `20260829_0032` | `20260824_0029` | `BLOCK` |
+| `stabilize/0029-operational-baseline` | `954fc1a6b9826e54c753c10850823bfa7c5c9e96` | `20260824_0029` | `20260824_0029` | `PASS` |
+
+**Implementación y pruebas.** `main` contiene los commits `2268afc`, `34636e0` y
+`4b79180`; la línea 0029 deriva exactamente de `689c4acb8fdb9e80b7def087e1e1d877a4f124fb`
+y contiene `c88a570`, `ab70a38` y `954fc1a`. En `main`, 28 pruebas enfocadas pasaron;
+en la línea 0029, 54 pruebas enfocadas pasaron. Ruff check y format check pasaron sobre
+los archivos modificados. Las pruebas cubren contrato compatible, tabla y columna
+ausentes, tipo y nullabilidad incompatibles, marcador prohibido, metadatos invisibles,
+timeout, permiso denegado, base no disponible, saneamiento, probe de arranque,
+revalidación de readiness, liveness, guard previo al handler, ausencia de bypass en
+routers representativos y ausencia de acceso a `public.alembic_version`.
+
+Contra PostgreSQL real `0029`, `main` devolvió `/health=200`, `/ready=503` con
+`TIVM_SCHEMA_CONTRACT_0032_V1 = SCHEMA_CONTRACT_INCOMPATIBLE` y 30 diferencias
+sanitizadas —29 columnas y una tabla ausentes—. `/auth/me`, Findings y `/api/docs`
+devolvieron el mismo 503 antes de ejecutar negocio. La línea 0029 devolvió
+`TIVM_SCHEMA_CONTRACT_0029_V1 = COMPATIBLE`, `/health=200`, `/ready=200` y
+`/auth/me=401` sin sesión. Este resultado confirma y conserva la evidencia histórica
+`0029_COMPATIBLE_BACKEND_CONFIRMED`.
+
+**Regresión read-only y validación manual.** Las consultas de servicios se ejecutaron
+con el rol real de aplicación, RLS tenant, `BEGIN READ ONLY`, timeout y rollback. Tenable
+Final produjo 596 accionables, primera y segunda página de 50 con
+`sort=last_observed_desc`, 291 informativos, 0 en cuarentena y 3 activos. Greenbone Final
+produjo 194 accionables, primera y segunda página de 50, 0 informativos, 0 en cuarentena
+y 2 activos. También completaron identificadores, métricas, referencias, fuentes,
+exposiciones, plugins y serialización, sin HTTP 503. El usuario confirmó visualmente el
+2026-09-16 los ocho resultados en Accionables, Informativos, Cuarentena y Activos para
+ambos tenants.
+
+**Proceso observado.** Durante la validación, el backend temporal ejecutó el commit
+`954fc1a` en `127.0.0.1:8100`, PID `111794`, con CWD
+`/home/dfierro/projects/tivm-core-v2-worktrees/0029-operational`, mediante el entorno
+virtual existente y el comando reproducible
+`/home/dfierro/projects/tivm-core-v2/.venv/bin/python -m uvicorn tivm_d8_readonly_app:app --app-dir /tmp --host 127.0.0.1 --port 8100`.
+El launcher privado `/tmp/tivm_d8_readonly_app.py`, SHA-256
+`c967f2c6f737e08c1b14474a5355ec947f29dbea81eaf0789cabacf221fb166f`, sustituye solo
+el touch deslizante de sesión por un no-op para que la validación GET no escriba en
+PostgreSQL. El log privado `/tmp/tivm-d8-0029-readonly-8100.log` quedó en modo 600,
+sin errores ni HTTP 503. El frontend respondió 200 en 5174. Esta es una validación
+temporal dependiente de la sesión interactiva; no se declara un servicio persistente ni
+se crea un mecanismo de despliegue.
+
+**Rollback reproducible.** Detener únicamente el PID del backend temporal; desde el
+worktree 0029 limpio, cargar la configuración por el mecanismo normal sin mostrarla y
+arrancar `tivm_core.main:app` con el mismo entorno virtual, host y puerto. Después se
+verifican `/health=200`, `/ready=200`, `/auth/me=401` sin sesión y el frontend 5174.
+La copia privada `/tmp/tivm-core-v2-0029.iQQK15` y los logs se conservan. No se ejecutó
+el rollback porque la validación pasó.
+
+El cierre de `D-8` no cierra la validación operativa Tenable, no aprueba ni aplica
+`0032`, no declara producción lista y no inicia la prueba vertical. Quedan como
+operaciones controladas independientes: revisar y hacer push de los commits locales,
+retirar la instancia temporal, autorizar la limpieza de copias y logs, y decidir la
+disposición final de `tools/`.
 
 ### `CORPUS-009` — perímetro exacto del control diferencial
 
@@ -1394,7 +1494,7 @@ Este cierre distingue tres planos:
 | Plano | Estado vigente | Alcance |
 | --- | --- | --- |
 | Parche normativo y ciclo documental multiescáner | **CERRADO** | D2, D3 y D4 tienen disposición documental suficiente; los siete `AUD-MS-*` están cerrados por evidencia independiente |
-| Implementación y operación | **ABIERTO** | `D-8` (`PIPELINE_VERSION_MISMATCH`), readiness de revisión, validación operativa Tenable, implementación y conformidad real de `0032`, Snapshot V2 y todos los gates preproducción |
+| Implementación y operación | **PARCIAL** | `D-8` (`PIPELINE_VERSION_MISMATCH`) está cerrado técnicamente; permanecen abiertos la validación operativa Tenable, la implementación y conformidad real de `0032`, Snapshot V2 y todos los gates preproducción |
 | Capacidades posteriores al baseline inmediato | **DIFERIDO** | reglas universales, resolver exacto, drift, Machine Learning, adapters y manifests productivos por perfil, y decisión condicionada de dividir `0032` |
 
 Permanecen expresamente sin satisfacer: el verificador offline independiente,
