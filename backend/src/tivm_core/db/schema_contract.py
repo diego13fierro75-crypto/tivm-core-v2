@@ -1,5 +1,7 @@
 """Contrato físico observable con el rol de aplicación, independiente de Alembic."""
 
+import hashlib
+import json
 from dataclasses import dataclass
 from enum import StrEnum
 from threading import Lock
@@ -27,6 +29,7 @@ from tivm_core.modules.source_management.models import SourceInstance, SourceSys
 from tivm_core.modules.vulnerability_management.models import Finding, FindingReference, Observation
 
 SCHEMA_CONTRACT_ID = "TIVM_SCHEMA_CONTRACT_0032_V1"
+EXPECTED_MODEL_METADATA_SHA256 = "ccc9c10fdd6a6b50da747e9b270d9a5b44967edcb9f46dec660b4cb96e5ffb74"
 
 
 class SchemaStatus(StrEnum):
@@ -103,9 +106,32 @@ def _postgres_type(column_type: object) -> str:
     raise TypeError(f"Unsupported mapped PostgreSQL type: {type(column_type).__name__}")
 
 
+def model_metadata_sha256() -> str:
+    """Ancla schema, tabla, columna, tipo y nullabilidad de modelos críticos."""
+    signature = sorted(
+        (
+            model.__table__.schema,
+            model.__table__.name,
+            column.name,
+            _postgres_type(column.type),
+            column.nullable,
+        )
+        for model in RELEVANT_MODELS
+        for column in model.__table__.columns
+    )
+    return hashlib.sha256(json.dumps(signature, separators=(",", ":")).encode()).hexdigest()
+
+
 REQUIRED_COLUMNS = {
     (model.__table__.schema, model.__table__.name): {
-        column.name: _postgres_type(column.type) for column in model.__table__.columns
+        column.name: (
+            _postgres_type(column.type),
+            False
+            if (model.__table__.schema, model.__table__.name, column.name)
+            == ("finding", "findings", "deduplication_version")
+            else column.nullable,
+        )
+        for column in model.__table__.columns
     }
     for model in RELEVANT_MODELS
 }
@@ -115,11 +141,11 @@ FORBIDDEN_TABLES: frozenset[tuple[str, str]] = frozenset()
 SCHEMAS = tuple(sorted({schema for schema, _ in REQUIRED_TABLES | FORBIDDEN_TABLES}))
 
 _INFORMATION_SCHEMA_QUERY = text(
-    "SELECT table_schema, table_name, column_name, udt_name "
+    "SELECT table_schema, table_name, column_name, udt_name, is_nullable = 'YES' "
     "FROM information_schema.columns WHERE table_schema = ANY(:schemas)"
 )
 _CATALOG_QUERY = text(
-    "SELECT n.nspname, c.relname, a.attname, t.typname "
+    "SELECT n.nspname, c.relname, a.attname, t.typname, NOT a.attnotnull "
     "FROM pg_catalog.pg_namespace n "
     "JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid "
     "JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid "
@@ -130,12 +156,12 @@ _CATALOG_QUERY = text(
 
 
 def evaluate_metadata(
-    visible_rows: list[tuple[str, str, str, str]],
-    catalog_rows: list[tuple[str, str, str, str]],
+    visible_rows: list[tuple[str, str, str, str, bool]],
+    catalog_rows: list[tuple[str, str, str, str, bool]],
 ) -> SchemaResult:
     """Compara metadatos visibles con el contrato sin leer filas de negocio."""
-    visible = {(s, t, c): typ for s, t, c, typ in visible_rows}
-    catalog = {(s, t, c): typ for s, t, c, typ in catalog_rows}
+    visible = {(s, t, c): (typ, nullable) for s, t, c, typ, nullable in visible_rows}
+    catalog = {(s, t, c): (typ, nullable) for s, t, c, typ, nullable in catalog_rows}
     catalog_tables = {(s, t) for s, t, _ in catalog}
     issues: list[SchemaIssue] = []
     metadata_hidden = False
@@ -148,14 +174,16 @@ def evaluate_metadata(
         if not any((s, t) == (schema, table) for s, t, _ in visible):
             metadata_hidden = True
             continue
-        for column, expected_type in REQUIRED_COLUMNS.get((schema, table), {}).items():
+        for column, expected in REQUIRED_COLUMNS.get((schema, table), {}).items():
             key = (schema, table, column)
             if key not in catalog:
                 issues.append(SchemaIssue("MISSING_COLUMN", relation, column))
             elif key not in visible:
                 metadata_hidden = True
-            elif visible[key] != expected_type or catalog[key] != expected_type:
+            elif visible[key][0] != expected[0] or catalog[key][0] != expected[0]:
                 issues.append(SchemaIssue("INCOMPATIBLE_TYPE", relation, column))
+            elif visible[key][1] != expected[1] or catalog[key][1] != expected[1]:
+                issues.append(SchemaIssue("INCOMPATIBLE_NULLABILITY", relation, column))
 
     for schema, table, column in sorted(FORBIDDEN_COLUMNS):
         if (schema, table, column) in catalog:
@@ -164,10 +192,13 @@ def evaluate_metadata(
         if (schema, table) in catalog_tables:
             issues.append(SchemaIssue("FORBIDDEN_MARKER_PRESENT", f"{schema}.{table}"))
 
+    if metadata_hidden:
+        return SchemaResult(
+            SchemaStatus.SCHEMA_METADATA_UNAVAILABLE,
+            (SchemaIssue("METADATA_NOT_VISIBLE", "schema_metadata"),),
+        )
     if issues:
         return SchemaResult(SchemaStatus.SCHEMA_CONTRACT_INCOMPATIBLE, tuple(issues))
-    if metadata_hidden:
-        return SchemaResult(SchemaStatus.SCHEMA_METADATA_UNAVAILABLE)
     return SchemaResult(SchemaStatus.COMPATIBLE)
 
 
@@ -177,14 +208,32 @@ def inspect_schema_contract(engine: Engine | None = None) -> SchemaResult:
         selected_engine = engine if engine is not None else get_app_engine()
         with selected_engine.connect() as connection, connection.begin():
             connection.execute(text("SET TRANSACTION READ ONLY"))
+            connection.execute(text("SET LOCAL statement_timeout = '2s'"))
+            connection.execute(text("SET LOCAL lock_timeout = '1s'"))
             visible = connection.execute(
                 _INFORMATION_SCHEMA_QUERY, {"schemas": list(SCHEMAS)}
             ).all()
             catalog = connection.execute(_CATALOG_QUERY, {"schemas": list(SCHEMAS)}).all()
-    except OperationalError:
+    except SQLAlchemyError as exc:
+        sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+        if sqlstate == "57014":
+            return SchemaResult(
+                SchemaStatus.SCHEMA_METADATA_UNAVAILABLE,
+                (SchemaIssue("METADATA_TIMEOUT", "schema_metadata"),),
+            )
+        if sqlstate == "42501":
+            return SchemaResult(
+                SchemaStatus.SCHEMA_METADATA_UNAVAILABLE,
+                (SchemaIssue("METADATA_PERMISSION_DENIED", "schema_metadata"),),
+            )
+        if isinstance(exc, OperationalError) or (sqlstate and sqlstate.startswith("08")):
+            return SchemaResult(SchemaStatus.DATABASE_UNAVAILABLE)
+        return SchemaResult(
+            SchemaStatus.SCHEMA_METADATA_UNAVAILABLE,
+            (SchemaIssue("METADATA_QUERY_FAILED", "schema_metadata"),),
+        )
+    except ValueError:
         return SchemaResult(SchemaStatus.DATABASE_UNAVAILABLE)
-    except (SQLAlchemyError, ValueError):
-        return SchemaResult(SchemaStatus.SCHEMA_METADATA_UNAVAILABLE)
     return evaluate_metadata(visible, catalog)
 
 
@@ -192,16 +241,10 @@ _cached_result: SchemaResult | None = None
 _cache_lock = Lock()
 
 
-def get_schema_contract_result() -> SchemaResult:
-    """Fija resultados físicos; permite reintentar errores transitorios."""
+def get_schema_contract_result(*, refresh: bool = False) -> SchemaResult:
+    """Cachea el último probe; arranque y readiness fuerzan una nueva lectura."""
     global _cached_result
     with _cache_lock:
-        if _cached_result is None:
-            result = inspect_schema_contract()
-            if result.status in {
-                SchemaStatus.COMPATIBLE,
-                SchemaStatus.SCHEMA_CONTRACT_INCOMPATIBLE,
-            }:
-                _cached_result = result
-            return result
+        if refresh or _cached_result is None:
+            _cached_result = inspect_schema_contract()
         return _cached_result

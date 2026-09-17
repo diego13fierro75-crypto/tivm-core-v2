@@ -4,10 +4,11 @@ import asyncio
 import json
 from unittest.mock import patch
 
-from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
 
 from tivm_core.db import schema_contract
 from tivm_core.db.schema_contract import (
+    EXPECTED_MODEL_METADATA_SHA256,
     RELEVANT_MODELS,
     REQUIRED_COLUMNS,
     SCHEMA_CONTRACT_ID,
@@ -20,13 +21,13 @@ from tivm_core.db.schema_contract import (
 from tivm_core.db.schema_guard import SchemaContractGuardMiddleware
 
 
-def _compatible_rows() -> list[tuple[str, str, str, str]]:
+def _compatible_rows() -> list[tuple[str, str, str, str, bool]]:
     rows = [
-        (schema, table, column, column_type)
+        (schema, table, column, column_type, nullable)
         for (schema, table), columns in REQUIRED_COLUMNS.items()
-        for column, column_type in columns.items()
+        for column, (column_type, nullable) in columns.items()
     ]
-    rows.append(("ingestion", "technical_snapshots_v2", "id", "uuid"))
+    rows.append(("ingestion", "technical_snapshots_v2", "id", "uuid", False))
     return rows
 
 
@@ -49,7 +50,7 @@ def test_missing_column_is_incompatible() -> None:
 
 def test_incompatible_type_is_reported() -> None:
     rows = [
-        (*row[:3], "text") if row[:3] == ("asset", "assets", "id") else row
+        (*row[:3], "text", row[4]) if row[:3] == ("asset", "assets", "id") else row
         for row in _compatible_rows()
     ]
     result = evaluate_metadata(rows, rows)
@@ -57,7 +58,7 @@ def test_incompatible_type_is_reported() -> None:
 
 
 def test_forbidden_marker_is_reported() -> None:
-    rows = _compatible_rows() + [("finding", "findings", "future_marker", "int2")]
+    rows = _compatible_rows() + [("finding", "findings", "future_marker", "int2", True)]
     with patch.object(
         schema_contract,
         "FORBIDDEN_COLUMNS",
@@ -77,6 +78,15 @@ def test_hidden_metadata_is_distinct_from_missing_schema() -> None:
     assert result.status == SchemaStatus.SCHEMA_METADATA_UNAVAILABLE
 
 
+def test_incompatible_nullability_is_reported() -> None:
+    rows = [
+        (*row[:4], not row[4]) if row[:3] == ("asset", "assets", "id") else row
+        for row in _compatible_rows()
+    ]
+    result = evaluate_metadata(rows, rows)
+    assert SchemaIssue("INCOMPATIBLE_NULLABILITY", "asset.assets", "id") in result.issues
+
+
 def test_database_unavailable_is_distinct() -> None:
     with patch(
         "tivm_core.db.schema_contract.get_app_engine",
@@ -93,6 +103,19 @@ def test_metadata_query_error_is_distinct() -> None:
     ):
         result = inspect_schema_contract()
     assert result.status == SchemaStatus.SCHEMA_METADATA_UNAVAILABLE
+
+
+def test_timeout_and_permission_have_distinct_safe_codes() -> None:
+    for sqlstate, code in (("57014", "METADATA_TIMEOUT"), ("42501", "METADATA_PERMISSION_DENIED")):
+        db_error = type("SafeDBError", (Exception,), {"sqlstate": sqlstate})()
+        with patch(
+            "tivm_core.db.schema_contract.get_app_engine",
+            side_effect=ProgrammingError("metadata", {}, db_error),
+        ):
+            result = inspect_schema_contract()
+        assert result.status == SchemaStatus.SCHEMA_METADATA_UNAVAILABLE
+        assert result.issues[0].code == code
+        assert "metadata denied" not in json.dumps(result.payload()).lower()
 
 
 def test_payload_is_sanitized() -> None:
@@ -155,6 +178,66 @@ def test_contract_covers_all_relevant_mapped_columns() -> None:
     for model in RELEVANT_MODELS:
         key = (model.__table__.schema, model.__table__.name)
         assert set(REQUIRED_COLUMNS[key]) == {column.name for column in model.__table__.columns}
+
+
+def test_declared_contract_detects_orm_drift() -> None:
+    assert schema_contract.model_metadata_sha256() == EXPECTED_MODEL_METADATA_SHA256
+    assert SCHEMA_CONTRACT_ID == "TIVM_SCHEMA_CONTRACT_0032_V1"
+    assert ("ingestion", "technical_snapshots_v2") in schema_contract.REQUIRED_TABLES
+    for relation, column in (
+        (("finding", "findings"), "definition_identity_version"),
+        (("asset", "asset_identifiers"), "source_instance_id"),
+        (("detection", "observations"), "provenance_v2_snapshot_id"),
+    ):
+        assert column in REQUIRED_COLUMNS[relation]
+
+
+def test_cached_result_requires_explicit_readiness_refresh() -> None:
+    first = SchemaResult(SchemaStatus.DATABASE_UNAVAILABLE)
+    second = SchemaResult(SchemaStatus.COMPATIBLE)
+    with patch(
+        "tivm_core.db.schema_contract.inspect_schema_contract", side_effect=[first, second]
+    ) as probe:
+        schema_contract._cached_result = None
+        assert schema_contract.get_schema_contract_result() == first
+        assert schema_contract.get_schema_contract_result() == first
+        assert schema_contract.get_schema_contract_result(refresh=True) == second
+        assert probe.call_count == 2
+    schema_contract._cached_result = None
+
+
+def test_actual_app_blocks_representative_router_paths() -> None:
+    from tivm_core.main import app
+
+    paths = (
+        "/api/v1/auth/me",
+        "/api/v1/tenants",
+        "/api/v1/tenants/00000000-0000-0000-0000-000000000000/findings",
+        "/api/v1/tenants/00000000-0000-0000-0000-000000000000/observations",
+        "/api/v1/tenants/00000000-0000-0000-0000-000000000000/assets",
+        "/api/v1/tenants/00000000-0000-0000-0000-000000000000/imports",
+        "/api/v1/tenants/00000000-0000-0000-0000-000000000000/sources",
+        "/api/docs",
+    )
+
+    async def receive() -> dict[str, object]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def exercise(path: str) -> int:
+        messages: list[dict[str, object]] = []
+
+        async def send(message: dict[str, object]) -> None:
+            messages.append(message)
+
+        scope = {"type": "http", "method": "GET", "path": path, "headers": [], "app": app}
+        await app(scope, receive, send)
+        return int(messages[0]["status"])
+
+    incompatible = SchemaResult(SchemaStatus.SCHEMA_CONTRACT_INCOMPATIBLE)
+    with patch(
+        "tivm_core.db.schema_contract.get_schema_contract_result", return_value=incompatible
+    ):
+        assert [asyncio.run(exercise(path)) for path in paths] == [503] * len(paths)
 
 
 def test_contract_never_queries_alembic_version() -> None:
