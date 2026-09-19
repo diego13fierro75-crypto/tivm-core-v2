@@ -55,15 +55,30 @@ def test_only_present_nonempty_source_asset_id_is_strong() -> None:
 
 
 def test_v2_unresolved_classification_is_not_ready_but_v1_semantics_remain() -> None:
-    assert not _classification_ready(
-        SimpleNamespace(normalized_payload={"schema_version": 2, "finding_type_candidate": None})
+    review_required = SimpleNamespace(
+        normalized_payload={
+            "schema_version": 2,
+            "finding_type_candidate": None,
+            "plugin_id": {"state": "PRESENT", "value": "plugin-1"},
+            "reported_title": {"state": "PRESENT", "value": "Finding one"},
+        }
     )
+    assert not _classification_ready(review_required, {})
+    assert not _classification_ready(review_required, {"plugin-2": "ACTIONABLE"})
+    for final_classification in ("ACTIONABLE", "INFORMATIONAL"):
+        assert _classification_ready(review_required, {"plugin-1": final_classification})
+
     assert _classification_ready(
         SimpleNamespace(
             normalized_payload={"schema_version": 2, "finding_type_candidate": "ACTIONABLE"}
-        )
+        ),
+        {},
     )
-    assert _classification_ready(SimpleNamespace(normalized_payload={"schema_version": 1}))
+    assert not _classification_ready(
+        SimpleNamespace(normalized_payload={"schema_version": 2, "finding_type_candidate": None}),
+        {"plugin-1": "ACTIONABLE"},
+    )
+    assert _classification_ready(SimpleNamespace(normalized_payload={"schema_version": 1}), {})
 
 
 def test_weak_identifiers_never_match_and_multiple_are_ambiguous() -> None:
