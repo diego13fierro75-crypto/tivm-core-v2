@@ -134,6 +134,18 @@ def test_same_identity_and_path_deduplicates_evidence_safely() -> None:
     assert first.evidence_sha256 == second.evidence_sha256
 
 
+def test_port_zero_is_not_applicable_and_raw_zero_is_preserved() -> None:
+    envelope = _parse(_csv(_row(Port="0", Protocol="tcp")))
+    record = envelope.records[0].normalized
+    assert record is not None
+    assert record.service_context.port.state == "NOT_APPLICABLE"
+    assert record.service_context.port.value is None
+    assert record.service_context.protocol.state == "PRESENT"
+    assert record.service_context.protocol.value == "tcp"
+    assert record.evidence_payload.value["source_port_raw"] == "0"
+    assert validate_record_contract(record).valid
+
+
 def test_different_paths_aggregate_under_one_identity_without_exposing_path() -> None:
     path_a = "/opt/private/a"
     path_b = "/opt/private/b"

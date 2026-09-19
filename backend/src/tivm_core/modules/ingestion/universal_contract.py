@@ -633,6 +633,59 @@ def strong_occurrence_identity(**kwargs: Any) -> bytes:
     return sha256(strong_occurrence_identity_preimage(**kwargs))
 
 
+def source_occurrence_identity_preimage_v2(
+    *,
+    source_instance_id: UUID,
+    source_namespace: str,
+    occurrence_semantics_key: str,
+    occurrence_semantics_version: int,
+    normalized_source_occurrence_id: str,
+    occurrence_identity_version: int = 2,
+) -> bytes:
+    """Construye exactamente la preimagen strong posterior a D2 §22 / D3 §33.2."""
+
+    return (
+        identity_prefix("TIVM/SOURCE_OCCURRENCE_IDENTITY_V2", occurrence_identity_version)
+        + source_instance_id.bytes
+        + lp_utf8(source_namespace)
+        + lp_utf8(occurrence_semantics_key)
+        + uint16(occurrence_semantics_version)
+        + lp_utf8(normalized_source_occurrence_id)
+    )
+
+
+def source_occurrence_identity_v2(**kwargs: Any) -> bytes:
+    return sha256(source_occurrence_identity_preimage_v2(**kwargs))
+
+
+def source_occurrence_fingerprint_preimage_v2(
+    *,
+    source_instance_id: UUID,
+    source_namespace: str,
+    occurrence_semantics_key: str,
+    occurrence_semantics_version: int,
+    occurrence_semantic_bytes: bytes,
+    occurrence_fingerprint_version: int = 2,
+) -> bytes:
+    """Construye la preimagen fallback V2, incluida su longitud uint32 normativa."""
+
+    if not isinstance(occurrence_semantic_bytes, bytes):
+        raise UniversalContractError("occurrence semantic bytes must be bytes")
+    return (
+        identity_prefix("TIVM/SOURCE_OCCURRENCE_FINGERPRINT_V2", occurrence_fingerprint_version)
+        + source_instance_id.bytes
+        + lp_utf8(source_namespace)
+        + lp_utf8(occurrence_semantics_key)
+        + uint16(occurrence_semantics_version)
+        + uint32(len(occurrence_semantic_bytes))
+        + occurrence_semantic_bytes
+    )
+
+
+def source_occurrence_fingerprint_v2(**kwargs: Any) -> bytes:
+    return sha256(source_occurrence_fingerprint_preimage_v2(**kwargs))
+
+
 def occurrence_fingerprint_preimage(
     manifest_key: str,
     manifest_version: int,

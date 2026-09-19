@@ -38,6 +38,10 @@ from tivm_core.modules.ingestion.universal_contract import (
     resolution_materialization_fingerprint_v1,
     sha256,
     snapshot_manifest_header_v2,
+    source_occurrence_fingerprint_preimage_v2,
+    source_occurrence_fingerprint_v2,
+    source_occurrence_identity_preimage_v2,
+    source_occurrence_identity_v2,
     strict_json_loads,
     strong_occurrence_identity,
     uint16,
@@ -625,6 +629,52 @@ def test_strong_occurrence_scope_is_complete() -> None:
     baseline = strong_occurrence_identity(**common)
     assert baseline != strong_occurrence_identity(**(common | {"manifest_version": 2}))
     assert baseline != strong_occurrence_identity(**(common | {"source_namespace": "scanner-b"}))
+
+
+def test_occurrence_v2_excludes_technical_contract_and_versions_semantics() -> None:
+    common = {
+        "source_instance_id": UUID("00000000-0000-7000-8000-00000000004a"),
+        "source_namespace": "synthetic-scanner",
+        "occurrence_semantics_key": "SYNTHETIC_RESULT_ID",
+        "occurrence_semantics_version": 7,
+        "normalized_source_occurrence_id": "result-0001",
+        "occurrence_identity_version": 2,
+    }
+    expected = bytes.fromhex(
+        "5449564d2f534f555243455f4f4343555252454e43455f4944454e544954595f5632"
+        "0000020000000000007000800000000000004a0000001173796e7468657469632d7363"
+        "616e6e65720000001353594e5448455449435f524553554c545f494400070000000b72"
+        "6573756c742d30303031"
+    )
+    assert source_occurrence_identity_preimage_v2(**common) == expected
+    assert source_occurrence_identity_v2(**common) == sha256(expected)
+    assert source_occurrence_identity_v2(**common) != source_occurrence_identity_v2(
+        **(common | {"occurrence_semantics_version": 8})
+    )
+    assert (
+        "contract_version"
+        not in inspect.signature(source_occurrence_identity_preimage_v2).parameters
+    )
+
+
+def test_occurrence_fingerprint_v2_prefixes_semantic_octet_length() -> None:
+    semantic = bytes.fromhex("00112233445566778899aabbccddeeff")
+    common = {
+        "source_instance_id": UUID("00000000-0000-7000-8000-00000000004a"),
+        "source_namespace": "synthetic-scanner",
+        "occurrence_semantics_key": "SYNTHETIC_OBSERVED_AT",
+        "occurrence_semantics_version": 3,
+        "occurrence_semantic_bytes": semantic,
+        "occurrence_fingerprint_version": 2,
+    }
+    preimage = source_occurrence_fingerprint_preimage_v2(**common)
+    assert len(preimage) == 124
+    assert preimage[-20:-16] == uint32(len(semantic))
+    assert source_occurrence_fingerprint_v2(**common) == sha256(preimage)
+    assert (
+        "manifest_key"
+        not in inspect.signature(source_occurrence_fingerprint_preimage_v2).parameters
+    )
 
 
 def test_membership_chain_detects_tampering_and_gaps() -> None:

@@ -1,0 +1,103 @@
+{
+  "schema": "TIVM_MULTISCANNER_CSV_GOLDEN_V2",
+  "identity_vectors": {
+    "strong_occurrence_v2": {
+      "input": {
+        "normalized_source_occurrence_id": "result-0001",
+        "occurrence_identity_version": 2,
+        "occurrence_semantics_key": "SYNTHETIC_RESULT_ID",
+        "occurrence_semantics_version": 7,
+        "source_instance_id": "00000000-0000-7000-8000-00000000004a",
+        "source_namespace": "synthetic-scanner"
+      },
+      "length": 114,
+      "preimage_hex": "5449564d2f534f555243455f4f4343555252454e43455f4944454e544954595f56320000020000000000007000800000000000004a0000001173796e7468657469632d7363616e6e65720000001353594e5448455449435f524553554c545f494400070000000b726573756c742d30303031",
+      "sha256": "c2986f1db84fb79b67043db34f17e5a60162ee2b33cc3a0ddcb36227e3992aa4"
+    },
+    "fallback_occurrence_v2": {
+      "input": {
+        "occurrence_fingerprint_version": 2,
+        "occurrence_semantic_bytes_hex": "00112233445566778899aabbccddeeff",
+        "occurrence_semantics_key": "SYNTHETIC_OBSERVED_AT",
+        "occurrence_semantics_version": 3,
+        "source_instance_id": "00000000-0000-7000-8000-00000000004a",
+        "source_namespace": "synthetic-scanner"
+      },
+      "length": 124,
+      "preimage_hex": "5449564d2f534f555243455f4f4343555252454e43455f46494e4745525052494e545f56320000020000000000007000800000000000004a0000001173796e7468657469632d7363616e6e65720000001553594e5448455449435f4f425345525645445f415400030000001000112233445566778899aabbccddeeff",
+      "sha256": "626625c6869e0328f4fb4f4fddbb25a5adbb3024c2487550a8913eb6067d3dfa"
+    },
+    "historical_strong_occurrence_v1": {
+      "input": {
+        "manifest_key": "LEGACY_MANIFEST",
+        "manifest_version": 4,
+        "normalized_source_occurrence_id": "legacy-result",
+        "source_instance_id": "00000000-0000-7000-8000-00000000004a",
+        "source_namespace": "synthetic-scanner",
+        "version": 1
+      },
+      "length": 109,
+      "preimage_hex": "5449564d2f534f555243455f4f4343555252454e43455f4944454e544954590000010000000000007000800000000000004a0000001173796e7468657469632d7363616e6e65720000000f4c45474143595f4d414e494645535400040000000d6c65676163792d726573756c74",
+      "sha256": "acdfbff4fe733728a9cc131deffdd853d6fb80de0882ac3e38bbac40f85852ee"
+    }
+  },
+  "raw_vectors": {
+    "multiline_evidence": {
+      "length": 28,
+      "raw_hex": "313030312c226c696e65206f6e650a6c696e652074776f222c343433",
+      "sha256": "1371b2e0c5a8e9243499e3e7c74aa1a913e922a88868f2580e7276608759befe"
+    },
+    "without_final_newline": {
+      "length": 11,
+      "raw_hex": "313030312c2c7463702c30",
+      "sha256": "d7096290a4bfe78c99508e628318588bebf4728f9be4076684b878f9d8067100"
+    },
+    "crlf_quoted_record": {
+      "length": 33,
+      "raw_hex": "313030312c2271756f74656420222265766964656e63652222222c35332c756470",
+      "sha256": "9a84befe96c18928b60525964c830e3b82e9eac1f61851656d9fb5a3bcf06fc5"
+    },
+    "lf_general_icmp": {
+      "length": 39,
+      "raw_hex": "312e332e362e312e342e312e32353632332e312e302e313030312c67656e6572616c2c69636d70",
+      "sha256": "42dd56bc3920f2fcc30cfd40ca12b40ef07fafadc7bef2499fdd430d9d24521d"
+    }
+  },
+  "presence_vectors": [
+    {"contract": "TENABLE_CSV_V1", "name": "empty_port", "port": "", "port_normalized": null, "port_state": "EMPTY", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
+    {"contract": "TENABLE_CSV_V1", "name": "port_zero", "port": "0", "port_normalized": null, "port_state": "NOT_APPLICABLE", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
+    {"contract": "TENABLE_CSV_V1", "name": "tcp_port", "port": "443", "port_normalized": 443, "port_state": "PRESENT", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
+    {"contract": "TENABLE_CSV_V1", "name": "udp_port", "port": "53", "port_normalized": 53, "port_state": "PRESENT", "protocol": "udp", "protocol_normalized": "udp", "protocol_state": "PRESENT"},
+    {"basis_codes": ["OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE", "REQUIRED_FIELD_INVALID"], "contract": "TENABLE_CSV_V1", "issues": ["REQUIRED_FIELD_INVALID", "OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE"], "name": "invalid_port", "port": "65536", "port_normalized": null, "port_state": "INVALID", "processability": "NOT_PROCESSABLE", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
+    {"contract": "OPENVAS_CSV_V1", "name": "general_tcp", "port": "general", "port_normalized": null, "port_state": "NOT_APPLICABLE", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
+    {"contract": "OPENVAS_CSV_V1", "name": "general_icmp", "port": "general", "port_normalized": null, "port_state": "NOT_APPLICABLE", "protocol": "icmp", "protocol_normalized": "icmp", "protocol_state": "PRESENT"},
+    {"contract": "QUALYS_TECHNICAL_REPORT_CSV_V1", "name": "missing_transport_columns", "port_state": "ABSENT", "protocol_state": "ABSENT"}
+  ],
+  "cve_vectors": [
+    {"expected": [], "input": "", "issues": [], "name": "definition_without_cve"},
+    {"expected": ["CVE-2024-1001"], "input": "cve-2024-1001", "issues": [], "name": "one_cve"},
+    {"expected": ["CVE-2024-1000", "CVE-2024-1001"], "input": "CVE-2024-1001, CVE-2024-1000, CVE-2024-1001", "issues": ["MULTIPLE_CVE_ASSOCIATIONS"], "name": "multiple_cve"},
+    {"expected": ["CVE-2024-1001"], "input": "prefix-CVE-2024-9999,CVE-2024-1001", "issues": ["CLASSIFICATION_PROJECTION_NOT_EVALUABLE"], "name": "invalid_token_no_substring_association"}
+  ],
+  "timestamp_vectors": [
+    {"input": "09/01/2026 10:11:12", "instant_utc": null, "local_datetime": "2026-09-01T10:11:12", "name": "without_zone", "offset": null, "precision": "SECOND", "zone_basis": "UNSPECIFIED"},
+    {"input": "2026-09-01T10:11:12-05:00", "instant_utc": "2026-09-01T15:11:12Z", "local_datetime": "2026-09-01T10:11:12", "name": "with_offset", "offset": "-05:00", "precision": "SECOND", "zone_basis": "EXPLICIT_OFFSET"}
+  ],
+  "behavior_vectors": {
+    "ambiguous_contract": {"candidate_count": 2, "error_code": "AMBIGUOUS_SOURCE_CONTRACT"},
+    "evidence_variant": {"canonical_sha256_equal": false, "occurrence_equal": true, "raw_record_sha256_equal": false},
+    "occurrence_impossible": {"basis_codes": ["OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE"], "fingerprint_state": "ABSENT", "identity_state": "ABSENT", "processability": "NOT_PROCESSABLE"},
+    "replay_exact": {"canonical_sha256_equal": true, "occurrence_equal": true, "raw_record_sha256_equal": true}
+  },
+  "expected_invariants": {
+    "ARTIFACT_WITHOUT_FINAL_NEWLINE_ACCEPTED": true,
+    "OCCURRENCE_SEMANTICS_CHANGE_CHANGES_OCCURRENCE": true,
+    "OPENVAS_RESULT_ID_USED_AS_STRONG_ID": false,
+    "OPENVAS_WITHOUT_PROVEN_OCCURRENCE_IS_PROCESSABLE": false,
+    "OPTIONAL_OVERSIZED_TEXT_BLOCKS_OBSERVATION": false,
+    "TECHNICAL_CONTRACT_VERSION_CHANGE_PRESERVES_OCCURRENCE": true,
+    "TENABLE_PORT_ZERO_IS_NOT_APPLICABLE": true,
+    "TENABLE_PORT_ZERO_IS_VALUE_ZERO": false,
+    "ZERO_ROWS_LOST": true
+  }
+}

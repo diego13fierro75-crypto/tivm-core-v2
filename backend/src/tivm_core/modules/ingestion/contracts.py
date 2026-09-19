@@ -13,6 +13,7 @@ class PresenceState(StrEnum):
     ABSENT = "ABSENT"
     UNKNOWN = "UNKNOWN"
     UNSUPPORTED = "UNSUPPORTED"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
 
 
 class FieldPresence(BaseModel):
@@ -229,9 +230,7 @@ class SourceIdentityContextV2(BaseModel):
     policy_key: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,99}$")
     normalization_version: Literal[1] = 1
     references: tuple[ExternalReference, ...] = Field(default=(), max_length=8)
-    evidence_aggregation: Literal["WITHIN_FINDING", "HISTORICAL_OCCURRENCES"] = (
-        "WITHIN_FINDING"
-    )
+    evidence_aggregation: Literal["WITHIN_FINDING", "HISTORICAL_OCCURRENCES"] = "WITHIN_FINDING"
 
 
 class NormalizedRecordV2(NormalizedRecordV1):

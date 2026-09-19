@@ -132,6 +132,12 @@ def _presence_number(value: int | float | None) -> FieldPresence:
     return FieldPresence(state=PresenceState.PRESENT, value=value)
 
 
+def _presence_port(value: int) -> FieldPresence:
+    if value == 0:
+        return FieldPresence(state=PresenceState.NOT_APPLICABLE)
+    return _presence_number(value)
+
+
 def _decode(content: bytes) -> tuple[str, str]:
     try:
         decoded = content.decode("utf-8-sig")
@@ -335,6 +341,7 @@ def _parse_row(
         "description_policy": description.policy.value,
         "sensitivity_flags": sensitivity.model_dump(mode="json"),
         "source_metadata": _bounded_metadata(row),
+        "source_port_raw": port_text,
     }
     if synopsis.value:
         evidence_payload["synopsis_sanitized"] = synopsis.value
@@ -365,7 +372,7 @@ def _parse_row(
             finding_type_candidate=finding_type,
             references=references,
             service_context=ServiceContext(
-                port=_presence_number(port),
+                port=_presence_port(port),
                 protocol=_presence_text(protocol),
             ),
             evidence_payload=FieldPresence(state=PresenceState.PRESENT, value=evidence_payload),
