@@ -3225,6 +3225,70 @@ SHA-256(
 manifest técnico. Cambiar su composición exige cambiar esa versión semántica.
 Un contrato `NONE` no calcula ninguno de los dos hashes.
 
+#### 33.2.1 Aclaración preproductiva 4C para los cuatro CSV
+
+Para `TENABLE_CSV_V1`, `OPENVAS_CSV_V1`,
+`QUALYS_TECHNICAL_REPORT_CSV_V1` y `QUALYS_SCAN_RESULTS_CSV_V1`, esta sección
+del 2026-09-20 sustituye exclusivamente las preimágenes incompatibles de
+§33.2. Es una corrección anterior a bindings e imports productivos; no crea V2,
+DDL ni persistencia.
+
+```text
+scope_4c =
+    lp_utf8(contract_key)
+  || uint16_be(contract_version)
+  || uuid_bytes(source_instance_id)
+  || lp_utf8(source_namespace)
+
+strong_occurrence_preimage_4c =
+    ascii("TIVM/CSV/STRONG_OCCURRENCE") || 0x00 || uint16_be(1)
+  || scope_4c
+  || lp_utf8(normalized_source_occurrence_id)
+
+functional_occurrence_preimage_4c =
+    ascii("TIVM/CSV/OCCURRENCE_FINGERPRINT") || 0x00 || uint16_be(1)
+  || scope_4c
+  || definition_identity_sha256
+  || source_asset_identity_sha256
+  || exposure_identity_sha256
+  || lp_utf8(selected_basis)
+  || lp_utf8(basis_value)
+  || (lp_utf8(zone_basis) solo para CONTRACT_TIMESTAMP/SOURCE_OBSERVED_AT)
+```
+
+`selected_basis` es exactamente `CONTRACT_TIMESTAMP`, `SOURCE_RUN_ID` o
+`SOURCE_OBSERVED_AT`. `basis_value` es, respectivamente, el local datetime
+canónico o el run ID normalizado. No se concatenan dos bases. La prioridad es
+strong ID, timestamp contractual, run ID explícito y observed-at explícito.
+
+Qualys Technical usa `Last Detected.local_datetime` y `zone_basis`; OpenVAS usa
+`Result ID` UUID. Tenable y Qualys Scan Results solo usan contexto externo
+explícito porque el corpus no demostró metadata de ejecución segura. La etiqueta
+`Launch Date` del Qualys Scan medido no contiene un timestamp interpretable.
+
+La source finding identity usada por el comparador puro tiene domain propio y
+el mismo `scope_4c`, seguido por definition, source asset y exposure identities.
+No presume tenant ni resolved Asset. Filename, ruta, extensión, artifact hash,
+record sequence/position, import/batch ID, reception time y UUID aleatorio quedan
+fuera de todas estas preimágenes.
+
+```text
+inline_evidence_preimage_4c =
+    ascii("TIVM/CSV/EVIDENCE/INLINE") || 0x00 || uint16_be(1)
+  || uint32_be(octet_length(evidence_bytes)) || evidence_bytes
+
+private_evidence_preimage_4c =
+    ascii("TIVM/CSV/EVIDENCE/PRIVATE") || 0x00 || uint16_be(1)
+  || verified_evidence_sha256 || uint64_be(size_bytes)
+```
+
+Evidencia `ABSENT` o `EMPTY` no genera fingerprint. El comparador indexa el
+baseline sin depender de su orden y devuelve exactamente una decisión por fila
+actual: `NEW`, `REOBSERVED`, `DUPLICATE`, `EVIDENCE_VARIANT` o
+`NOT_PROCESSABLE`. No elimina filas. Una variación de material canónico con la
+misma occurrence emite `CANONICAL_VARIANT` y no puede clasificarse
+`DUPLICATE`.
+
 ### 33.3 Estado de soporte y publicación
 
 La función controlada que abre un batch verifica server-side:
@@ -3294,8 +3358,11 @@ cardinalidad y cierre:
 - participación en roots y `snapshot_sha256`;
 - lifecycle, concurrencia, RLS/ACL y downgrade.
 
-El artifact Tenable no supera el primer requisito porque carece de occurrence.
-Sus 1 019 rows y 544 tuplas candidatas no autorizan a crear 544 occurrences.
+El artifact Tenable no contiene por sí mismo una base segura de occurrence. Sus
+1 019 rows y 544 tuplas candidatas no autorizan a crear 544 occurrences. Solo
+`source_run_id` o `source_observed_at` reales, suministrados explícitamente,
+habilitan el fingerprint 4C; sin ese contexto todas las filas se conservan
+`NOT_PROCESSABLE`.
 
 ### 33.7 `source_extensions`
 
@@ -3319,12 +3386,12 @@ El contrato candidato Tenable debe fijar, como mínimo:
 | --- | --- |
 | Definition | authority aprobada + `Plugin ID`; no inferir `source_type` |
 | Asset | FQDN válido o `SOURCE_HOSTNAME` source-scoped; no inventar IP |
-| Port | token físico `0` → `NOT_APPLICABLE`; `1..65535` → `PRESENT` |
+| Port | token físico `0` → `PRESENT(0)`; `1..65535` → `PRESENT(n)` |
 | Protocol | conservar `tcp`, `udp` o `icmp` medido |
 | CVE | colección 0..64; la forma de una fila no cambia el modelo many-to-many |
 | Encoding | bytes raw + decoder por campo; tres daños no autorizan cp1252 global |
-| Occurrence | `NONE` para el CSV inspeccionado |
-| Publicación | bloqueada para sus 1 019 rows; no inventar fecha |
+| Occurrence | `SOURCE_RUN_ID` o `SOURCE_OBSERVED_AT` solo con contexto explícito real; sin contexto, `NONE` |
+| Publicación | fuera de 4C; sin contexto, 1 019 rows `NOT_PROCESSABLE`; no inventar fecha |
 | Completitud | `UNKNOWN` |
 
 Antes del binding se necesitan golden vectors del mismo export profile y una
@@ -3333,13 +3400,11 @@ estables.
 
 ### 33.8.1 Qualys CSV sin trending medido
 
-El perfil de 28 columnas fija `occurrence_strategy=NONE`: carece de ID y de
-fecha de detección por resultado. `Launch Date` y la generación del reporte son
-metadata de scan/artifact y no pueden poblar occurrence. Sus 992 filas son no
-publicables y, cuando exista un contrato `CANONICALIZABLE`, se conservan como
-canonical rows `NOT_PROCESSABLE`. Habilitar una futura estrategia scan-level
-requiere otro contrato y otra `occurrence_semantics_key/version`, con scan ID,
-tiempo, pertenencia y estabilidad de reexportación demostrados.
+El perfil de 28 columnas carece de ID y fecha de detección por resultado. En el
+artifact medido, `Launch Date` no contiene un timestamp interpretable y no
+puede poblar occurrence. 4C admite `SOURCE_RUN_ID` o `SOURCE_OBSERVED_AT`
+únicamente como contexto real y explícito del caller; sin ese contexto, las 992
+filas se conservan `NOT_PROCESSABLE`. 4C no publica ni crea bindings.
 
 ### 33.9 Matriz de resolución documental 2026-09-12
 
@@ -3348,18 +3413,18 @@ tiempo, pertenencia y estabilidad de reexportación demostrados.
 | `QUALYS-001` | PARCHEADO documentalmente | D2 §22.4 | descriptor por perfil pendiente |
 | `GB-002` | PARCHEADO documentalmente | D2 §22.3; D3 §33.5 | persistencia scope pendiente |
 | `GB-004` | PARCHEADO documentalmente | D2 §§22.4–22.5 | recognition/locator XML pendiente |
-| `TENABLE-001` | ABIERTO | D2 §22.10 confirma `NONE` | encontrar formato con occurrence o mantener no publicable |
+| `TENABLE-001` | RESUELTO PREPRODUCTIVO 4C | D2 §§22.10 y 22.14 | contexto explícito real o `NOT_PROCESSABLE`; sin base inventada |
 | `TENABLE-002` | GATE | D2 §22.10; D3 §33.6 | diseño muchos-a-uno diferido |
 | `TENABLE-003` | PARCHEADO documentalmente | D2 §§22.4–22.6 | recognition/decoder pendiente |
 | `TENABLE-004` | PARCHEADO documentalmente | D2 §§22.8, 22.10 | capacidades condicionales pendientes |
-| `TENABLE-005` | PARCHEADO documentalmente | D2 §22.9; D3 §33.8 | adapter y golden vectors pendientes |
+| `TENABLE-005` | RESUELTO PREPRODUCTIVO 4C | D2 §§22.9 y 22.14; D3 §§33.2.1 y 33.8 | `Port=0` como `PRESENT(0)` y golden vector sintético |
 | `D1`–`D12` | RESUELTO ENTRE D2/D3/D4 | D2 §22; D3 §33; D4 §23 | ninguna programación autorizada |
 | `AUD-MS-001` | CERRADO por reauditoría externa | D2 §§4, 20.4 y 22.5; D3 §§13 y 33.4 | raw slice futuro único; `0032` intacta |
 | `AUD-MS-002` | PARCHEADO documentalmente; requiere reauditoría final | D2 §§11.6 y 22.7; D3 §§6.5, 21, 27.1 y 33.2 | pruebas V1 rotuladas; cambio técnico futuro conserva occurrence |
 | `AUD-MS-003` | PARCHEADO documentalmente; requiere reauditoría final | `FINDINGS.md` §§0, 1, 6, 7.7, 7.17 y 7.18 | cortes históricos marcados y estado vigente único |
 | `AUD-MS-004` | CERRADO por reauditoría externa | `FINDINGS.md` §§0 y 6 | clave cualificada por familia y alias explícitos |
 | `AUD-MS-005` | PARCHEADO documentalmente; requiere reauditoría final | D2 §§13.2 y 19; D3 §§4.2, 29 y 30; D4 §§6, 21 y 23 | descriptor imposible solo histórico; perfiles reales separados |
-| `AUD-MS-006` | CERRADO por reauditoría externa | D2 §§22.10 y 22.12; D3 §33.8.1 | Qualys sin trending fija `NONE` |
+| `AUD-MS-006` | ACLARADO PREPRODUCTIVO 4C | D2 §§22.10, 22.12 y 22.14; D3 §§33.2.1 y 33.8.1 | contexto explícito real; sin contexto queda `NONE`/`NOT_PROCESSABLE` |
 | `AUD-MS-007` | CERRADO por reauditoría externa | `FINDINGS.md` §§7.17 y 7.18 | `tools/` queda evidencia histórica fuera de Git |
 
 Los cuatro cierres proceden de la reauditoría externa sustantiva del
@@ -3386,4 +3451,5 @@ Antes de programar un adapter nuevo o completo:
 10. reauditoría documental externa antes de modificar código.
 
 No se reanuda `0032`, no se crean bindings productivos y no se declara soporte
-de Tenable XML/.nessus, Qualys XML ni Greenbone CSV sin artifacts medidos.
+de Tenable XML/.nessus, Qualys XML ni perfiles Greenbone CSV distintos de
+`OPENVAS_CSV_V1` sin artifacts medidos.

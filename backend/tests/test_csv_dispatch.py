@@ -405,7 +405,7 @@ def test_public_digest_matches_independent_end_to_end_preimage_and_literal() -> 
         preimage.extend(len(value).to_bytes(8, byteorder="big", signed=False))
         preimage.extend(value)
     independent_digest = hashlib.sha256(preimage).hexdigest()
-    expected = "ba2689a4bf34ff6fd8854d1dd3f85d0a32cdf63002e60509e667023321b4d865"
+    expected = "3d8c5a75832ecf1bc5abbeeefeec1ea954eeb752481222aa0d98927fdadbfb73"
 
     assert independent_digest == expected
     assert result.summary.canonical_digest_sha256 == expected

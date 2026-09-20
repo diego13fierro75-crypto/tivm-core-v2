@@ -39,12 +39,18 @@ class CsvSourceContext:
 
     source_instance_id: UUID
     source_namespace: str
+    source_run_id: str | None = None
+    source_observed_at: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_instance_id, UUID):
             raise TypeError("source_instance_id must be a UUID")
         if not isinstance(self.source_namespace, str):
             raise TypeError("source_namespace must be a string")
+        if self.source_run_id is not None and not isinstance(self.source_run_id, str):
+            raise TypeError("source_run_id must be a string or None")
+        if self.source_observed_at is not None and not isinstance(self.source_observed_at, str):
+            raise TypeError("source_observed_at must be a string or None")
 
 
 class CsvCanonicalAdapter(Protocol):
@@ -64,6 +70,8 @@ class _ContractCsvCanonicalAdapter:
             content,
             source_instance_id=source_context.source_instance_id,
             source_namespace=source_context.source_namespace,
+            source_run_id=source_context.source_run_id,
+            source_observed_at=source_context.source_observed_at,
             contracts=(self.contract,),
         )
 

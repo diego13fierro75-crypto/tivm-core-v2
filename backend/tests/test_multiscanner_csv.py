@@ -178,8 +178,8 @@ def test_ms_m6_descriptors_are_derived_from_effective_contract_configuration() -
     ]
     assert openvas["transport"]["allowed_protocols"] == ["icmp", "tcp", "udp"]
     assert openvas["cve"]["separators"] == [","]
-    assert openvas["occurrence_strategy"] == "NONE"
-    assert TENABLE_CSV_V1.descriptor()["transport"]["not_applicable_port_tokens"] == ["0"]
+    assert openvas["occurrence_strategy"] == "STRONG_ID"
+    assert TENABLE_CSV_V1.descriptor()["transport"]["not_applicable_port_tokens"] == []
     assert all("tenable_zero_is_not_applicable" not in item.descriptor() for item in CSV_CONTRACTS)
 
 
@@ -215,7 +215,7 @@ def test_ms_c2_fallback_occurrence_v2_has_normative_length_prefix() -> None:
     assert source_occurrence_fingerprint_v2(**inputs).hex() == vector["sha256"]
 
 
-def test_ms_c1_contract_version_preserves_and_semantics_change_changes_occurrence() -> None:
+def test_ms_c1_contract_scope_changes_occurrence_and_legacy_semantics_metadata_does_not() -> None:
     baseline = _parse(
         QUALYS_TECHNICAL_REPORT_CSV_V1,
         [_row(QUALYS_TECHNICAL_REPORT_CSV_V1)],
@@ -228,7 +228,6 @@ def test_ms_c1_contract_version_preserves_and_semantics_change_changes_occurrenc
     changed_technical = _parse(technical_v2, [_row(QUALYS_TECHNICAL_REPORT_CSV_V1)]).records[0]
     changed_semantics_contract = replace(
         QUALYS_TECHNICAL_REPORT_CSV_V1,
-        key="QUALYS_TECHNICAL_DIFFERENT_SEMANTICS_TEST",
         occurrence_semantics_version=2,
     )
     changed_semantics = _parse(
@@ -236,26 +235,24 @@ def test_ms_c1_contract_version_preserves_and_semantics_change_changes_occurrenc
     ).records[0]
     assert (
         baseline.identities.occurrence_fingerprint_sha256
-        == changed_technical.identities.occurrence_fingerprint_sha256
+        != changed_technical.identities.occurrence_fingerprint_sha256
     )
     assert (
         baseline.identities.occurrence_fingerprint_sha256
-        != changed_semantics.identities.occurrence_fingerprint_sha256
+        == changed_semantics.identities.occurrence_fingerprint_sha256
     )
 
 
-def test_ms_c3_openvas_result_id_is_raw_provenance_only_and_row_is_not_processable() -> None:
+def test_ms_c3_openvas_result_id_is_strong_occurrence_and_row_is_processable() -> None:
     record = _parse(OPENVAS_CSV_V1, [_row(OPENVAS_CSV_V1)]).records[0]
     assert record.raw_values["Result ID"].state is PresenceState.PRESENT
     assert record.raw_values["Timestamp"].state is PresenceState.PRESENT
-    assert record.source_occurrence_id.state is PresenceState.ABSENT
-    assert record.occurrence_strategy is OccurrenceStrategy.NONE
-    assert record.identities.source_occurrence_sha256 is None
+    assert record.source_occurrence_id.state is PresenceState.PRESENT
+    assert record.occurrence_strategy is OccurrenceStrategy.STRONG_ID
+    assert record.identities.source_occurrence_sha256 is not None
     assert record.identities.occurrence_fingerprint_sha256 is None
-    assert record.processability.state == "NOT_PROCESSABLE"
-    assert record.processability.basis_codes == (
-        UniversalIssueCode.OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE,
-    )
+    assert record.processability.state == "PROCESSABLE"
+    assert record.processability.basis_codes == ()
 
 
 @pytest.mark.parametrize(
@@ -523,7 +520,7 @@ def test_ms_m1_issues_are_closed_typed_sequenced_and_processability_uses_basis()
     assert all(issue.phase in IssuePhase for issue in first.issues)
     assert all(issue.severity in IssueSeverity for issue in first.issues)
     assert [item.value for item in first.processability.basis_codes] == [
-        "OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE",
+        "MISSING_OCCURRENCE_BASIS",
         "REQUIRED_FIELD_INVALID",
     ]
     assert "SOURCE_ASSET_SELECTOR_INVALID" not in _issue_codes(first)
@@ -590,13 +587,13 @@ def test_ms_h2_raw_golden_vectors_freeze_bytes_lengths_and_hashes() -> None:
 def test_ms_h2_expected_invariants_are_explicit_and_true() -> None:
     assert GOLDEN["expected_invariants"] == {
         "ARTIFACT_WITHOUT_FINAL_NEWLINE_ACCEPTED": True,
-        "OCCURRENCE_SEMANTICS_CHANGE_CHANGES_OCCURRENCE": True,
-        "OPENVAS_RESULT_ID_USED_AS_STRONG_ID": False,
-        "OPENVAS_WITHOUT_PROVEN_OCCURRENCE_IS_PROCESSABLE": False,
+        "OCCURRENCE_SEMANTICS_CHANGE_CHANGES_OCCURRENCE": False,
+        "OPENVAS_RESULT_ID_USED_AS_STRONG_ID": True,
+        "OPENVAS_WITHOUT_PROVEN_OCCURRENCE_IS_PROCESSABLE": True,
         "OPTIONAL_OVERSIZED_TEXT_BLOCKS_OBSERVATION": False,
-        "TECHNICAL_CONTRACT_VERSION_CHANGE_PRESERVES_OCCURRENCE": True,
-        "TENABLE_PORT_ZERO_IS_NOT_APPLICABLE": True,
-        "TENABLE_PORT_ZERO_IS_VALUE_ZERO": False,
+        "TECHNICAL_CONTRACT_VERSION_CHANGE_PRESERVES_OCCURRENCE": False,
+        "TENABLE_PORT_ZERO_IS_NOT_APPLICABLE": False,
+        "TENABLE_PORT_ZERO_IS_VALUE_ZERO": True,
         "ZERO_ROWS_LOST": True,
     }
 
@@ -606,11 +603,11 @@ def test_zero_rows_lost_and_summary_uses_normative_occurrence_names() -> None:
     parsed = _parse(OPENVAS_CSV_V1, rows)
     summary = summarize_csv_artifact(parsed)
     assert summary.logical_records == summary.accepted == len(rows)
-    assert summary.processable == 0
-    assert summary.not_processable == len(rows)
-    assert summary.strong_occurrences == 0
+    assert summary.processable == len(rows)
+    assert summary.not_processable == 0
+    assert summary.strong_occurrences == len(rows)
     assert summary.fallback_occurrences == 0
-    assert summary.unsafe_occurrences == len(rows)
+    assert summary.unsafe_occurrences == 0
 
 
 def test_empty_absent_equivalence_is_identity_only() -> None:

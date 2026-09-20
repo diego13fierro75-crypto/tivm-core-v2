@@ -1638,15 +1638,14 @@ versionados:
 | --- | --- | --- |
 | Qualys, celdas vacías | `EMPTY` | `EMPTY` |
 | Greenbone, `general/tcp` o `general/icmp` | `NOT_APPLICABLE` | `PRESENT(tcp\|icmp)` |
-| Tenable, `Port = 0` | `NOT_APPLICABLE` | `PRESENT(protocol)` |
-| entero `1..65535` | `PRESENT(n)` | según fuente |
+| Tenable, `Port = 0` | `PRESENT(0)` | `PRESENT(protocol)` |
+| entero `0..65535` | `PRESENT(n)` | según fuente |
 | token no declarado | `INVALID` | independiente |
 
-La regla Tenable se apoya en 758/1 019 registros: ningún plugin aparece con
-puerto cero y real, y 0/758 outputs con cero mencionan un puerto; en 57/261
-outputs con puerto real, el puerto citado coincide sin discrepancias. La regla
-requiere golden vectors antes de un binding productivo. `0` no es un puerto
-publicable para este contrato.
+`Port=0` conserva literalmente el valor reportado. No significa ausencia,
+`NOT_APPLICABLE` ni puerto de red abierto, y por sí solo no bloquea la fila.
+Esta corrección es preproductiva: no existen bindings ni imports realizados con
+los cuatro contratos CSV y no requiere crear un contrato V2.
 
 ### 22.10 Estrategias de occurrence y cardinalidad
 
@@ -1654,8 +1653,10 @@ Cada contrato declara exactamente una estrategia:
 
 | Estrategia | Basis | Resultado |
 | --- | --- | --- |
-| `STRONG_SOURCE_OCCURRENCE_ID` | instancia, namespace, occurrence semantics e ID normalizado con estabilidad longitudinal probada | candidato a publicación |
-| `OBSERVED_AT_FINGERPRINT` | identidades de Definition, source asset y Exposure más timestamp de observación y zone basis | candidato a publicación |
+| `STRONG_ID` | instancia, namespace, contrato e ID normalizado con estabilidad longitudinal probada | canonical row con strong identity |
+| `CONTRACT_TIMESTAMP` | identidades de Definition, source asset y Exposure más timestamp contractual y zone basis | canonical row con fingerprint |
+| `SOURCE_RUN_ID` | las mismas identidades funcionales más run ID explícito real | canonical row con fingerprint |
+| `SOURCE_OBSERVED_AT` | las mismas identidades funcionales más timestamp explícito real y zone basis | canonical row con fingerprint |
 | `NONE` | no hay ID ni ancla temporal confiable | canonical row `NOT_PROCESSABLE`; no publicación |
 
 Nunca se usa tiempo de importación, custodia ni publicación/modificación del
@@ -1671,18 +1672,17 @@ explican principalmente por CVE desnormalizado o evidencia variante. CVE y
 evidencia permanecen fuera de identidad. Esta enmienda no introduce una entidad
 muchos-a-uno; su diseño físico queda bajo el gate de D3 §33.6.
 
-El CSV Tenable inspeccionado usa estrategia `NONE`: las dos fechas disponibles
-son propiedades estables del catálogo del plugin, no de la observación. Sus
-1 019 filas se conservan, pero no se publican ni reciben tiempos inventados.
+El CSV Tenable inspeccionado no contiene base de occurrence: las dos fechas
+disponibles son propiedades estables del catálogo del plugin, no de la
+observación. Puede usar `SOURCE_RUN_ID` o `SOURCE_OBSERVED_AT` solo si el caller
+aporta contexto real explícito. Sin contexto, sus 1 019 filas se conservan
+`NOT_PROCESSABLE` y no reciben tiempos inventados.
 
-El CSV Qualys sin trending inspeccionado también usa estrategia `NONE`: no
-contiene ID ni fecha de detección por resultado. `Launch Date` y cualquier
-fecha de generación del reporte pertenecen al scan/artifact, no son anclas de
-cada observación. Sus 992 filas pueden custodiarse y, cuando exista el contrato
-aprobado, canonicalizarse como `NOT_PROCESSABLE`, pero no publicarse. Una futura
-estrategia scan-level exige otro contrato/versión semántica, scan ID y tiempo
-confiables, pertenencia inequívoca, estabilidad de reexportación y golden
-vectors; no se hereda de este perfil.
+El CSV Qualys sin trending inspeccionado tampoco contiene ID ni fecha de
+detección por resultado. El `Launch Date` medido no es un timestamp
+interpretable y no se usa. Puede usar `SOURCE_RUN_ID` o `SOURCE_OBSERVED_AT`
+solo con contexto real explícito; sin él, sus 992 filas se conservan
+`NOT_PROCESSABLE`. 4C no autoriza publicación.
 
 ### 22.11 Extensiones de fuente sin objeto libre
 
@@ -1703,12 +1703,12 @@ migración posterior sin número reservado.
 
 | Scanner | Formato/perfil | Nivel demostrado hoy | Completitud | Bloqueo principal |
 | --- | --- | --- | --- | --- |
-| Qualys | CSV sin trending | `CUSTODIABLE`; canonicalización candidata; no publicable | `UNKNOWN` | `occurrence_strategy=NONE`; sin ID o ancla por resultado |
-| Qualys | CSV con trending | `CUSTODIABLE`; publicación candidata | `UNKNOWN` | contrato/perfil y transición de occurrence no aprobados |
+| Qualys | CSV sin trending | `CANONICALIZABLE`; publicación fuera de 4C | `UNKNOWN` | requiere run ID u observed-at explícito real |
+| Qualys | CSV con trending | `CANONICALIZABLE`; publicación fuera de 4C | `UNKNOWN` | `Last Detected` local contractual; zona no inventada |
 | Qualys | XML | `DISCOVERY_REQUIRED` | desconocida | artifact representativo |
 | Greenbone | XML GMP filtrado | `CUSTODIABLE`; publicación bajo gate | `PARTIAL` | raw slice, `creation_time` y estabilidad de `result/@id` |
-| Greenbone | CSV | `DISCOVERY_REQUIRED` | desconocida | artifact representativo |
-| Tenable | CSV inspeccionado | `CUSTODIABLE`; canonicalización candidata; no publicable | `UNKNOWN` | estrategia occurrence `NONE` |
+| Greenbone | CSV | `CANONICALIZABLE`; publicación fuera de 4C | `UNKNOWN` | `Result ID` UUID strong medido |
+| Tenable | CSV inspeccionado | `CANONICALIZABLE`; publicación fuera de 4C | `UNKNOWN` | requiere run ID u observed-at explícito real |
 | Tenable | XML/.nessus | `DISCOVERY_REQUIRED` | desconocida | existencia, scan ID, tiempos y semántica |
 
 Antes del primer binding de cada contrato se exigen descriptor canónico,
@@ -1723,13 +1723,88 @@ estado de esta tabla declara que el adapter ya esté programado.
 Quedan aprobadas conceptualmente las decisiones `D1` a `D12` registradas en la
 propuesta consolidada v0.2: unidad scanner×formato×perfil×versión; tres niveles;
 completitud independiente; reconocimiento determinista; raw slice exacto;
-decodificación por campo; tres estrategias occurrence; versiones semánticas
+decodificación por campo; prioridad cerrada de estrategias occurrence; versiones semánticas
 separadas; conservación 1:1 sin asumir cardinalidad; meta CSV/XML; Tenable
-`Port=0`→`NOT_APPLICABLE`; y `SOURCE_HOSTNAME` source-scoped.
+`Port=0`→`PRESENT(0)`; y `SOURCE_HOSTNAME` source-scoped.
 
 Esta aprobación documental no crea manifests, bindings, parsers, adapters,
 migraciones ni equivalencias cross-scanner. `0032` continúa sin reglas,
 resolver, drift o ML y conserva exclusivamente `NOT_EVALUATED`.
+
+### 22.14 Aclaración preproductiva 4C: occurrence, replay y processability
+
+Esta aclaración del 2026-09-20 prevalece, para los cuatro contratos CSV aquí
+enumerados, sobre textos anteriores incompatibles de §§11.6, 21 y 22.7–22.13.
+No cambia la versión global del documento ni crea bindings productivos.
+
+Las claves tienen una única definición pura compartida por detector, adapters y
+dispatcher: `TENABLE_CSV_V1`, `OPENVAS_CSV_V1`,
+`QUALYS_TECHNICAL_REPORT_CSV_V1` y `QUALYS_SCAN_RESULTS_CSV_V1`. La occurrence
+selecciona exactamente una base, en este orden: strong ID contenido en la fila,
+timestamp contractual contenido en la fila, `source_run_id` explícito y
+`source_observed_at` explícito. Si ninguna base autorizada es válida, la fila es
+`NOT_PROCESSABLE`; filename, ruta, orden, número de fila, hash de artifact,
+batch/import ID, reloj de TIVM y UUID aleatorio nunca sustituyen la base.
+
+`source_run_id` y `source_observed_at` son procedencia opcional entregada por el
+caller. No tienen default ni se derivan. Un timestamp sin zona conserva
+`local_datetime`, `zone_basis=UNSPECIFIED` e `instant_utc` ausente. Si ambos
+valores externos existen, `source_run_id` gana por prioridad y el otro solo se
+conserva como procedencia.
+
+| Contrato | Base 4C | Resultado sin base válida |
+| --- | --- | --- |
+| `OPENVAS_CSV_V1` | `Result ID` UUID canónico lowercase con guiones; strong ID | `MISSING_OCCURRENCE_BASIS` o `INVALID_SOURCE_OCCURRENCE_ID` |
+| `QUALYS_TECHNICAL_REPORT_CSV_V1` | `Last Detected.local_datetime` y `zone_basis`; timestamp contractual | `MISSING_OCCURRENCE_BASIS` o `SOURCE_TIMESTAMP_INCONSISTENT`; no fallback externo silencioso |
+| `TENABLE_CSV_V1` | `source_run_id`; si no existe, `source_observed_at` | `MISSING_OCCURRENCE_BASIS`, `INVALID_SOURCE_RUN_ID` o `INVALID_SOURCE_OBSERVED_AT` |
+| `QUALYS_SCAN_RESULTS_CSV_V1` | `source_run_id`; si no existe, `source_observed_at` | los mismos códigos externos de Tenable |
+
+El corpus medido no contiene metadata de ejecución utilizable para Tenable. En
+Qualys Scan Results existe la etiqueta `Launch Date`, pero el valor medido no es
+un timestamp interpretable y no se usa. Ningún contexto sintético se aplica al
+corpus privado. OpenVAS sí contiene `Result ID` UUID estable en todas sus filas
+medidas.
+
+La identidad strong incluye domain/version, contract key/version, source
+instance, namespace e ID normalizado. Los fingerprints por timestamp o
+ejecución incluyen además definition identity, source asset identity y exposure
+identity, seguidos exclusivamente por la base seleccionada. Para estos cuatro
+contratos preproductivos, contract key/version forman parte expresa de la
+preimagen 4C; esta regla puntual sustituye la exclusión general de
+`contract_version` descrita antes en §22.7. Las fórmulas byte a byte están en D3
+§33.2.1.
+
+El comparador puro conserva una decisión por canonical row y no deduplica
+físicamente:
+
+| Condición | Decisión |
+| --- | --- |
+| source finding identity ausente del baseline | `NEW` |
+| mismo source finding y occurrence nueva | `REOBSERVED` |
+| misma occurrence, evidencia y material canónico | `DUPLICATE` |
+| misma occurrence con evidencia o material canónico diferente | `EVIDENCE_VARIANT` con issue verificable |
+| identidad segura no construible | `NOT_PROCESSABLE` |
+
+La decisión es ortogonal a `ACTIONABLE`, `INFORMATIONAL`, `REVIEW_REQUIRED` y
+`NOT_EVALUATED`. `REVIEW_REQUIRED` bloqueará publicación futura; 4C no publica.
+
+El evidence fingerprint tiene domain propio y se separa de raw-record hash,
+source-record fingerprint y occurrence. Dos ausencias son equivalentes; ausencia
+frente a presencia o hashes distintos producen `EVIDENCE_VARIANT`; la fila
+nueva y la evidencia previa se conservan. Una referencia privada usa únicamente
+su SHA-256 verificado y tamaño, nunca el hash de contenido vacío.
+
+`PROCESSABLE` exige contrato reconocido y aceptado, source instance y namespace
+reales, definition/source asset identities, exposure identity cuando corresponda,
+exactamente una occurrence y ausencia de issues bloqueantes. `INVALID` jamás
+participa en identidades. `NOT_PROCESSABLE` conserva raw, evidencia, orden,
+cardinalidad, issues, conteos y digest, y no autoriza publicación. La allowlist
+4C añade como bloqueantes `MISSING_OCCURRENCE_BASIS`,
+`INVALID_SOURCE_OCCURRENCE_ID`, `INVALID_SOURCE_RUN_ID`,
+`INVALID_SOURCE_OBSERVED_AT` y `AMBIGUOUS_OCCURRENCE_BASIS`; añade
+`EVIDENCE_VARIANT` como issue de replay no bloqueante. El código histórico
+`OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE` permanece para contratos anteriores,
+pero estos cuatro adapters emiten los códigos precisos 4C.
 
 ## 23. Historial de cambios
 

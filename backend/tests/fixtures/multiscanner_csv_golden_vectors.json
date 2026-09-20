@@ -65,10 +65,10 @@
   },
   "presence_vectors": [
     {"contract": "TENABLE_CSV_V1", "name": "empty_port", "port": "", "port_normalized": null, "port_state": "EMPTY", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
-    {"contract": "TENABLE_CSV_V1", "name": "port_zero", "port": "0", "port_normalized": null, "port_state": "NOT_APPLICABLE", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
+    {"contract": "TENABLE_CSV_V1", "name": "port_zero", "port": "0", "port_normalized": 0, "port_state": "PRESENT", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
     {"contract": "TENABLE_CSV_V1", "name": "tcp_port", "port": "443", "port_normalized": 443, "port_state": "PRESENT", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
     {"contract": "TENABLE_CSV_V1", "name": "udp_port", "port": "53", "port_normalized": 53, "port_state": "PRESENT", "protocol": "udp", "protocol_normalized": "udp", "protocol_state": "PRESENT"},
-    {"basis_codes": ["OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE", "REQUIRED_FIELD_INVALID"], "contract": "TENABLE_CSV_V1", "issues": ["REQUIRED_FIELD_INVALID", "OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE"], "name": "invalid_port", "port": "65536", "port_normalized": null, "port_state": "INVALID", "processability": "NOT_PROCESSABLE", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
+    {"basis_codes": ["MISSING_OCCURRENCE_BASIS", "REQUIRED_FIELD_INVALID"], "contract": "TENABLE_CSV_V1", "issues": ["REQUIRED_FIELD_INVALID", "MISSING_OCCURRENCE_BASIS"], "name": "invalid_port", "port": "65536", "port_normalized": null, "port_state": "INVALID", "processability": "NOT_PROCESSABLE", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
     {"contract": "OPENVAS_CSV_V1", "name": "general_tcp", "port": "general", "port_normalized": null, "port_state": "NOT_APPLICABLE", "protocol": "tcp", "protocol_normalized": "tcp", "protocol_state": "PRESENT"},
     {"contract": "OPENVAS_CSV_V1", "name": "general_icmp", "port": "general", "port_normalized": null, "port_state": "NOT_APPLICABLE", "protocol": "icmp", "protocol_normalized": "icmp", "protocol_state": "PRESENT"},
     {"contract": "QUALYS_TECHNICAL_REPORT_CSV_V1", "name": "missing_transport_columns", "port_state": "ABSENT", "protocol_state": "ABSENT"}
@@ -86,18 +86,18 @@
   "behavior_vectors": {
     "ambiguous_contract": {"candidate_count": 2, "error_code": "AMBIGUOUS_SOURCE_CONTRACT"},
     "evidence_variant": {"canonical_sha256_equal": false, "occurrence_equal": true, "raw_record_sha256_equal": false},
-    "occurrence_impossible": {"basis_codes": ["OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE"], "fingerprint_state": "ABSENT", "identity_state": "ABSENT", "processability": "NOT_PROCESSABLE"},
+    "occurrence_impossible": {"basis_codes": ["MISSING_OCCURRENCE_BASIS"], "fingerprint_state": "ABSENT", "identity_state": "ABSENT", "processability": "NOT_PROCESSABLE"},
     "replay_exact": {"canonical_sha256_equal": true, "occurrence_equal": true, "raw_record_sha256_equal": true}
   },
   "expected_invariants": {
     "ARTIFACT_WITHOUT_FINAL_NEWLINE_ACCEPTED": true,
-    "OCCURRENCE_SEMANTICS_CHANGE_CHANGES_OCCURRENCE": true,
-    "OPENVAS_RESULT_ID_USED_AS_STRONG_ID": false,
-    "OPENVAS_WITHOUT_PROVEN_OCCURRENCE_IS_PROCESSABLE": false,
+    "OCCURRENCE_SEMANTICS_CHANGE_CHANGES_OCCURRENCE": false,
+    "OPENVAS_RESULT_ID_USED_AS_STRONG_ID": true,
+    "OPENVAS_WITHOUT_PROVEN_OCCURRENCE_IS_PROCESSABLE": true,
     "OPTIONAL_OVERSIZED_TEXT_BLOCKS_OBSERVATION": false,
-    "TECHNICAL_CONTRACT_VERSION_CHANGE_PRESERVES_OCCURRENCE": true,
-    "TENABLE_PORT_ZERO_IS_NOT_APPLICABLE": true,
-    "TENABLE_PORT_ZERO_IS_VALUE_ZERO": false,
+    "TECHNICAL_CONTRACT_VERSION_CHANGE_PRESERVES_OCCURRENCE": false,
+    "TENABLE_PORT_ZERO_IS_NOT_APPLICABLE": false,
+    "TENABLE_PORT_ZERO_IS_VALUE_ZERO": true,
     "ZERO_ROWS_LOST": true
   }
 }

@@ -20,6 +20,21 @@ from types import MappingProxyType
 from typing import Any
 from uuid import UUID
 
+from tivm_core.modules.ingestion.contract_keys import (
+    OPENVAS_CSV_V1_KEY,
+    QUALYS_SCAN_RESULTS_CSV_V1_KEY,
+    QUALYS_TECHNICAL_REPORT_CSV_V1_KEY,
+    TENABLE_CSV_V1_KEY,
+    CsvContractKey,
+)
+from tivm_core.modules.ingestion.csv_occurrence import (
+    functional_occurrence_v1,
+    inline_evidence_fingerprint_v1,
+    material_fingerprint_v1,
+    private_evidence_fingerprint_v1,
+    source_finding_identity_v1,
+    strong_occurrence_v1,
+)
 from tivm_core.modules.ingestion.states import (
     UNIVERSAL_PROCESSABILITY_BASIS_CODES,
     IssuePhase,
@@ -41,8 +56,6 @@ from tivm_core.modules.ingestion.universal_contract import (
     presence_token,
     sha256,
     source_asset_identity_v1,
-    source_occurrence_fingerprint_v2,
-    source_occurrence_identity_v2,
 )
 from tivm_core.modules.ingestion.universal_types import (
     CanonicalIssueV1,
@@ -57,6 +70,8 @@ MAX_SEMANTIC_BYTES = 16_384
 MAX_TITLE_CHARACTERS = 500
 MAX_CVES = 64
 MAX_CVE_TOKEN_BYTES = 32
+
+csv.field_size_limit(MAX_ARTIFACT_BYTES)
 
 _CVE_PATTERN = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}", re.ASCII | re.IGNORECASE)
 _OID_PATTERN = re.compile(r"1\.3\.6\.1\.4\.1\.25623\.1\.0\.[0-9]+", re.ASCII)
@@ -74,9 +89,14 @@ class CsvContractError(ValueError):
 
 
 class OccurrenceStrategy(StrEnum):
-    STRONG_SOURCE_OCCURRENCE_ID = "STRONG_SOURCE_OCCURRENCE_ID"
-    OBSERVED_AT_FINGERPRINT = "OBSERVED_AT_FINGERPRINT"
+    STRONG_ID = "STRONG_ID"
+    CONTRACT_TIMESTAMP = "CONTRACT_TIMESTAMP"
+    SOURCE_RUN_ID = "SOURCE_RUN_ID"
+    SOURCE_OBSERVED_AT = "SOURCE_OBSERVED_AT"
     NONE = "NONE"
+
+    STRONG_SOURCE_OCCURRENCE_ID = "STRONG_ID"
+    OBSERVED_AT_FINGERPRINT = "CONTRACT_TIMESTAMP"
 
 
 class SupportLevel(StrEnum):
@@ -106,7 +126,7 @@ class RawValueReference:
 
 @dataclass(frozen=True, slots=True)
 class CsvContract:
-    key: str
+    key: CsvContractKey | str
     version: int
     scanner_family: str
     artifact_format: str
@@ -140,7 +160,9 @@ class CsvContract:
     evidence_column: str
     occurrence_strategy: OccurrenceStrategy
     occurrence_column: str | None
+    occurrence_id_kind: str | None
     occurrence_timestamp_column: str | None
+    allow_external_occurrence_context: bool
     timestamp_rules: tuple[TimestampRule, ...]
     semantic_mapping: tuple[tuple[str, str], ...]
     optional_semantic_fields: frozenset[str]
@@ -207,6 +229,8 @@ class CsvContract:
             },
             "mapping_version": self.mapping_version,
             "occurrence_column": self.occurrence_column or "ABSENT",
+            "occurrence_id_kind": self.occurrence_id_kind or "ABSENT",
+            "allow_external_occurrence_context": self.allow_external_occurrence_context,
             "semantic_mapping": [list(value) for value in self.semantic_mapping],
             "occurrence_semantics_key": self.occurrence_semantics_key,
             "occurrence_semantics_version": self.occurrence_semantics_version,
@@ -391,7 +415,7 @@ def _contract(**kwargs: Any) -> CsvContract:
 
 
 TENABLE_CSV_V1 = _contract(
-    key="TENABLE_CSV_V1",
+    key=TENABLE_CSV_V1_KEY,
     version=1,
     scanner_family="TENABLE",
     artifact_format="CSV",
@@ -419,13 +443,15 @@ TENABLE_CSV_V1 = _contract(
     port_column="Port",
     protocol_column="Protocol",
     allowed_protocols=frozenset({"tcp", "udp", "icmp"}),
-    not_applicable_port_tokens=frozenset({"0"}),
-    not_applicable_port_protocol_pairs=frozenset({("0", "tcp"), ("0", "udp"), ("0", "icmp")}),
+    not_applicable_port_tokens=frozenset(),
+    not_applicable_port_protocol_pairs=frozenset(),
     empty_equals_absent_fields=frozenset({"port", "transport_protocol"}),
     evidence_column="Plugin Output",
     occurrence_strategy=OccurrenceStrategy.NONE,
     occurrence_column=None,
+    occurrence_id_kind=None,
     occurrence_timestamp_column=None,
+    allow_external_occurrence_context=True,
     timestamp_rules=(),
     semantic_mapping=(
         ("Name", "title"),
@@ -451,7 +477,7 @@ TENABLE_CSV_V1 = _contract(
 )
 
 OPENVAS_CSV_V1 = _contract(
-    key="OPENVAS_CSV_V1",
+    key=OPENVAS_CSV_V1_KEY,
     version=1,
     scanner_family="GREENBONE_OPENVAS",
     artifact_format="CSV",
@@ -483,9 +509,11 @@ OPENVAS_CSV_V1 = _contract(
     not_applicable_port_protocol_pairs=frozenset({("general", "tcp"), ("general", "icmp")}),
     empty_equals_absent_fields=frozenset({"port", "transport_protocol"}),
     evidence_column="Specific Result",
-    occurrence_strategy=OccurrenceStrategy.NONE,
-    occurrence_column=None,
+    occurrence_strategy=OccurrenceStrategy.STRONG_ID,
+    occurrence_column="Result ID",
+    occurrence_id_kind="UUID",
     occurrence_timestamp_column=None,
+    allow_external_occurrence_context=False,
     timestamp_rules=(TimestampRule("Timestamp", "ISO8601"),),
     semantic_mapping=(
         ("NVT Name", "title"),
@@ -510,7 +538,7 @@ OPENVAS_CSV_V1 = _contract(
     parser_key="openvas-csv",
     parser_version="1.0.0",
     mapping_version=1,
-    occurrence_semantics_key="OPENVAS_CSV_OCCURRENCE_NONE",
+    occurrence_semantics_key="OPENVAS_RESULT_ID_UUID",
     occurrence_semantics_version=1,
     occurrence_identity_version=2,
     occurrence_fingerprint_version=2,
@@ -519,7 +547,7 @@ OPENVAS_CSV_V1 = _contract(
 )
 
 QUALYS_TECHNICAL_REPORT_CSV_V1 = _contract(
-    key="QUALYS_TECHNICAL_REPORT_CSV_V1",
+    key=QUALYS_TECHNICAL_REPORT_CSV_V1_KEY,
     version=1,
     scanner_family="QUALYS",
     artifact_format="CSV",
@@ -556,9 +584,11 @@ QUALYS_TECHNICAL_REPORT_CSV_V1 = _contract(
     not_applicable_port_protocol_pairs=frozenset(),
     empty_equals_absent_fields=frozenset({"port", "transport_protocol"}),
     evidence_column="Results",
-    occurrence_strategy=OccurrenceStrategy.OBSERVED_AT_FINGERPRINT,
+    occurrence_strategy=OccurrenceStrategy.CONTRACT_TIMESTAMP,
     occurrence_column=None,
+    occurrence_id_kind=None,
     occurrence_timestamp_column="Last Detected",
+    allow_external_occurrence_context=False,
     timestamp_rules=(
         TimestampRule("First Detected", "QUALYS_LOCAL_SECONDS"),
         TimestampRule("Last Detected", "QUALYS_LOCAL_SECONDS"),
@@ -605,7 +635,7 @@ QUALYS_TECHNICAL_REPORT_CSV_V1 = _contract(
 )
 
 QUALYS_SCAN_RESULTS_CSV_V1 = _contract(
-    key="QUALYS_SCAN_RESULTS_CSV_V1",
+    key=QUALYS_SCAN_RESULTS_CSV_V1_KEY,
     version=1,
     scanner_family="QUALYS",
     artifact_format="CSV",
@@ -644,7 +674,9 @@ QUALYS_SCAN_RESULTS_CSV_V1 = _contract(
     evidence_column="Results",
     occurrence_strategy=OccurrenceStrategy.NONE,
     occurrence_column=None,
+    occurrence_id_kind=None,
     occurrence_timestamp_column=None,
+    allow_external_occurrence_context=True,
     timestamp_rules=(),
     semantic_mapping=(
         ("Title", "title"),
@@ -737,8 +769,11 @@ class CsvIdentitySet:
     definition_sha256: bytes | None
     source_asset_sha256: bytes | None
     exposure_sha256: bytes | None
+    source_finding_sha256: bytes | None
     source_occurrence_sha256: bytes | None
     occurrence_fingerprint_sha256: bytes | None
+    evidence_fingerprint_sha256: bytes | None
+    material_fingerprint_sha256: bytes
 
 
 @dataclass(frozen=True, slots=True)
@@ -769,6 +804,8 @@ class CanonicalCsvRow:
     timestamps: MappingProxyType[str, CanonicalTimestamp]
     evidence: CanonicalField
     source_occurrence_id: CanonicalField
+    source_run_id: CanonicalField
+    source_observed_at: CanonicalTimestamp
     processability: CanonicalProcessabilityV1
     issues: tuple[CanonicalIssueV1, ...]
     occurrence_strategy: OccurrenceStrategy
@@ -864,9 +901,16 @@ class CanonicalCsvRow:
                 "occurrence_fingerprint": self._identity_projection(
                     self.identities.occurrence_fingerprint_sha256
                 ),
+                "source_finding": self._identity_projection(self.identities.source_finding_sha256),
                 "source_asset": self._identity_projection(self.identities.source_asset_sha256),
                 "source_occurrence": self._identity_projection(
                     self.identities.source_occurrence_sha256
+                ),
+                "evidence_fingerprint": self._identity_projection(
+                    self.identities.evidence_fingerprint_sha256
+                ),
+                "material_fingerprint": self._identity_projection(
+                    self.identities.material_fingerprint_sha256
                 ),
             },
             "integrity": {
@@ -888,6 +932,28 @@ class CanonicalCsvRow:
             ],
             "occurrence": {
                 "source_occurrence_id": self._field_projection(self.source_occurrence_id),
+                "source_run_id": self._field_projection(self.source_run_id),
+                "source_observed_at": {
+                    "field": self._field_projection(self.source_observed_at.field),
+                    "instant_utc": (
+                        {"state": "ABSENT"}
+                        if self.source_observed_at.instant_utc is None
+                        else {"state": "PRESENT", "value": self.source_observed_at.instant_utc}
+                    ),
+                    "local_datetime": (
+                        {"state": "ABSENT"}
+                        if self.source_observed_at.local_datetime is None
+                        else {
+                            "state": "PRESENT",
+                            "value": self.source_observed_at.local_datetime,
+                        }
+                    ),
+                    "zone_basis": (
+                        {"state": "ABSENT"}
+                        if self.source_observed_at.zone_basis is None
+                        else {"state": "PRESENT", "value": self.source_observed_at.zone_basis}
+                    ),
+                },
                 "strategy": self.occurrence_strategy.value,
                 "timestamps": timestamps,
             },
@@ -1165,7 +1231,7 @@ def _port_field(
     if not token.isascii() or not token.isdecimal():
         return CanonicalField(PresenceState.INVALID, raw_bytes=field.raw_bytes)
     port = int(token)
-    if not 1 <= port <= 65_535:
+    if not 0 <= port <= 65_535:
         return CanonicalField(PresenceState.INVALID, raw_bytes=field.raw_bytes)
     return CanonicalField(PresenceState.PRESENT, field.raw_bytes, port)
 
@@ -1319,6 +1385,36 @@ def _timestamp(value: str | None, *, rule: TimestampRule) -> CanonicalTimestamp:
         )
 
 
+def _source_occurrence_field(value: str | None, *, kind: str | None) -> CanonicalField:
+    field = _normalized_text(value, maximum_bytes=500)
+    if field.state is not PresenceState.PRESENT:
+        return field
+    if kind != "UUID":
+        return field
+    try:
+        normalized = str(UUID(str(field.normalized)))
+    except (ValueError, AttributeError):
+        return CanonicalField(PresenceState.INVALID, raw_bytes=field.raw_bytes)
+    return CanonicalField(PresenceState.PRESENT, field.raw_bytes, normalized)
+
+
+def _source_run_field(value: str | None) -> CanonicalField:
+    field = _normalized_text(value, maximum_bytes=500)
+    if field.state is not PresenceState.PRESENT:
+        return field
+    normalized = str(field.normalized)
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in normalized):
+        return CanonicalField(PresenceState.INVALID, raw_bytes=field.raw_bytes)
+    return field
+
+
+def _material_field(field: CanonicalField) -> dict[str, Any]:
+    result: dict[str, Any] = {"state": field.state.value}
+    if field.normalized is not None:
+        result["normalized"] = field.normalized
+    return result
+
+
 def _cves(field: CanonicalField, *, contract: CsvContract) -> tuple[tuple[str, ...], bool]:
     if field.state is not PresenceState.PRESENT:
         return (), False
@@ -1399,6 +1495,8 @@ def _canonicalize_row(
     artifact_sha256: bytes,
     source_instance_id: UUID,
     source_namespace: str,
+    source_run_id: str | None,
+    source_observed_at: str | None,
     issue_sequence_start: int,
 ) -> CanonicalCsvRow:
     source = dict(zip(contract.header, values, strict=True))
@@ -1576,59 +1674,138 @@ def _canonicalize_row(
         if definition.state is PresenceState.PRESENT
         else None
     )
+    source_finding_sha = None
+    if definition_sha is not None and source_asset_sha is not None and exposure_sha is not None:
+        source_finding_sha = source_finding_identity_v1(
+            contract_key=contract.key,
+            contract_version=contract.version,
+            source_instance_id=source_instance_id,
+            source_namespace=source_namespace,
+            definition_identity_sha256=definition_sha,
+            source_asset_identity_sha256=source_asset_sha,
+            exposure_identity_sha256=exposure_sha,
+        )
+
+    source_run = _source_run_field(source_run_id)
+    observed_context = _timestamp(
+        source_observed_at,
+        rule=TimestampRule("source_observed_at", "ISO8601"),
+    )
     strong_occurrence: bytes | None = None
     fallback_occurrence: bytes | None = None
     source_occurrence_id = CanonicalField(PresenceState.ABSENT)
-    if contract.occurrence_strategy is OccurrenceStrategy.STRONG_SOURCE_OCCURRENCE_ID:
-        occurrence = _normalized_text(
-            source.get(contract.occurrence_column or ""), maximum_bytes=500
+    selected_strategy = OccurrenceStrategy.NONE
+    identity_inputs = (definition_sha, source_asset_sha, exposure_sha)
+    if contract.occurrence_strategy is OccurrenceStrategy.STRONG_ID:
+        occurrence = _source_occurrence_field(
+            source.get(contract.occurrence_column or ""),
+            kind=contract.occurrence_id_kind,
         )
         source_occurrence_id = occurrence
         if occurrence.state is PresenceState.PRESENT:
-            strong_occurrence = source_occurrence_identity_v2(
+            strong_occurrence = strong_occurrence_v1(
+                contract_key=contract.key,
+                contract_version=contract.version,
                 source_instance_id=source_instance_id,
                 source_namespace=source_namespace,
-                occurrence_semantics_key=contract.occurrence_semantics_key,
-                occurrence_semantics_version=contract.occurrence_semantics_version,
                 normalized_source_occurrence_id=str(occurrence.normalized),
-                occurrence_identity_version=contract.occurrence_identity_version,
             )
-        else:
+            selected_strategy = OccurrenceStrategy.STRONG_ID
+        elif occurrence.state is PresenceState.INVALID:
             add_issue(
-                UniversalIssueCode.OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE,
+                UniversalIssueCode.INVALID_SOURCE_OCCURRENCE_ID,
                 "occurrence.source_occurrence_id",
             )
-    elif contract.occurrence_strategy is OccurrenceStrategy.OBSERVED_AT_FINGERPRINT:
-        timestamp = timestamps.get(contract.occurrence_timestamp_column or "")
-        if (
-            definition_sha is not None
-            and source_asset_sha is not None
-            and exposure_sha is not None
-            and timestamp is not None
-            and timestamp.local_datetime is not None
-        ):
-            semantic_bytes = qualys_observed_at_semantic_bytes_v2(
-                definition_sha256=definition_sha,
-                source_asset_sha256=source_asset_sha,
-                exposure_sha256=exposure_sha,
-                timestamp=timestamp,
-            )
-            fallback_occurrence = source_occurrence_fingerprint_v2(
-                source_instance_id=source_instance_id,
-                source_namespace=source_namespace,
-                occurrence_semantics_key=contract.occurrence_semantics_key,
-                occurrence_semantics_version=contract.occurrence_semantics_version,
-                occurrence_semantic_bytes=semantic_bytes,
-                occurrence_fingerprint_version=contract.occurrence_fingerprint_version,
-            )
         else:
             add_issue(
-                UniversalIssueCode.OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE,
+                UniversalIssueCode.MISSING_OCCURRENCE_BASIS,
+                "occurrence.source_occurrence_id",
+            )
+    elif contract.occurrence_strategy is OccurrenceStrategy.CONTRACT_TIMESTAMP:
+        timestamp = timestamps.get(contract.occurrence_timestamp_column or "")
+        if (
+            all(value is not None for value in identity_inputs)
+            and timestamp is not None
+            and timestamp.local_datetime is not None
+            and timestamp.zone_basis is not None
+        ):
+            fallback_occurrence = functional_occurrence_v1(
+                contract_key=contract.key,
+                contract_version=contract.version,
+                source_instance_id=source_instance_id,
+                source_namespace=source_namespace,
+                definition_identity_sha256=definition_sha,
+                source_asset_identity_sha256=source_asset_sha,
+                exposure_identity_sha256=exposure_sha,
+                basis="CONTRACT_TIMESTAMP",
+                basis_value=timestamp.local_datetime,
+                zone_basis=timestamp.zone_basis,
+            )
+            selected_strategy = OccurrenceStrategy.CONTRACT_TIMESTAMP
+        elif timestamp is None or timestamp.field.state in {
+            PresenceState.ABSENT,
+            PresenceState.EMPTY,
+        }:
+            add_issue(
+                UniversalIssueCode.MISSING_OCCURRENCE_BASIS,
                 "occurrence.observed_at_fingerprint",
             )
     else:
+        if not contract.allow_external_occurrence_context:
+            add_issue(UniversalIssueCode.MISSING_OCCURRENCE_BASIS, "occurrence")
+        elif source_run_id is not None:
+            if source_run.state is PresenceState.PRESENT:
+                if all(value is not None for value in identity_inputs):
+                    fallback_occurrence = functional_occurrence_v1(
+                        contract_key=contract.key,
+                        contract_version=contract.version,
+                        source_instance_id=source_instance_id,
+                        source_namespace=source_namespace,
+                        definition_identity_sha256=definition_sha,
+                        source_asset_identity_sha256=source_asset_sha,
+                        exposure_identity_sha256=exposure_sha,
+                        basis="SOURCE_RUN_ID",
+                        basis_value=str(source_run.normalized),
+                    )
+                    selected_strategy = OccurrenceStrategy.SOURCE_RUN_ID
+            else:
+                add_issue(
+                    UniversalIssueCode.INVALID_SOURCE_RUN_ID,
+                    "occurrence.source_run_id",
+                )
+        elif source_observed_at is not None:
+            if (
+                observed_context.local_datetime is not None
+                and observed_context.zone_basis is not None
+            ):
+                if all(value is not None for value in identity_inputs):
+                    fallback_occurrence = functional_occurrence_v1(
+                        contract_key=contract.key,
+                        contract_version=contract.version,
+                        source_instance_id=source_instance_id,
+                        source_namespace=source_namespace,
+                        definition_identity_sha256=definition_sha,
+                        source_asset_identity_sha256=source_asset_sha,
+                        exposure_identity_sha256=exposure_sha,
+                        basis="SOURCE_OBSERVED_AT",
+                        basis_value=observed_context.local_datetime,
+                        zone_basis=observed_context.zone_basis,
+                    )
+                    selected_strategy = OccurrenceStrategy.SOURCE_OBSERVED_AT
+            else:
+                add_issue(
+                    UniversalIssueCode.INVALID_SOURCE_OBSERVED_AT,
+                    "occurrence.source_observed_at",
+                )
+        else:
+            add_issue(UniversalIssueCode.MISSING_OCCURRENCE_BASIS, "occurrence")
+
+    if strong_occurrence is not None and fallback_occurrence is not None:
+        strong_occurrence = None
+        fallback_occurrence = None
+        selected_strategy = OccurrenceStrategy.NONE
         add_issue(
-            UniversalIssueCode.OCCURRENCE_REPLAY_IDENTITY_UNAVAILABLE,
+            UniversalIssueCode.AMBIGUOUS_OCCURRENCE_BASIS,
             "occurrence",
         )
 
@@ -1646,6 +1823,48 @@ def _canonicalize_row(
             severity=IssueSeverity.WARNING,
             disposition_effect="PROJECTION_NOT_EVALUABLE",
         )
+
+    evidence_fingerprint: bytes | None = None
+    if evidence.raw_reference is not None:
+        if hashlib.sha256(evidence.raw_bytes or b"").digest() != evidence.raw_reference.sha256:
+            raise RuntimeError("private evidence hash verification failed")
+        evidence_fingerprint = private_evidence_fingerprint_v1(
+            digest=evidence.raw_reference.sha256,
+            size_bytes=evidence.raw_reference.size_bytes,
+        )
+    elif evidence.state is PresenceState.PRESENT:
+        evidence_fingerprint = inline_evidence_fingerprint_v1(evidence.raw_bytes or b"")
+
+    material_fingerprint = material_fingerprint_v1(
+        {
+            "asset_selectors": [
+                {
+                    "identifier_type": selector.identifier_type,
+                    "value": _material_field(selector.field),
+                }
+                for selector in selectors
+            ],
+            "contract_key": contract.key,
+            "contract_version": contract.version,
+            "cve_ids": list(cves),
+            "definition_id": _material_field(definition),
+            "port": _material_field(port),
+            "protocol": _material_field(protocol),
+            "reported_severity": _material_field(reported_severity),
+            "semantic_fields": {
+                name: _material_field(field) for name, field in semantic_fields.items()
+            },
+            "timestamps": {
+                name: {
+                    "local_datetime": value.local_datetime or "ABSENT",
+                    "state": value.field.state.value,
+                    "zone_basis": value.zone_basis or "ABSENT",
+                }
+                for name, value in timestamps.items()
+            },
+            "title": _material_field(title),
+        }
+    )
 
     basis_codes = tuple(
         sorted(
@@ -1694,15 +1913,20 @@ def _canonicalize_row(
         timestamps=MappingProxyType(timestamps),
         evidence=evidence,
         source_occurrence_id=source_occurrence_id,
+        source_run_id=source_run,
+        source_observed_at=observed_context,
         processability=processability,
         issues=tuple(issues),
-        occurrence_strategy=contract.occurrence_strategy,
+        occurrence_strategy=selected_strategy,
         identities=CsvIdentitySet(
             definition_sha,
             source_asset_sha,
             exposure_sha,
+            source_finding_sha,
             strong_occurrence,
             fallback_occurrence,
+            evidence_fingerprint,
+            material_fingerprint,
         ),
     )
 
@@ -1712,9 +1936,21 @@ def parse_csv_artifact(
     *,
     source_instance_id: UUID,
     source_namespace: str,
+    source_run_id: str | None = None,
+    source_observed_at: str | None = None,
     contracts: Sequence[CsvContract] = CSV_CONTRACTS,
 ) -> ParsedCsvArtifact:
-    if not 1 <= len(source_namespace.encode("utf-8")) <= 128:
+    if not isinstance(source_instance_id, UUID):
+        raise TypeError("source_instance_id must be a UUID")
+    if not isinstance(source_namespace, str):
+        raise TypeError("source_namespace must be a string")
+    if source_run_id is not None and not isinstance(source_run_id, str):
+        raise TypeError("source_run_id must be a string or None")
+    if source_observed_at is not None and not isinstance(source_observed_at, str):
+        raise TypeError("source_observed_at must be a string or None")
+    if source_instance_id.int == 0:
+        raise CsvContractError("SOURCE_INSTANCE_INVALID", "Source instance is invalid.")
+    if not source_namespace.strip() or not 1 <= len(source_namespace.encode("utf-8")) <= 128:
         raise CsvContractError("SOURCE_NAMESPACE_INVALID", "Source namespace is invalid.")
     framed, match = _select_contract(content, contracts=contracts)
     contract = match.contract
@@ -1737,6 +1973,8 @@ def parse_csv_artifact(
                 artifact_sha256=artifact_sha,
                 source_instance_id=source_instance_id,
                 source_namespace=source_namespace,
+                source_run_id=source_run_id,
+                source_observed_at=source_observed_at,
                 issue_sequence_start=issue_sequence,
             )
         )
@@ -1839,8 +2077,7 @@ def summarize_csv_artifact(parsed: ParsedCsvArtifact) -> CsvDryRunSummary:
         ),
         empty_ports=sum(row.port.state is PresenceState.EMPTY for row in rows),
         zero_ports=sum(
-            row.port.state is PresenceState.NOT_APPLICABLE and row.port.raw_bytes == b"0"
-            for row in rows
+            row.port.state is PresenceState.PRESENT and row.port.normalized == 0 for row in rows
         ),
         numeric_ports=sum(row.port.state is PresenceState.PRESENT for row in rows),
         empty_protocols=sum(row.protocol.state is PresenceState.EMPTY for row in rows),
