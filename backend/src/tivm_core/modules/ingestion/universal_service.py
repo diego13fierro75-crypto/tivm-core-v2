@@ -11,8 +11,6 @@ from uuid import UUID
 
 import sqlalchemy as sa
 from pydantic import (
-    BaseModel,
-    ConfigDict,
     Field,
     StrictBool,
     StrictInt,
@@ -24,10 +22,6 @@ from sqlalchemy.orm import Session
 
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.iam.tenant_context import get_tenant_context, set_tenant_context
-from tivm_core.modules.ingestion.states import (
-    UNIVERSAL_PROCESSABILITY_BASIS_CODES,
-    UniversalIssueCode,
-)
 from tivm_core.modules.ingestion.universal_contract import (
     INLINE_EVIDENCE_MAX_BYTES,
     PRIVATE_EVIDENCE_MAX_BYTES,
@@ -38,6 +32,13 @@ from tivm_core.modules.ingestion.universal_contract import (
     canonical_json_bytes,
     require_canonical_set,
 )
+from tivm_core.modules.ingestion.universal_types import (
+    CanonicalIssueV1,
+    CanonicalProcessabilityV1,
+    StrictFrozenModel,
+    TextFieldValueV1,
+    utf8_length,
+)
 
 CLASSIFICATION_NOT_EVALUATED_BYTES = (
     b'{"domain":"TIVM/CLASSIFICATION_RESULT_MANIFEST",'
@@ -45,27 +46,6 @@ CLASSIFICATION_NOT_EVALUATED_BYTES = (
 )
 CVE_PATTERN = re.compile(r"^CVE-[0-9]{4}-[0-9]+$")
 HASH_PATTERN = r"^[0-9a-f]{64}$"
-
-
-def _utf8_length(value: str) -> int:
-    return len(value.encode("utf-8", errors="strict"))
-
-
-class StrictFrozenModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
-
-
-class TextFieldValueV1(StrictFrozenModel):
-    state: PresenceState
-    value: StrictStr | None = None
-
-    @model_validator(mode="after")
-    def shape(self) -> TextFieldValueV1:
-        if (self.state is PresenceState.PRESENT) != (self.value is not None):
-            raise ValueError("presence state/value mismatch")
-        if self.value is not None and _utf8_length(self.value) > 16_384:
-            raise ValueError("semantic text exceeds 16,384 UTF-8 bytes")
-        return self
 
 
 class IntegerFieldValueV1(StrictFrozenModel):
@@ -230,7 +210,7 @@ class CanonicalProvenanceV1(StrictFrozenModel):
     @field_validator("source_namespace")
     @classmethod
     def namespace_bytes(cls, value: str) -> str:
-        if not 1 <= _utf8_length(value) <= 128:
+        if not 1 <= utf8_length(value) <= 128:
             raise ValueError("source namespace must contain 1..128 UTF-8 bytes")
         return value
 
@@ -387,7 +367,7 @@ class CanonicalDefinitionV1(StrictFrozenModel):
             self.reported_severity,
             self.normalized_technical_severity,
         )
-        total = sum(_utf8_length(value.value) for value in semantic if value.value is not None)
+        total = sum(utf8_length(value.value) for value in semantic if value.value is not None)
         if total > SEMANTIC_DEFINITION_MAX_BYTES:
             raise ValueError("semantic definition exceeds 196,608 UTF-8 bytes")
         if self.source_definition_id.state is PresenceState.PRESENT:
@@ -475,37 +455,11 @@ class CanonicalEvidenceV1(StrictFrozenModel):
             raise ValueError("private evidence exceeds 67,108,864 bytes")
         inline = 0
         if self.summary_sanitized.value is not None:
-            inline += _utf8_length(self.summary_sanitized.value)
+            inline += utf8_length(self.summary_sanitized.value)
         if self.payload_sanitized.value is not None:
             inline += len(canonical_json_bytes(self.payload_sanitized.value.model_dump()))
         if inline > INLINE_EVIDENCE_MAX_BYTES:
             raise ValueError("inline evidence exceeds 4,096 UTF-8 bytes")
-        return self
-
-
-class CanonicalIssueV1(StrictFrozenModel):
-    issue_sequence: Annotated[StrictInt, Field(ge=1, le=50_000_000)]
-    phase: Literal["CANONICALIZE", "CLASSIFY", "VALIDATE"]
-    severity: Literal["INFO", "WARNING", "ERROR"]
-    code: UniversalIssueCode
-    field_path: TextFieldValueV1
-    disposition_effect: Literal["OBSERVATION_NOT_PROCESSABLE", "PROJECTION_NOT_EVALUABLE", "NONE"]
-
-
-class CanonicalProcessabilityV1(StrictFrozenModel):
-    state: Literal["PROCESSABLE", "NOT_PROCESSABLE"]
-    basis_codes: tuple[UniversalIssueCode, ...]
-
-    @model_validator(mode="after")
-    def basis(self) -> CanonicalProcessabilityV1:
-        require_canonical_set(
-            self.basis_codes,
-            allowed=frozenset(code.value for code in UNIVERSAL_PROCESSABILITY_BASIS_CODES),
-        )
-        if self.state == "PROCESSABLE" and self.basis_codes:
-            raise ValueError("PROCESSABLE requires an empty basis_codes set")
-        if self.state == "NOT_PROCESSABLE" and not self.basis_codes:
-            raise ValueError("NOT_PROCESSABLE requires at least one basis code")
         return self
 
 
@@ -575,7 +529,7 @@ class PrivateRawFieldV1(StrictFrozenModel):
     def shape(self) -> PrivateRawFieldV1:
         if (self.state is PresenceState.PRESENT) != (self.value is not None):
             raise ValueError("private raw presence/value mismatch")
-        if self.value is not None and _utf8_length(self.value) > 2_048:
+        if self.value is not None and utf8_length(self.value) > 2_048:
             raise ValueError("private raw value exceeds 2,048 UTF-8 bytes")
         return self
 
@@ -615,7 +569,7 @@ class CanonicalObservationWriteV1(StrictFrozenModel):
             timestamp = getattr(self.canonical.occurrence, key)
             if raw.state is not timestamp.state:
                 raise ValueError("private timestamp projection state mismatch")
-            if raw.value is not None and _utf8_length(raw.value) > 256:
+            if raw.value is not None and utf8_length(raw.value) > 256:
                 raise ValueError("private timestamp raw exceeds 256 UTF-8 bytes")
             if (
                 timestamp.value is not None

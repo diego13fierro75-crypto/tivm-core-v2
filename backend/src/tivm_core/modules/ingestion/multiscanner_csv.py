@@ -44,7 +44,7 @@ from tivm_core.modules.ingestion.universal_contract import (
     source_occurrence_fingerprint_v2,
     source_occurrence_identity_v2,
 )
-from tivm_core.modules.ingestion.universal_service import (
+from tivm_core.modules.ingestion.universal_types import (
     CanonicalIssueV1,
     CanonicalProcessabilityV1,
     TextFieldValueV1,
