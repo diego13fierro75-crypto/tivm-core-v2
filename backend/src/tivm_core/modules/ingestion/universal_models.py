@@ -427,7 +427,8 @@ class StagingCanonicalObservation(Base):
         ),
         sa.CheckConstraint(
             "schema_version=1 "
-            "AND canonicalization_key='CANONICAL_SECURITY_OBSERVATION' "
+            "AND canonicalization_key IN "
+            "('CANONICAL_SECURITY_OBSERVATION','TIVM_MULTISCANNER_CSV_CANONICAL_ROW') "
             "AND canonicalization_version=1 "
             "AND assessment_type IN ('VULNERABILITY_SCAN','WEB_APPLICATION_SCAN',"
             "'PENETRATION_TEST','CONFIGURATION_ASSESSMENT')",
@@ -476,19 +477,53 @@ class StagingCanonicalObservation(Base):
             name="stg_canon_source_asset_identity",
         ),
         sa.CheckConstraint(
-            "occurrence_strategy IN ('STRONG_ID','FINGERPRINT') AND "
+            "occurrence_strategy IN ('STRONG_ID','FINGERPRINT','NONE') AND "
             "((occurrence_strategy='STRONG_ID' "
-            "AND source_occurrence_identity_version IS NOT NULL "
+            "AND source_occurrence_identity_version>=1 "
             "AND octet_length(source_occurrence_identity_sha256)=32 "
             "AND source_occurrence_fingerprint_version IS NULL "
             "AND source_occurrence_fingerprint_sha256 IS NULL) OR "
             "(occurrence_strategy='FINGERPRINT' "
             "AND source_occurrence_identity_version IS NULL "
             "AND source_occurrence_identity_sha256 IS NULL "
-            "AND source_occurrence_fingerprint_version IS NOT NULL "
+            "AND source_occurrence_fingerprint_version>=1 "
             "AND octet_length(source_occurrence_fingerprint_sha256)=32) OR "
-            "processability_state='NOT_PROCESSABLE')",
+            "(canonicalization_key='TIVM_MULTISCANNER_CSV_CANONICAL_ROW' "
+            "AND processability_state='NOT_PROCESSABLE' "
+            "AND occurrence_strategy='NONE' "
+            "AND source_occurrence_identity_version IS NULL "
+            "AND source_occurrence_identity_sha256 IS NULL "
+            "AND source_occurrence_fingerprint_version IS NULL "
+            "AND source_occurrence_fingerprint_sha256 IS NULL) OR "
+            "(processability_state='NOT_PROCESSABLE' "
+            "AND occurrence_strategy IN ('STRONG_ID','FINGERPRINT')))",
             name="stg_canon_occurrence_strategy",
+        ),
+        sa.CheckConstraint(
+            "(canonicalization_key='CANONICAL_SECURITY_OBSERVATION' "
+            "AND normalized_source_occurrence_id IS NULL "
+            "AND source_finding_identity_version IS NULL "
+            "AND source_finding_identity_sha256 IS NULL "
+            "AND evidence_fingerprint_version IS NULL "
+            "AND evidence_fingerprint_sha256 IS NULL "
+            "AND material_fingerprint_version IS NULL "
+            "AND material_fingerprint_sha256 IS NULL) OR "
+            "(canonicalization_key='TIVM_MULTISCANNER_CSV_CANONICAL_ROW' "
+            "AND material_fingerprint_version=1 "
+            "AND octet_length(material_fingerprint_sha256)=32 "
+            "AND ((source_finding_identity_version IS NULL "
+            "AND source_finding_identity_sha256 IS NULL) OR "
+            "(source_finding_identity_version=1 "
+            "AND octet_length(source_finding_identity_sha256)=32)) "
+            "AND ((evidence_fingerprint_version IS NULL "
+            "AND evidence_fingerprint_sha256 IS NULL) OR "
+            "(evidence_fingerprint_version=1 "
+            "AND octet_length(evidence_fingerprint_sha256)=32)) "
+            "AND ((source_occurrence_identity_version IS NULL "
+            "AND normalized_source_occurrence_id IS NULL) OR "
+            "(source_occurrence_identity_version=1 "
+            "AND normalized_source_occurrence_id IS NOT NULL)))",
+            name="stg_canon_multiscanner_shape",
         ),
         sa.CheckConstraint(
             "semantic_fingerprint_version IS NULL AND semantic_fingerprint_sha256 IS NULL",
@@ -549,6 +584,22 @@ class StagingCanonicalObservation(Base):
             "source_occurrence_fingerprint_sha256",
             postgresql_where=sa.text("source_occurrence_fingerprint_sha256 IS NOT NULL"),
         ),
+        sa.Index(
+            "ix_stg_canon_source_finding_identity",
+            "tenant_id",
+            "source_instance_id",
+            "source_namespace",
+            "source_finding_identity_version",
+            "source_finding_identity_sha256",
+            postgresql_where=sa.text("source_finding_identity_sha256 IS NOT NULL"),
+        ),
+        sa.Index(
+            "ix_stg_canon_material_identity",
+            "tenant_id",
+            "material_fingerprint_version",
+            "material_fingerprint_sha256",
+            postgresql_where=sa.text("material_fingerprint_sha256 IS NOT NULL"),
+        ),
         sa.Index("ix_stg_canon_processability", "tenant_id", "batch_id", "processability_state"),
         {"schema": "ingestion"},
     )
@@ -583,6 +634,13 @@ class StagingCanonicalObservation(Base):
     source_occurrence_identity_sha256: Mapped[bytes | None] = mapped_column(HASH)
     source_occurrence_fingerprint_version: Mapped[int | None] = mapped_column(sa.SmallInteger)
     source_occurrence_fingerprint_sha256: Mapped[bytes | None] = mapped_column(HASH)
+    normalized_source_occurrence_id: Mapped[str | None] = mapped_column(sa.String(512))
+    source_finding_identity_version: Mapped[int | None] = mapped_column(sa.SmallInteger)
+    source_finding_identity_sha256: Mapped[bytes | None] = mapped_column(HASH)
+    evidence_fingerprint_version: Mapped[int | None] = mapped_column(sa.SmallInteger)
+    evidence_fingerprint_sha256: Mapped[bytes | None] = mapped_column(HASH)
+    material_fingerprint_version: Mapped[int | None] = mapped_column(sa.SmallInteger)
+    material_fingerprint_sha256: Mapped[bytes | None] = mapped_column(HASH)
     source_record_fingerprint_version: Mapped[int | None] = mapped_column(sa.SmallInteger)
     source_record_fingerprint_sha256: Mapped[bytes | None] = mapped_column(HASH)
     validation_fingerprint_version: Mapped[int] = mapped_column(sa.SmallInteger, nullable=False)
@@ -744,6 +802,84 @@ class CanonicalObservationSourceTimestamp(Base):
     precision: Mapped[str | None] = mapped_column(sa.String(16))
     parser_key: Mapped[str | None] = mapped_column(sa.String(128))
     parser_version: Mapped[str | None] = mapped_column(sa.String(64))
+
+
+class MultiscannerCsvSourceTimestamp(Base):
+    __tablename__ = "multiscanner_csv_source_timestamps"
+    __table_args__ = (
+        sa.PrimaryKeyConstraint(
+            "tenant_id",
+            "staging_record_id",
+            "timestamp_key",
+            name="pk_multiscanner_csv_timestamps",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "staging_record_id"],
+            [
+                "ingestion.staging_canonical_observations.tenant_id",
+                "ingestion.staging_canonical_observations.staging_record_id",
+            ],
+            name="fk_multiscanner_csv_timestamp_row",
+            ondelete="RESTRICT",
+        ),
+        sa.CheckConstraint(
+            "char_length(btrim(timestamp_key)) BETWEEN 1 AND 128",
+            name="multiscanner_csv_timestamp_key",
+        ),
+        sa.CheckConstraint(
+            "presence_state IN ('ABSENT','EMPTY','PRESENT','INVALID','NOT_APPLICABLE')",
+            name="multiscanner_csv_timestamp_presence",
+        ),
+        sa.CheckConstraint(
+            "zone_basis IS NULL OR zone_basis IN "
+            "('UNSPECIFIED','EXPLICIT_ZONE','EXPLICIT_OFFSET','CONTRACT_DECLARED')",
+            name="multiscanner_csv_timestamp_zone",
+        ),
+        sa.CheckConstraint(
+            "offset_text IS NULL OR offset_text ~ '^[+-][0-9]{2}:[0-9]{2}$'",
+            name="multiscanner_csv_timestamp_offset",
+        ),
+        sa.CheckConstraint(
+            "source_text_sha256 IS NULL OR octet_length(source_text_sha256)=32",
+            name="multiscanner_csv_timestamp_hash",
+        ),
+        sa.CheckConstraint(
+            "((presence_state='PRESENT' AND local_datetime IS NOT NULL "
+            "AND zone_basis IS NOT NULL "
+            "AND precision IN ('DATE','MINUTE','SECOND','MICROSECOND') "
+            "AND octet_length(source_text_sha256)=32) OR "
+            "(presence_state<>'PRESENT' AND local_datetime IS NULL "
+            "AND zone_basis IS NULL AND offset_text IS NULL AND zone_name IS NULL "
+            "AND instant_utc IS NULL AND precision IS NULL "
+            "AND source_text_sha256 IS NULL))",
+            name="multiscanner_csv_timestamp_shape",
+        ),
+        sa.CheckConstraint(
+            "zone_basis IS DISTINCT FROM 'UNSPECIFIED' OR "
+            "(offset_text IS NULL AND zone_name IS NULL AND instant_utc IS NULL)",
+            name="multiscanner_csv_timestamp_unspecified",
+        ),
+        sa.Index(
+            "ix_multiscanner_csv_timestamp_row",
+            "tenant_id",
+            "staging_record_id",
+        ),
+        {"schema": "ingestion"},
+    )
+    tenant_id: Mapped[UUID] = mapped_column(UUID_TYPE, nullable=False)
+    staging_record_id: Mapped[UUID] = mapped_column(UUID_TYPE, nullable=False)
+    timestamp_key: Mapped[str] = mapped_column(sa.String(128), nullable=False)
+    presence_state: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    local_datetime: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=False))
+    zone_basis: Mapped[str | None] = mapped_column(sa.String(24))
+    offset_text: Mapped[str | None] = mapped_column(sa.String(16))
+    zone_name: Mapped[str | None] = mapped_column(sa.String(64))
+    instant_utc: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    precision: Mapped[str | None] = mapped_column(sa.String(16))
+    source_text_sha256: Mapped[bytes | None] = mapped_column(HASH)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=NOW, nullable=False
+    )
 
 
 class StagingClassificationMaterialization(Base):
@@ -1218,6 +1354,7 @@ for _table in (
     StagingCanonicalObservation.__table__,
     CanonicalObservationAssetIdentifier.__table__,
     CanonicalObservationSourceTimestamp.__table__,
+    MultiscannerCsvSourceTimestamp.__table__,
     StagingClassificationMaterialization.__table__,
     StagingUniversalResolution.__table__,
     TechnicalSnapshotV2.__table__,

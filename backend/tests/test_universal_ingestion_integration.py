@@ -858,7 +858,7 @@ def _exercise_fresh_database_upgrade(
         migrated = create_engine(migration_url)
         with migrated.connect() as connection:
             assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-                "20260829_0032"
+                "20260920_0033"
             )
             assert (
                 connection.scalar(
@@ -884,7 +884,7 @@ def _exercise_fresh_database_upgrade(
         admin.dispose()
 
 
-def test_0032_seeds_authority_but_no_manifest_or_binding(
+def test_0033_exposes_the_seeded_openvas_manifest(
     database_engines: tuple[Engine, Engine],
 ) -> None:
     app, migration = database_engines
@@ -902,14 +902,15 @@ def test_0032_seeds_authority_but_no_manifest_or_binding(
             == 1
         )
         assert (
-            connection.scalar(text("SELECT count(*) FROM ingestion.universal_source_manifests"))
-            == 0
-        )
-        assert (
             connection.scalar(
-                text("SELECT count(*) FROM source.source_contract_universal_bindings")
+                text(
+                    "SELECT count(*) FROM ingestion.universal_source_manifests "
+                    "WHERE manifest_key='OPENVAS_CSV_V1' AND manifest_version=1 "
+                    "AND source_contract_family='OPENVAS_CSV_V1' "
+                    "AND source_contract_version=1"
+                )
             )
-            == 0
+            == 1
         )
 
 

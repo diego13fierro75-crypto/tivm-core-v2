@@ -3150,10 +3150,11 @@ reglas futuras no validan retroactivamente la implementación pausada.
 
 ## 33. Delta físico multiescáner posterior a `0032`
 
-Esta sección traduce D2 §22 a requisitos físicos sin afirmar que estén
-implementados. La migración conceptual `20260829_0032`, sus golden vectors y la
-implementación pausada permanecen congelados. El delta se implementará, si se
-autoriza, en una migración posterior cuyo número no se reserva aquí.
+Esta sección traduce D2 §22 a requisitos físicos. El subconjunto OpenVAS CSV
+aprobado fue materializado por `20260920_0033`, posterior y lineal a
+`20260829_0032`; no modifica los golden vectors ni la semántica V1 de `0032`.
+Los restantes perfiles multiescáner continúan diferidos y sin bindings
+productivos.
 
 ### 33.1 Precedencia y compatibilidad
 

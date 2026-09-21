@@ -24,12 +24,26 @@ from sqlalchemy.sql.sqltypes import (
 
 from tivm_core.db.session import get_app_engine
 from tivm_core.modules.asset_identity.models import Asset, AssetIdentifier
-from tivm_core.modules.ingestion.models import ImportBatch, IngestionArtifact, StagingRecord
+from tivm_core.modules.ingestion.models import (
+    ImportBatch,
+    IngestionArtifact,
+    StagingIssue,
+    StagingRecord,
+)
+from tivm_core.modules.ingestion.universal_models import (
+    ImportBatchUniversalContract,
+    MultiscannerCsvSourceTimestamp,
+    StagingCanonicalObservation,
+    StagingClassificationMaterialization,
+    TechnicalSnapshotV2,
+    TechnicalSnapshotV2IssueMember,
+    TechnicalSnapshotV2RecordMember,
+)
 from tivm_core.modules.source_management.models import SourceInstance, SourceSystem
 from tivm_core.modules.vulnerability_management.models import Finding, FindingReference, Observation
 
-SCHEMA_CONTRACT_ID = "TIVM_SCHEMA_CONTRACT_0032_V1"
-EXPECTED_MODEL_METADATA_SHA256 = "ccc9c10fdd6a6b50da747e9b270d9a5b44967edcb9f46dec660b4cb96e5ffb74"
+SCHEMA_CONTRACT_ID = "TIVM_SCHEMA_CONTRACT_0033_V1"
+EXPECTED_MODEL_METADATA_SHA256 = "4b7d0ffe321234b83e53642828a02c32c2931b2fe3f8216f4b36ab4d9a3b71a8"
 
 
 class SchemaStatus(StrEnum):
@@ -76,6 +90,14 @@ RELEVANT_MODELS = (
     ImportBatch,
     IngestionArtifact,
     StagingRecord,
+    StagingIssue,
+    ImportBatchUniversalContract,
+    StagingCanonicalObservation,
+    MultiscannerCsvSourceTimestamp,
+    StagingClassificationMaterialization,
+    TechnicalSnapshotV2,
+    TechnicalSnapshotV2RecordMember,
+    TechnicalSnapshotV2IssueMember,
 )
 
 
@@ -124,18 +146,12 @@ def model_metadata_sha256() -> str:
 
 REQUIRED_COLUMNS = {
     (model.__table__.schema, model.__table__.name): {
-        column.name: (
-            _postgres_type(column.type),
-            False
-            if (model.__table__.schema, model.__table__.name, column.name)
-            == ("finding", "findings", "deduplication_version")
-            else column.nullable,
-        )
+        column.name: (_postgres_type(column.type), column.nullable)
         for column in model.__table__.columns
     }
     for model in RELEVANT_MODELS
 }
-REQUIRED_TABLES = frozenset(REQUIRED_COLUMNS) | {("ingestion", "technical_snapshots_v2")}
+REQUIRED_TABLES = frozenset(REQUIRED_COLUMNS)
 FORBIDDEN_COLUMNS: frozenset[tuple[str, str, str]] = frozenset()
 FORBIDDEN_TABLES: frozenset[tuple[str, str]] = frozenset()
 SCHEMAS = tuple(sorted({schema for schema, _ in REQUIRED_TABLES | FORBIDDEN_TABLES}))
@@ -153,6 +169,23 @@ _CATALOG_QUERY = text(
     "WHERE n.nspname = ANY(:schemas) AND c.relkind IN ('r', 'p') "
     "AND a.attnum > 0 AND NOT a.attisdropped"
 )
+
+_PHYSICAL_0033_QUERY = text("""
+SELECT
+ to_regprocedure(
+  'ingestion.insert_multiscanner_csv_row_v1(uuid,uuid,uuid,bytea,bytea)') IS NOT NULL,
+ to_regprocedure('ingestion.compare_multiscanner_csv_replay_v1(uuid,uuid,uuid)') IS NOT NULL,
+ to_regprocedure('ingestion.finalize_technical_snapshot_v2(uuid,uuid,bytea,uuid)') IS NOT NULL,
+ COALESCE((SELECT relrowsecurity AND relforcerowsecurity FROM pg_catalog.pg_class
+  WHERE oid=to_regclass('ingestion.multiscanner_csv_source_timestamps')),false),
+ (SELECT count(*)=2 FROM pg_catalog.pg_policies
+  WHERE schemaname='ingestion' AND tablename='multiscanner_csv_source_timestamps'),
+ (SELECT count(*)=3 FROM pg_catalog.pg_constraint
+  WHERE conrelid=to_regclass('ingestion.staging_canonical_observations')
+   AND conname IN ('ck_stg_canon_schema','ck_stg_canon_occurrence_strategy',
+                   'ck_stg_canon_multiscanner_shape')),
+ to_regclass('ingestion.universal_source_manifests') IS NOT NULL
+""")
 
 
 def evaluate_metadata(
@@ -214,6 +247,7 @@ def inspect_schema_contract(engine: Engine | None = None) -> SchemaResult:
                 _INFORMATION_SCHEMA_QUERY, {"schemas": list(SCHEMAS)}
             ).all()
             catalog = connection.execute(_CATALOG_QUERY, {"schemas": list(SCHEMAS)}).all()
+            physical_0033 = connection.execute(_PHYSICAL_0033_QUERY).one()
     except SQLAlchemyError as exc:
         sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
         if sqlstate == "57014":
@@ -234,7 +268,24 @@ def inspect_schema_contract(engine: Engine | None = None) -> SchemaResult:
         )
     except ValueError:
         return SchemaResult(SchemaStatus.DATABASE_UNAVAILABLE)
-    return evaluate_metadata(visible, catalog)
+    result = evaluate_metadata(visible, catalog)
+    if result.status is not SchemaStatus.COMPATIBLE:
+        return result
+    physical_names = (
+        "CONTROLLED_INSERT",
+        "REPLAY_COMPARISON",
+        "SNAPSHOT_FINALIZER",
+        "RLS_FORCE",
+        "RLS_POLICIES",
+        "CONDITIONAL_CHECKS",
+        "UNIVERSAL_MANIFEST_REGISTRY",
+    )
+    issues = tuple(
+        SchemaIssue("MISSING_0033_INVARIANT", name)
+        for name, available in zip(physical_names, physical_0033, strict=True)
+        if not available
+    )
+    return SchemaResult(SchemaStatus.SCHEMA_CONTRACT_INCOMPATIBLE, issues) if issues else result
 
 
 _cached_result: SchemaResult | None = None

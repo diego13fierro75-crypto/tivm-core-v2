@@ -136,6 +136,8 @@ def test_i4_routes_are_exactly_tenant_scoped_and_have_publish_only_under_import(
         ("GET", f"{PREFIX}/imports/{{import_id}}/issues"),
         ("POST", f"{PREFIX}/imports/{{import_id}}/process"),
         ("GET", f"{PREFIX}/imports/{{import_id}}/technical-preview"),
+        ("GET", f"{PREFIX}/imports/{{import_id}}/classification-reviews"),
+        ("PUT", f"{PREFIX}/imports/{{import_id}}/classification-reviews/{{review_id}}"),
         ("POST", f"{PREFIX}/imports/{{import_id}}/cancel"),
         ("POST", f"{PREFIX}/imports/{{import_id}}/resolve-assets"),
         ("GET", f"{PREFIX}/imports/{{import_id}}/historical-comparison"),

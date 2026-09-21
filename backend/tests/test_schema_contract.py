@@ -182,7 +182,7 @@ def test_contract_covers_all_relevant_mapped_columns() -> None:
 
 def test_declared_contract_detects_orm_drift() -> None:
     assert schema_contract.model_metadata_sha256() == EXPECTED_MODEL_METADATA_SHA256
-    assert SCHEMA_CONTRACT_ID == "TIVM_SCHEMA_CONTRACT_0032_V1"
+    assert SCHEMA_CONTRACT_ID == "TIVM_SCHEMA_CONTRACT_0033_V1"
     assert ("ingestion", "technical_snapshots_v2") in schema_contract.REQUIRED_TABLES
     for relation, column in (
         (("finding", "findings"), "definition_identity_version"),
@@ -255,3 +255,4 @@ def test_actual_app_blocks_representative_router_paths() -> None:
 def test_contract_never_queries_alembic_version() -> None:
     assert "alembic" not in schema_contract._INFORMATION_SCHEMA_QUERY.text.lower()
     assert "alembic" not in schema_contract._CATALOG_QUERY.text.lower()
+    assert "alembic" not in schema_contract._PHYSICAL_0033_QUERY.text.lower()

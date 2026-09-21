@@ -102,6 +102,7 @@ def test_staging_record_constraints_require_object_payload_and_disposition_pair(
     assert "disposed_at" in checks["ck_staging_records_disposition_timestamp_pair"]
     assert set(FinalDisposition) == {
         FinalDisposition.PUBLISHED,
+        FinalDisposition.DUPLICATE,
         FinalDisposition.REJECTED,
         FinalDisposition.UNRESOLVED_ASSET,
         FinalDisposition.AMBIGUOUS_ASSET,

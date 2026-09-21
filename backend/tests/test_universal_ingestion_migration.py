@@ -76,10 +76,11 @@ def _all_function_arguments(sql: str) -> dict[str, list[tuple[str, ...]]]:
     return definitions
 
 
-def test_0032_is_the_only_head() -> None:
+def test_0033_is_the_only_head_and_descends_from_0032() -> None:
     config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20260829_0032"]
+    assert scripts.get_heads() == ["20260920_0033"]
+    assert scripts.get_revision("20260920_0033").down_revision == "20260829_0032"
     assert scripts.get_revision("20260829_0032").down_revision == "20260828_0031"
 
 
