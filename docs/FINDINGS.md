@@ -11,15 +11,19 @@ colisiona. Nadie reasigna, renumera ni reordena identificadores en un informe.
 |---|---|
 | Fundamento | `20260829_0032`, congelado en `a44bc84a9d8ce975882f1269bffba8394f086649` |
 | Documentos normativos vigentes | D1 `2c08291ddff84b7dcc93f94fd34a362f1f3b04f2c77222365bc4fd27c2f1f2fa`; D2 `1460cf2e3d6266a3eae58667ef6f98544660fec51317649d63f9e90345c20bab`; D3 `fe27d01da0e63ed4a55bcdb9cd6a486ac3dd05165e7471933c26d75de2d02904`; D4 `96595934f5829010c3f59221791788ef818243c24165da5cf5f138689c0c32c9` |
-| Última actualización | 2026-09-16 |
-| Abiertos | 17 (`V1-003`, `NOTE-1`…`NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`, `CORPUS-001`, `CORPUS-003`, `CORPUS-004`, `CORPUS-005`, `CORPUS-008`, `QUALYS-002`, `QUALYS-003`, `QUALYS-005`, `GB-001`, `TENABLE-001`) |
+| Última actualización | 2026-09-24 |
+| Abiertos | 25 (`V1-003`, `NOTE-1`…`NOTE-3`, `OBS-1`, `OBS-2`, `D-7 (0904)`, `CORPUS-001`, `CORPUS-003`, `CORPUS-004`, `CORPUS-005`, `CORPUS-008`, `QUALYS-002`, `QUALYS-003`, `QUALYS-005`, `GB-001`, `TENABLE-001`, `4EA-005`, `4EA-006`, `4E-DEV-001`…`4E-DEV-006`) |
 | Parcheados | 6 (`QUALYS-001`, `GB-002`, `GB-004`, `TENABLE-003`, `TENABLE-004`, `TENABLE-005`) |
 | Parked | 2 (`TIMESTAMP-CALENDAR-001`; `CORPUS-009` — perímetro del control diferencial) |
-| Cerrados en revisiones independientes | 10 (`CORPUS-002`, `CORPUS-006`, `CORPUS-007`, `AUD-MS-001`, `AUD-MS-002`, `AUD-MS-003`, `AUD-MS-004`, `AUD-MS-005`, `AUD-MS-006`, `AUD-MS-007`) |
+| Cerrados en revisiones independientes | 14 (`CORPUS-002`, `CORPUS-006`, `CORPUS-007`, `AUD-MS-001`…`AUD-MS-007`, `4EA-001`, `4EA-002`, `4EA-003`, `4EA-004`) |
 | Cerrados por validación técnica controlada | 1 (`D-8`) |
 | Bloqueantes | 3 — `QUALYS-001` y `GB-004` permanecen bloqueantes hasta reauditar su parche documental; `TENABLE-001` bloquea la publicación del CSV Tenable inspeccionado |
-| Gates | 25 (`M-17`, `REAUDIT-002`, `REAUDIT-003`, `GATE-PG-FASE-B`, `GATE-D3-29-01`…`-10`, `F-1`…`F-9`, `GB-003`, `TENABLE-002`) |
+| Gates | 27 (`M-17`, `REAUDIT-002`, `REAUDIT-003`, `GATE-PG-FASE-B`, `GATE-D3-29-01`…`-10`, `F-1`…`F-9`, `GB-003`, `TENABLE-002`, `GATE-4F`, `GATE-ASSET-RECONCILIATION`) |
 | Ciclo documental multiescáner | **CERRADO** — `AUD-MS-005 FINAL RE-AUDIT PASSED`; no queda otra ronda documental requerida antes de evidencia operativa |
+| Importaciones v2 — vertical OpenVAS | **CERRADA TEMPORALMENTE** (Opción A) — fases 4A–4E comprometidas, HEAD `89ee1d7`; `4EA-001`…`4EA-004` cerrados; `GATE-4F` diferido. Ver §3.5 |
+| Expediente auditoría 4E-A | `/home/dfierro/audits/tivm-core-v2/2026-09-23-4e-a-final-audit/` — veredicto `NEEDS 4E PATCH` |
+| Expediente parche 4E-P2 | `/home/dfierro/audits/tivm-core-v2/2026-09-24-4e-p2-implementation/` — sello 28/28 OK |
+| Expediente verificación 4E-P2 | `/home/dfierro/audits/tivm-core-v2/2026-09-25-4e-p2-verification/` — sello 15/15 OK, veredicto `READY TO COMMIT 4E` |
 | Expediente | `/home/dfierro/audits/tivm-core-v2/2026-09-02-ingestion-0032-verifier/` |
 | Expediente reauditoría Corpus V2 Fase A | `/home/dfierro/audits/tivm-core-v2/2026-09-06-corpus-v2-fase-a-reaudit/` |
 | Expediente registro de hallazgos Corpus | `/home/dfierro/audits/tivm-core-v2/2026-09-07-corpus-findings-registration/` |
@@ -134,6 +138,14 @@ seis entradas debe usar la clave cualificada; no se crean aliases implícitos.
 | `AUD-MS-006` | **MAJOR** | **CERRADO** | D2/D3 / Qualys sin trending | El perfil sin trending fija `occurrence_strategy=NONE`, no usa `Launch Date` ni fecha de reporte y no publica sus 992 rows; cierre confirmado externamente | Reauditoría sustantiva independiente 2026-09-12, `/home/dfierro/audits/tivm-core-v2/external-multiscanner-document-reaudit-20260912/tivm-multiscanner-document-reaudit-substantive-20260912.md`, SHA-256 `2f2612c97cd93a5477d4e478b2de06229983e37b97a3bafdde97efa2611cbdc0`, §6.6 |
 | `AUD-MS-007` | MINOR | **CERRADO** | `tools/` / evidencia histórica | El árbol untracked queda fuera de Git y se clasifica como evidencia histórica de `0032`, no como prueba multiescáner actual; cierre confirmado externamente | Reauditoría sustantiva independiente 2026-09-12, `/home/dfierro/audits/tivm-core-v2/external-multiscanner-document-reaudit-20260912/tivm-multiscanner-document-reaudit-substantive-20260912.md`, SHA-256 `2f2612c97cd93a5477d4e478b2de06229983e37b97a3bafdde97efa2611cbdc0`, §6.7 |
 | `TIMESTAMP-CALENDAR-001` | — | PARKED | Corpus V2 / D2 | Python acepta `2026-02-30T23:59:58` como `PRESENT`. D2 §20.3 define solo el patrón léxico; §5 y §13.3 sugieren validez calendárica. Dos lecturas conformes | `phase_a/evidence/timestamp-calendar-001.json`; `tools/tivm_conformance_corpus_v2/FINAL-REPORT.md` §14.1. **Límite de esa evidencia:** ver `CORPUS-003` — la búsqueda negativa del vector homónimo registra el mismo resultado aunque no haya leído D2 ni D3 |
+| `4EA-005` | MINOR | ABIERTO | Publicación OpenVAS / concurrencia | Deadlock entre publicaciones concurrentes de archivos distintos que crean definiciones nuevas. No corrompe datos: la publicación afectada falla con `409`. Severidad original en 4E-A: LOW. **Diferido a dev** por decisión del propietario, fuera del alcance de 4E-P2 | Auditoría 4E-A |
+| `4EA-006` | MINOR | ABIERTO | Arquitectura / routers | SQL directo en routers: **16 violaciones** del guardrail «routers sin SQL directo». 4E-P2 no las aumentó: 16 antes y 16 después. Severidad original en 4E-A: LOW. **Diferido a dev** | Auditoría 4E-A; informe 4E-P2 |
+| `4E-DEV-001` | MINOR | ABIERTO | Publicación OpenVAS | Un Result ID que **pierde** un CVE entre importaciones rechaza el archivo completo con `409 OPENVAS_PUBLICATION_FAILED`. Es el caso inverso de `4EA-004` y quedó fuera de la decisión cerrada. **Verificado fail-closed limpio:** nunca `503`, recuentos y digest de 81 tablas idénticos, sin escritura parcial. Falta decidir su semántica. Severidad asignada por el propietario del registro | Informe 4E-P2, pendientes; verificación 4E-P2, punto C |
+| `4E-DEV-002` | OBSERVACIÓN | ABIERTO | Timestamps | Posible desfase entre el reloj de Python y el de PostgreSQL | Auditoría 4E-A, observación diferida |
+| `4E-DEV-003` | OBSERVACIÓN | ABIERTO | Storage | Posible archivo huérfano en storage si el almacenamiento termina y el commit posterior falla | Auditoría 4E-A, observación diferida |
+| `4E-DEV-004` | OBSERVACIÓN | ABIERTO | Datos de prueba | IP sintética preexistente en los datos de prueba que coincide con una IP del artifact | Auditoría 4E-A, observación diferida |
+| `4E-DEV-005` | OBSERVACIÓN | ABIERTO | Pruebas / autenticación | `test_auth_session_catalog_security` contiene una aserción ambigua: agrupa dos sobrecargas de `touch_auth_session` solo por nombre. Falla en el orden de la suite completa **tanto en `HEAD` como con el parche**, con los mismos identificadores; los permisos son idénticos en ambas bases. No es regresión de 4E-P2 | Verificación 4E-P2, punto A |
+| `4E-DEV-006` | OBSERVACIÓN | ABIERTO | Pruebas / ingesta JSON | Un test HTTP de ingesta JSON espera un estado anterior del flujo | Verificación 4E-P2 |
 
 ### `D-8` — cierre técnico controlado de compatibilidad
 
@@ -357,6 +369,8 @@ a la implementación. No se actúa hasta que D2 resuelva.
 | `REAUDIT-002` | Snapshot V2 | `parser_descriptor_sha256` y `normalizer_manifest_sha256` reciben valores sin la semántica declarada. `NULL` no es compatible: ambas son `NOT NULL` | D3 debe definir una fuente autoritativa inequívoca o redefinir formalmente las columnas. Solo entonces se autoriza cambio de schema | Sí |
 | `REAUDIT-003` | Orden de colecciones | Tres criterios de orden conviviendo; sin contraejemplo dentro del dominio contractual actual | Property-based testing obligatorio antes de ampliar allowlists, namespaces, tipos de selector o alfabetos | Sí (se cruza con `GATE-D3-29-03`) |
 | `GATE-PG-FASE-B` | Corpus V2 | La Fase A no alcanza PostgreSQL. `REAUDIT-001`, `REPATCH-001` y `D-1`–`D-5` fueron exclusivos de SQL | Reejecutar el corpus completo contra PostgreSQL disposable con comparación oracle↔Python↔PostgreSQL | Sí |
+| `GATE-4F` | Importaciones OpenVAS | La vertical está validada con **un solo escaneo real** y replays del mismo artifact. No se ha probado el comportamiento longitudinal con un segundo escaneo distinto | Importar un segundo escaneo real sobre los mismos hosts, con IP fijas salvo un host que cambie de IP a propósito, y demostrar `NEW`, `REOBSERVED` y `DUPLICATE` con datos reales. `EVIDENCE_VARIANT` queda cubierto por las pruebas de 4E-P2 y solo se exige con datos reales si aparece de forma natural | No para demostración; **sí antes de uso productivo** |
+| `GATE-ASSET-RECONCILIATION` | Identidad de activos | La identidad OpenVAS es contextual por IP en todas las capas desde `0034`. En redes con DHCP, la misma máquina con otra IP produce Assets distintos, hallazgos `NEW` duplicados y hallazgos del activo anterior que no se cierran, porque la ausencia no prueba remediación | Módulo de reconciliación en v2: un activo lógico que agrupe activos contextuales por reglas explícitas y auditables o por confirmación del operador. **El hostname nunca como identidad automática.** Con el CSV actual —solo IP y hostname— la primera versión solo puede ser por confirmación del operador | **Sí antes de uso productivo con estaciones DHCP** |
 
 ### 2.1 Los diez gates de D3 §29
 
@@ -565,6 +579,53 @@ modificados —`README.md`, `test_verifier.py`, `verifier.py`, `verify.py`—; `
 `BASELINE-VERIFIER-PREPATCH.sha256` y `BASELINE-VERIFIER-POSTPATCH.sha256`. Los seis archivos
 actuales de `tools/ingestion_0032_verifier/` coinciden exactamente con
 `BASELINE-VERIFIER-POSTPATCH.sha256` (`8ba8efcf…74d4bdd7`).
+
+### 3.5 Importaciones v2 — vertical OpenVAS (4E)
+
+**Correspondencia de severidades.** La auditoría 4E-A usa `HIGH`/`MEDIUM`/`LOW`. En este
+registro: `HIGH` → `MAJOR`; `MEDIUM` y `LOW` → `MINOR`. La severidad original se conserva en
+la descripción.
+
+| ID | Descripción del defecto | Estado |
+|---|---|---|
+| `4EA-001` | `HIGH`. Cancelar un batch OpenVAS ya publicado era aceptado: modificaba batch y staging y dejaba publicación, lineage y dominio intactos, en estado contradictorio | CERRADO — `cancel` devuelve `409 OPENVAS_IMPORT_ALREADY_PUBLISHED`; guard en `transition_batch` y `cancel_import`, con trigger de respaldo en `0034` sobre `import_batches` y `staging_records` |
+| `4EA-002` | `HIGH`. Una fila OpenVAS sin IP y con hostname se marcaba `PROCESSABLE`; la publicación la descartaba y **Reportes respondía `503` para todo el tenant, de forma permanente**. Causa raíz: la identidad de staging de `0033` usaba el hostname como respaldo, mientras la publicación de 4E exige IP | CERRADO — `NOT_PROCESSABLE` con `SOURCE_ASSET_IDENTITY_UNAVAILABLE`, dentro del Snapshot; `0034` redefine `ingestion.openvas_source_asset_identity_v1` solo con IP, con guard fail-closed en upgrade y downgrade; contención por importación: listado `200`, detalle `409`, nunca `503`. Aclaración registrada en D3 §33.2.2 |
+| `4EA-003` | `MEDIUM`. `alembic upgrade head --sql` fallaba en `0034` por lógica que exigía conexión activa | CERRADO — `--sql` funciona en upgrade y downgrade con salida determinista; `test_upgrade_creates_only_the_eleven_schemas` vuelve a pasar |
+| `4EA-004` | `LOW`. Un Result ID que incorporaba un CVE nuevo rechazaba la publicación completa con `409` | CERRADO — `EVIDENCE_VARIANT`: reutiliza Asset, Definition, Finding y Observation; promueve el Finding una sola vez; la repetición exacta da `DUPLICATE` |
+
+**Correcciones sin identificador.** 4E-P2 corrigió además dos inconsistencias que la
+auditoría no numeró: la página de Observation mostraba una decisión distinta de la de
+Reportes, y la promoción `INFORMATIONAL → ACTIONABLE` quedaba habilitada también para
+Findings legacy —limitada ahora a `UNIVERSAL_FINDING` v2—. No se les asigna identificador
+retroactivo.
+
+**Cadena de evidencia.** Auditoría `2026-09-23-4e-a-final-audit/REPORT-4E-A.md`, veredicto
+`NEEDS 4E PATCH` → parche `2026-09-24-4e-p2-implementation/REPORT-4E-P2.md`, sello 28/28,
+veredicto `READY FOR 4E-P2 FOCUSED VERIFICATION` → verificación independiente
+`2026-09-25-4e-p2-verification/REPORT-4E-P2-VERIFICATION.md`, sello 15/15, veredicto
+**`READY TO COMMIT 4E`** → commit `89ee1d7`. Los SHA-256 de cada informe constan en el
+`SHA256SUMS` de su expediente; no se reproducen aquí porque el propietario del registro no
+los ha verificado directamente.
+
+**Búsqueda de clase asociada a estos cierres** (regla 3):
+
+* `4EA-001` — las otras nueve mutaciones legacy siguen rechazadas, y un lote legacy
+  `TIVM_JSON` se valida y se cancela igual con y sin el parche.
+* `4EA-002` — la causa estaba en la discrepancia entre capas de identidad; la corrección
+  elimina el respaldo por hostname en todas ellas. De la matriz de 19 casos de 4C cambian
+  exactamente tres filas, todas OpenVAS sin IP válida; **ningún golden vector de 4C cambia**.
+  Las 216 filas privadas conservan identidad byte a byte en cinco fuentes: la almacenada, la
+  función de `0033`, la de `0034`, el Python de `HEAD` y el parcheado.
+* `4EA-003` — no consta búsqueda de clase en los informes consultados.
+* `4EA-004` — el caso inverso, un Result ID que **pierde** su CVE, se identificó y quedó
+  registrado como `4E-DEV-001`.
+
+**Pruebas no vacías.** Las 11 pruebas nuevas fallan contra el código pre-parche,
+reconstruido y verificado por hash. Un primer intento dio 11 verdes porque la copia
+pre-parche ya contenía el código parcheado; el implementador lo detectó y lo descartó.
+
+Veredicto final: **Importaciones v2 cerrada temporalmente con OpenVAS CSV** (Opción A).
+
 
 ---
 
@@ -1512,3 +1573,44 @@ implementación lista para producción.
 **Parada documental.** No se realizará otra ronda documental del contrato
 multiescáner antes de obtener evidencia operativa de una prueba vertical
 controlada. No se inicia esa prueba con este cierre.
+
+### 7.21 Cierre temporal de Importaciones v2 — vertical OpenVAS, 2026-09-24
+
+**Resultado.** La vertical OpenVAS CSV funciona de extremo a extremo con datos reales y queda
+comprometida en `89ee1d7`: el archivo se reconoce, se valida, se persiste, se publica en
+Assets, Definitions, Findings y Observations, y se muestra en la interfaz. Con el artifact
+privado: 216 filas, 8 Assets, 108 Definitions, 208 Findings, 216 Observations, 353
+asociaciones CVE; replay idéntico y reordenado sin crecimiento del dominio.
+
+**Commits de la vertical:** 4A `d1c5c76`, 4B-0 `61d113a`, 4B-1 `50a8cd1`, 4B-2 `28c18d7`,
+4C `79b8f24`, 4D `a1891da`, 4E con 4E-P2 `89ee1d7`.
+
+**Cambios de estado aplicados**
+
+1. `4EA-001`, `4EA-002`, `4EA-003` y `4EA-004`: alta y cierre en §3.5, con verificación
+   independiente.
+2. `4EA-005` y `4EA-006`: alta como `ABIERTO`, diferidos a dev.
+3. `4E-DEV-001` a `4E-DEV-006`: alta como `ABIERTO`. Son observaciones que la auditoría o la
+   verificación registraron sin numerar; reciben prefijo propio para no reutilizar ni
+   extender la numeración `4EA-` del auditor.
+4. `GATE-4F` y `GATE-ASSET-RECONCILIATION`: alta en §2.
+
+**Decisiones técnicas registradas**
+
+* **Identidad OpenVAS = solo IP, en todas las capas.** `0034` elimina el respaldo por
+  hostname que tenía `0033`. Se hizo como aclaración preproductiva de la versión `v1`, sin
+  crear versión nueva, porque no existen bindings productivos ni imports reales con este
+  contrato. Registrado en D3 §33.2.2.
+* **Reconciliación de activos por DHCP**, como módulo posterior en v2: activo lógico sobre
+  activos contextuales, nunca por hostname automático. `GATE-ASSET-RECONCILIATION`.
+* **`GATE-4F` diferido.** La validación longitudinal con un segundo escaneo real no bloquea
+  el cierre temporal, pero sí el uso productivo.
+* **`tools/` excluido de Git** por `.gitignore` (`b545ee2`). Se conserva como evidencia
+  sellada fuera del control de versiones; no se borra, porque los sellos de Fase A y del
+  verificador V1 apuntan a sus archivos.
+
+**Roles.** Implementación por Claude Code, verificación independiente por Codex. Se respetó
+la regla 2: quien parcheó no cerró.
+
+**Fuera de este registro.** Las decisiones de negocio —plataforma de demostración, cliente,
+condiciones de presentación— no se registran aquí.
