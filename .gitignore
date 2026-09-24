@@ -33,3 +33,4 @@ backups/
 # Migración y evidencia generada
 migration/output/
 migration/evidence/
+tools/
