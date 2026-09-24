@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,6 +28,9 @@ from tivm_core.modules.asset_identity.models import (
     AssetType,
 )
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
+from tivm_core.modules.ingestion.openvas_models import OpenvasContextualBinding
+from tivm_core.modules.ingestion.universal_contract import identity_prefix, lp_utf8
+from tivm_core.modules.source_management.models import SourceInstance
 from tivm_core.modules.vulnerability_management.models import Finding, FindingType, Observation
 
 FINGERPRINT_VERSION = 1
@@ -330,6 +334,131 @@ def ensure_import_observed_asset(
         ),
         correlation_id=correlation_id,
     )
+
+
+def resolve_openvas_contextual_ip(
+    session: Session,
+    access: TenantAccessContext,
+    *,
+    source_instance_id: UUID,
+    source_namespace: str,
+    canonical_ip: str,
+    hostname: str | None,
+) -> tuple[Asset, bool]:
+    """Resuelve exclusivamente OPENVAS_CONTEXTUAL_IP_V1 sin cambiar el resolver genérico."""
+    _require_transaction(session)
+    try:
+        ip = ipaddress.ip_address(canonical_ip)
+    except ValueError as exc:
+        raise InvalidAssetInput("OpenVAS contextual IP is invalid") from exc
+    if str(ip) != canonical_ip:
+        raise InvalidAssetInput("OpenVAS contextual IP is not canonical")
+    instance = session.scalar(
+        sa.select(SourceInstance).where(
+            SourceInstance.tenant_id == access.tenant_id,
+            SourceInstance.id == source_instance_id,
+            SourceInstance.namespace == source_namespace,
+            SourceInstance.status == "ACTIVE",
+        )
+    )
+    if instance is None:
+        raise InvalidAssetInput("OpenVAS source context unavailable")
+    identity = hashlib.sha256(
+        identity_prefix("TIVM/OPENVAS_CONTEXTUAL_IP", 1)
+        + access.tenant_id.bytes
+        + source_instance_id.bytes
+        + lp_utf8(source_namespace)
+        + lp_utf8(canonical_ip)
+    ).digest()
+    session.execute(
+        sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+        {"key": f"openvas-contextual-ip:{access.tenant_id}:{identity.hex()}"},
+    )
+    binding = session.scalar(
+        sa.select(OpenvasContextualBinding).where(
+            OpenvasContextualBinding.tenant_id == access.tenant_id,
+            OpenvasContextualBinding.identity_sha256 == identity,
+        )
+    )
+    if binding is not None:
+        if (
+            binding.source_instance_id != source_instance_id
+            or binding.source_namespace != source_namespace
+            or binding.canonical_ip != canonical_ip
+            or binding.resolution_basis != "OPENVAS_CONTEXTUAL_IP_V1"
+        ):
+            raise AssetConflict("OpenVAS contextual identity collision")
+        asset = _get_asset(session, access.tenant_id, binding.asset_id)
+        if asset.status != AssetStatus.ACTIVE:
+            raise AssetConflict("OpenVAS contextual asset unavailable")
+        return asset, False
+    candidate_ids = set(
+        session.scalars(
+            sa.select(AssetIdentifier.asset_id).where(
+                AssetIdentifier.tenant_id == access.tenant_id,
+                AssetIdentifier.source_instance_id == source_instance_id,
+                AssetIdentifier.source_system == source_namespace,
+                AssetIdentifier.identifier_type == AssetIdentifierType.IP_ADDRESS,
+                AssetIdentifier.normalizer_key == "IP_CANONICAL_V1",
+                AssetIdentifier.normalizer_version == 1,
+                AssetIdentifier.identity_strength == "CONTEXTUAL",
+                AssetIdentifier.normalized_value == canonical_ip,
+                AssetIdentifier.status == "ACTIVE",
+            )
+        )
+    )
+    if len(candidate_ids) > 1:
+        raise AssetConflict("OpenVAS contextual asset is ambiguous")
+    created = not candidate_ids
+    if created:
+        display = (hostname or "").strip()[:200] or canonical_ip
+        asset = create_asset(
+            session,
+            access,
+            display_name=display,
+            environment=None,
+            location=None,
+            identifiers=(),
+            correlation_id=UUID(bytes=identity[:16], version=5),
+        )
+        identifier = attach_asset_identifier(
+            session,
+            access,
+            asset,
+            IdentifierInput(
+                AssetIdentifierType.IP_ADDRESS,
+                canonical_ip,
+                source_namespace,
+                "openvas-contextual-ip-v1",
+            ),
+            canonical_ip,
+            UUID(bytes=identity[:16], version=5),
+            2,
+        )
+        assert identifier is not None
+        identifier.source_instance_id = source_instance_id
+        identifier.normalizer_key = "IP_CANONICAL_V1"
+        identifier.normalizer_version = 1
+        identifier.identity_strength = "CONTEXTUAL"
+        session.flush()
+    else:
+        asset = _get_asset(session, access.tenant_id, next(iter(candidate_ids)))
+        if asset.status != AssetStatus.ACTIVE:
+            raise AssetConflict("OpenVAS contextual asset unavailable")
+    session.add(
+        OpenvasContextualBinding(
+            tenant_id=access.tenant_id,
+            source_instance_id=source_instance_id,
+            source_namespace=source_namespace,
+            canonical_ip=canonical_ip,
+            identity_version=1,
+            identity_sha256=identity,
+            asset_id=asset.id,
+            resolution_basis="OPENVAS_CONTEXTUAL_IP_V1",
+        )
+    )
+    session.flush()
+    return asset, created
 
 
 def _replay_or_none(

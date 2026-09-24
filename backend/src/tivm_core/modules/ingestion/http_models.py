@@ -11,6 +11,69 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class OpenvasSourceResponse(StrictModel):
+    id: UUID
+    namespace: str
+    display_name: str
+
+
+class OpenvasSourceListResponse(StrictModel):
+    items: tuple[OpenvasSourceResponse, ...]
+
+
+class OpenvasDryRunResponse(StrictModel):
+    recognition_status: str
+    contract_key: str | None
+    contract_version: int | None
+    adapter_status: str
+    logical_records: int
+    canonical_records: int
+    processable_records: int
+    not_processable_records: int
+    issue_count: int
+    issue_code_counts: dict[str, int]
+    publishable: bool
+
+
+class OpenvasPublishedRowResponse(StrictModel):
+    staging_record_id: UUID
+    asset_id: UUID
+    finding_id: UUID
+    observation_id: UUID
+    classification: str
+    finding_type: str
+    replay_state: str
+
+
+class OpenvasPublicationResponse(StrictModel):
+    contract_key: str
+    contract_version: int
+    batch_id: UUID
+    snapshot_id: UUID
+    snapshot_state: str
+    logical_records: int
+    staging_records: int
+    canonical_records: int
+    processable_records: int
+    not_processable_records: int
+    issue_count: int
+    issue_code_counts: dict[str, int]
+    actionable_count: int
+    informational_count: int
+    assets_created: int
+    assets_reused: int
+    definitions_created: int
+    definitions_reused: int
+    findings_created: int
+    findings_reused: int
+    observations_created: int
+    observations_reused: int
+    duplicate_count: int
+    not_published_count: int
+    state: str
+    rows: tuple[OpenvasPublishedRowResponse, ...]
+
+
 class SourceAvailabilityResponse(StrictModel):
     source_system_id: UUID
     source_code: str
@@ -461,6 +524,7 @@ class ScannerReportSummaryResponse(StrictModel):
     not_processable_records: int
     findings_published_count: int
     act_available: bool
+    integrity_error_code: str | None = None
 
 
 class ScannerReportListResponse(StrictModel):

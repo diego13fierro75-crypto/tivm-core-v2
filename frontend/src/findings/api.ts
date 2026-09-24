@@ -96,6 +96,54 @@ export function listUnresolvedObservations(
   );
 }
 
+export interface OpenvasPublishedObservation {
+  finding_type: string;
+  observation: {
+    id: string;
+    asset_id: string;
+    finding_id: string;
+    source_namespace: string;
+    source_occurrence_id: string;
+    plugin_id: string;
+    reported_title: string | null;
+    normalized_finding_type: string;
+    reported_severity: string | null;
+    observed_at: string | null;
+    received_at: string;
+  };
+  lineages: Array<{
+    staging_record_id: string;
+    snapshot_id: string;
+    batch_id: string;
+    published_classification: string;
+    replay_state: string;
+    decision: string;
+    port_state: string;
+    port_value: number | null;
+    protocol_state: string;
+    protocol_value: string | null;
+    timestamp: Record<string, unknown>;
+    issue_codes: string[];
+  }>;
+  decision: string;
+  decision_basis: "IMPORT_LINEAGE" | "LATEST_LINEAGE";
+  decision_staging_record_id: string;
+  decision_batch_id: string;
+}
+
+export function getOpenvasPublishedObservation(
+  tenantId: string,
+  observationId: string,
+  lineage: string | null,
+  signal?: AbortSignal,
+) {
+  const context = lineage ? `?lineage=${encodeURIComponent(lineage)}` : "";
+  return apiGet<OpenvasPublishedObservation>(
+    `/tenants/${encodeURIComponent(tenantId)}/observations/published/${encodeURIComponent(observationId)}${context}`,
+    signal,
+  );
+}
+
 export function listAssetFindings(
   tenantId: string,
   assetId: string,

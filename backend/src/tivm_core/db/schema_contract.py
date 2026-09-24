@@ -30,6 +30,12 @@ from tivm_core.modules.ingestion.models import (
     StagingIssue,
     StagingRecord,
 )
+from tivm_core.modules.ingestion.openvas_models import (
+    OpenvasContextualBinding,
+    OpenvasDefinition,
+    OpenvasObservationLineage,
+    OpenvasPublication,
+)
 from tivm_core.modules.ingestion.universal_models import (
     ImportBatchUniversalContract,
     MultiscannerCsvSourceTimestamp,
@@ -42,8 +48,8 @@ from tivm_core.modules.ingestion.universal_models import (
 from tivm_core.modules.source_management.models import SourceInstance, SourceSystem
 from tivm_core.modules.vulnerability_management.models import Finding, FindingReference, Observation
 
-SCHEMA_CONTRACT_ID = "TIVM_SCHEMA_CONTRACT_0033_V1"
-EXPECTED_MODEL_METADATA_SHA256 = "4b7d0ffe321234b83e53642828a02c32c2931b2fe3f8216f4b36ab4d9a3b71a8"
+SCHEMA_CONTRACT_ID = "TIVM_SCHEMA_CONTRACT_0034_V1"
+EXPECTED_MODEL_METADATA_SHA256 = "a2e0f19c588091dc9d7b3e7de426d4bfb09dbce9c9510952b240566c249e66f0"
 
 
 class SchemaStatus(StrEnum):
@@ -98,6 +104,10 @@ RELEVANT_MODELS = (
     TechnicalSnapshotV2,
     TechnicalSnapshotV2RecordMember,
     TechnicalSnapshotV2IssueMember,
+    OpenvasContextualBinding,
+    OpenvasDefinition,
+    OpenvasObservationLineage,
+    OpenvasPublication,
 )
 
 

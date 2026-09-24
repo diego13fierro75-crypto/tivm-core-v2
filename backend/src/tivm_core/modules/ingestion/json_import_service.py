@@ -36,6 +36,7 @@ from tivm_core.modules.ingestion.service import (
     record_event,
     register_artifact_metadata,
     register_command_receipt,
+    reject_published_import_mutation,
     replay_command_batch,
     set_record_disposition,
     transition_batch,
@@ -560,6 +561,7 @@ def cancel_import(
     )
     if batch is None:
         raise IngestionNotFound("import not found")
+    reject_published_import_mutation(session, access, batch.id)
     if batch.state == BatchState.CANCELLED_BEFORE_PUBLISH:
         return batch, True
     if BatchState(batch.state) not in CANCELLABLE_BATCH_STATES:

@@ -28,6 +28,100 @@ import type {
 } from "../api/contracts";
 import { ApiError } from "../api/errors";
 
+export interface OpenvasSource {
+  id: string;
+  namespace: string;
+  display_name: string;
+}
+
+export interface OpenvasDryRun {
+  recognition_status: string;
+  contract_key: string | null;
+  contract_version: number | null;
+  adapter_status: string;
+  logical_records: number;
+  canonical_records: number;
+  processable_records: number;
+  not_processable_records: number;
+  issue_count: number;
+  issue_code_counts: Record<string, number>;
+  publishable: boolean;
+}
+
+export interface OpenvasPublication {
+  contract_key: string;
+  contract_version: number;
+  batch_id: string;
+  snapshot_id: string;
+  snapshot_state: string;
+  logical_records: number;
+  staging_records: number;
+  canonical_records: number;
+  processable_records: number;
+  not_processable_records: number;
+  issue_count: number;
+  issue_code_counts: Record<string, number>;
+  actionable_count: number;
+  informational_count: number;
+  assets_created: number;
+  assets_reused: number;
+  definitions_created: number;
+  definitions_reused: number;
+  findings_created: number;
+  findings_reused: number;
+  observations_created: number;
+  observations_reused: number;
+  duplicate_count: number;
+  not_published_count: number;
+  state: string;
+  rows: Array<{
+    staging_record_id: string;
+    asset_id: string;
+    finding_id: string;
+    observation_id: string;
+    classification: string;
+    finding_type: string;
+    replay_state: string;
+  }>;
+}
+
+export function listOpenvasSources(tenantId: string, signal?: AbortSignal) {
+  return apiGet<{ items: OpenvasSource[] }>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/openvas/sources`, signal,
+  );
+}
+
+export function getOpenvasPublication(tenantId: string, batchId: string, signal?: AbortSignal) {
+  return apiGet<OpenvasPublication>(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/${encodeURIComponent(batchId)}/openvas`, signal,
+  );
+}
+
+async function postOpenvasFile<T>(
+  tenantId: string, action: "dry-run" | "publish", sourceInstanceId: string, file: File,
+  confirmed = false,
+): Promise<T> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new ApiError(403);
+  const body = new FormData();
+  body.append("artifact", file, file.name);
+  body.append("source_instance_id", sourceInstanceId);
+  if (action === "publish") body.append("confirmed", String(confirmed));
+  const response = await apiRaw(
+    `/tenants/${encodeURIComponent(tenantId)}/imports/openvas/${action}`,
+    { method: "POST", headers: { "X-CSRF-Token": csrf }, body },
+  );
+  return (await response.json()) as T;
+}
+
+export function dryRunOpenvas(tenantId: string, sourceInstanceId: string, file: File) {
+  return postOpenvasFile<OpenvasDryRun>(tenantId, "dry-run", sourceInstanceId, file);
+}
+
+export function publishOpenvas(tenantId: string, sourceInstanceId: string, file: File) {
+  return postOpenvasFile<OpenvasPublication>(tenantId, "publish", sourceInstanceId, file, true);
+}
+
 export function listScannerReports(
   tenantId: string,
   statusGroup: "ALL" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" = "ALL",

@@ -62,6 +62,24 @@ describe("finding separation and evidence", () => {
     expect(urls[1]).toContain(`/tenants/${tenant.id}/informational-findings?`);
   });
 
+  it.each([
+    ["actionable", "findings", "findings/summary"],
+    ["informational", "informational-findings", "informational-findings/summary"],
+  ])("keeps the %s list fail-closed on a real service error", async (_kind, route, summaryRoute) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = requestUrl(input);
+      if (url.endsWith("/auth/me")) return jsonResponse(principal);
+      if (url.endsWith("/access")) return jsonResponse(access);
+      if (url.includes(`/${summaryRoute}`)) return jsonResponse(summary);
+      if (url.includes(`/${route}?`)) return jsonResponse({ detail: "Unavailable" }, 503);
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderApp(`/tenants/${tenant.id}/${route}`);
+    expect(await screen.findByText("No pudimos cargar este contenido")).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
   it("loads actionable summary only from the actionable summary endpoint", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = requestUrl(input);

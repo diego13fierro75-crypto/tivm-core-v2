@@ -10,8 +10,8 @@ import { listScannerReports } from "./api";
 import { ImportCancellationDialog } from "./ImportCancellationDialog";
 import {
   cancellableImportStates,
-  importNextStepLabel,
-  importStateLabel,
+  reportNextStepLabel,
+  reportStateLabel,
   terminalImportStates,
 } from "./importState";
 
@@ -77,22 +77,19 @@ export function ImportsPage() {
       >
         <div className="data-card scanner-report-list">
           <table>
-            <thead><tr><th>Fecha / archivo</th><th>Fuente</th><th>Estado</th><th>Próximo paso</th><th>Registros</th><th>NEW</th><th>REOBSERVED</th><th>Variantes de evidencia</th><th>Rechazados / no procesables</th><th>Usuario</th><th>Acta</th><th>Acciones</th></tr></thead>
+            <thead><tr><th>Fecha / archivo</th><th>Fuente</th><th>Estado / próximo paso</th><th>Registros</th><th>Decisiones</th><th>Acciones y detalles</th></tr></thead>
             <tbody>{state.data?.items.map((report) => (
               <tr key={report.import_id}>
                 <td><Link to={`/tenants/${tenantId}/imports/${report.import_id}`}><strong>{formatDate(report.created_at)}</strong></Link><small>{report.original_filename}</small></td>
                 <td><strong>{report.source_display_name}</strong><small>{report.source_code}</small></td>
-                <td><span className="status-pill" title={report.status}>{importStateLabel(report.status)}</span></td>
-                <td>{importNextStepLabel(report.status)}</td>
+                <td><span className="status-pill" title={report.status}>{reportStateLabel(report.status, report.source_code)}</span><small>{reportNextStepLabel(report.status, report.source_code)}</small></td>
                 <td>{report.total_records}</td>
-                <td>{report.new_records}</td>
-                <td>{report.reobserved_records}</td>
-                <td>{report.evidence_variant_records}</td>
-                <td>{report.rejected_records + report.not_processable_records}</td>
-                <td>{report.requested_by_display_name}</td>
-                <td>{report.act_available ? <span className="badge">Disponible</span> : "—"}</td>
+                <td className="scanner-report-decisions"><span>NEW {report.new_records} · REOBSERVED {report.reobserved_records}</span><span>DUPLICATE {report.duplicate_records}</span></td>
                 <td>
                   <div className="row-actions">
+                    {report.source_code === "GREENBONE_OPENVAS" ? (
+                      <Link className="button ghost" to={`/tenants/${tenantId}/imports/openvas-result/${report.import_id}`}>Resultado OpenVAS</Link>
+                    ) : null}
                     {!terminalImportStates.has(report.status) ? (
                       <Link className="button ghost" to={`/tenants/${tenantId}/imports/new?resume=${encodeURIComponent(report.import_id)}`}>Continuar</Link>
                     ) : null}
@@ -100,6 +97,12 @@ export function ImportsPage() {
                       <button className="button danger" type="button" onClick={() => openCancellation(report)}>Cancelar</button>
                     ) : null}
                   </div>
+                  <details className="scanner-report-more"><summary>Más datos</summary><dl>
+                    <dt>Variantes de evidencia</dt><dd>{report.evidence_variant_records}</dd>
+                    <dt>Rechazados / no procesables</dt><dd>{report.rejected_records + report.not_processable_records}</dd>
+                    <dt>Usuario</dt><dd>{report.requested_by_display_name}</dd>
+                    <dt>Acta</dt><dd>{report.act_available ? "Disponible" : "No disponible"}</dd>
+                  </dl></details>
                 </td>
               </tr>
             ))}</tbody>

@@ -3290,6 +3290,27 @@ actual: `NEW`, `REOBSERVED`, `DUPLICATE`, `EVIDENCE_VARIANT` o
 misma occurrence emite `CANONICAL_VARIANT` y no puede clasificarse
 `DUPLICATE`.
 
+#### 33.2.2 Aclaración preproductiva 4E-P2 para la identidad de activo OpenVAS
+
+Para `OPENVAS_CSV_V1`, esta sección del 2026-09-24 retira la rama hostname de
+`source_asset_identity_v1`. OpenVAS publica con `OPENVAS_CONTEXTUAL_IP_V1`
+(tenant + source instance + namespace + IP canónica): el hostname se conserva
+como selector observado, pero no es identidad fuerte ni sustituye a una IP
+ausente, vacía o inválida. Una fila sin IP válida queda `NOT_PROCESSABLE` con
+`SOURCE_ASSET_IDENTITY_UNAVAILABLE`, conserva raw, evidencia y timestamps,
+entra en el Snapshot y no se publica. Tenable y Qualys no cambian.
+
+La función física `ingestion.openvas_source_asset_identity_v1`, sembrada por
+`20260829_0033`, queda redefinida por `20260922_0034` sin la rama hostname; la
+preimagen de la rama IP no cambia, por lo que las identidades de filas con IP
+válida son idénticas byte a byte. Bajo el mismo principio de §33.2.1 no se crea
+versión nueva: la corrección es anterior a bindings productivos e imports reales
+con este contrato. `0034` rechaza el upgrade si existe alguna fila OpenVAS
+persistida con hostname presente y sin IP válida, y rechaza el downgrade en la
+situación simétrica; nunca deja identidades de ambas definiciones mezcladas.
+Occurrence, `occurrence_semantics_key/version` y el digest de secuencia canónica
+no cambian.
+
 ### 33.3 Estado de soporte y publicación
 
 La función controlada que abre un batch verifica server-side:

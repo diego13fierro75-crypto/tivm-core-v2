@@ -58,6 +58,12 @@ from tivm_core.modules.ingestion.models import (
     StagingRecord,
     TechnicalSnapshot,
 )
+from tivm_core.modules.ingestion.openvas_models import (
+    OpenvasContextualBinding,
+    OpenvasDefinition,
+    OpenvasObservationLineage,
+    OpenvasPublication,
+)
 from tivm_core.modules.ingestion.universal_models import (
     CanonicalObservationAssetIdentifier,
     CanonicalObservationSourceTimestamp,
@@ -144,6 +150,10 @@ MODELS = (
     ProfileRun,
     ProfileField,
     TechnicalSnapshot,
+    OpenvasContextualBinding,
+    OpenvasDefinition,
+    OpenvasPublication,
+    OpenvasObservationLineage,
     DefinitionAuthorityRegistry,
     UniversalSourceManifest,
     SourceContractUniversalBinding,

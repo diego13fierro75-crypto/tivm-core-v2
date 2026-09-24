@@ -115,6 +115,10 @@ def test_i4_routes_are_exactly_tenant_scoped_and_have_publish_only_under_import(
     assert set(routes) == {
         ("GET", f"{PREFIX}/sources"),
         ("GET", f"{PREFIX}/imports"),
+        ("GET", f"{PREFIX}/imports/openvas/sources"),
+        ("POST", f"{PREFIX}/imports/openvas/dry-run"),
+        ("POST", f"{PREFIX}/imports/openvas/publish"),
+        ("GET", f"{PREFIX}/imports/{{import_id}}/openvas"),
         ("POST", f"{PREFIX}/imports"),
         ("GET", f"{PREFIX}/imports/intake-policy"),
         ("GET", f"{PREFIX}/imports/{{import_id}}"),

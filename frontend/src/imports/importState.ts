@@ -62,3 +62,21 @@ export function importNextStepLabel(state: string) {
   if (terminalImportStates.has(state)) return "Sin acciones pendientes";
   return labels[state] ?? "Esperar a que finalice la operación activa";
 }
+
+export function reportStateLabel(state: string, sourceCode: string) {
+  if (state === "INTEGRITY_ERROR") return "Error de integridad";
+  if (sourceCode === "GREENBONE_OPENVAS") {
+    if (state === "COMPLETED") return "Publicada";
+    if (state === "COMPLETED_WITH_QUARANTINE") return "Publicada con incidencias";
+  }
+  return importStateLabel(state);
+}
+
+export function reportNextStepLabel(state: string, sourceCode: string) {
+  if (state === "INTEGRITY_ERROR") return "Revisión técnica requerida";
+  if (sourceCode === "GREENBONE_OPENVAS" &&
+      (state === "COMPLETED" || state === "COMPLETED_WITH_QUARANTINE")) {
+    return "Publicación finalizada";
+  }
+  return importNextStepLabel(state);
+}

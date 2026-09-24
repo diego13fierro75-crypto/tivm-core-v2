@@ -1,4 +1,4 @@
-import { Navigate, Outlet, Route, Routes } from "react-router-dom";
+import { Navigate, Outlet, Route, Routes, useSearchParams } from "react-router-dom";
 
 import { AssetDetailPage } from "../assets/AssetDetailPage";
 import { AssetsPage } from "../assets/AssetsPage";
@@ -8,10 +8,13 @@ import { FindingDetailPage } from "../findings/FindingDetailPage";
 import { FindingsPage } from "../findings/FindingsPage";
 import { InformationalFindingsPage } from "../findings/InformationalFindingsPage";
 import { ObservationsPage } from "../findings/ObservationsPage";
+import { OpenvasPublishedObservationPage } from "../findings/OpenvasPublishedObservationPage";
 import { QuarantineDetailPage } from "../findings/QuarantineDetailPage";
 import { ImportDetailPage } from "../imports/ImportDetailPage";
 import { ImportUploadPage } from "../imports/ImportUploadPage";
+import { OpenvasImportPage } from "../imports/OpenvasCsvPanel";
 import { ImportsPage } from "../imports/ImportsPage";
+import { OpenvasResultPage } from "../imports/OpenvasResultPage";
 import { AppLayout } from "../layout/AppLayout";
 import { TenantGate } from "../tenants/TenantGate";
 import { TenantListPage } from "../tenants/TenantListPage";
@@ -49,6 +52,11 @@ function NotFoundPage() {
   return <main className="center-state"><section className="state-panel"><p className="eyebrow">404</p><h1>No encontrado o no disponible</h1><p>La ruta solicitada no forma parte de esta aplicación.</p></section></main>;
 }
 
+function ImportRoute() {
+  const [params] = useSearchParams();
+  return params.get("resume") ? <ImportUploadPage /> : <OpenvasImportPage />;
+}
+
 export function AppRoutes() {
   return (
     <Routes>
@@ -74,16 +82,19 @@ export function AppRoutes() {
               </Route>
               <Route element={<RequireCapability code="vulnerabilities.evidence.read" />}>
                 <Route path="observations" element={<ObservationsPage />} />
+                <Route path="observations/published/:observationId" element={<OpenvasPublishedObservationPage />} />
                 <Route path="observations/import-record/:recordId" element={<QuarantineDetailPage kind="import-record" />} />
                 <Route path="observations/observation/:recordId" element={<QuarantineDetailPage kind="observation" />} />
               </Route>
               <Route element={<RequireCapability code="imports.read" />}>
                 <Route path="imports" element={<ImportsPage />} />
+                <Route path="imports/openvas-result/:importId" element={<OpenvasResultPage />} />
                 <Route path="imports/:importId" element={<ImportDetailPage />} />
                 <Route path="sources" element={<SourcesPage />} />
               </Route>
               <Route element={<RequireCapability code="imports.upload" />}>
-                <Route path="imports/new" element={<ImportUploadPage />} />
+                <Route path="imports/new" element={<ImportRoute />} />
+                <Route path="imports/legacy/new" element={<ImportUploadPage />} />
               </Route>
               <Route path="*" element={<NotFoundPage />} />
             </Route>

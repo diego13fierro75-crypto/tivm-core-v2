@@ -16,6 +16,7 @@ import {
 } from "./api";
 import { ImportProfilePanel } from "./ImportProfilePanel";
 import { ImportCancellationDialog } from "./ImportCancellationDialog";
+import { OpenvasCsvPanel } from "./OpenvasCsvPanel";
 import {
   cancellableImportStates,
   importNextStepLabel,
@@ -122,6 +123,8 @@ export function ImportUploadPage() {
           Reportes importados
         </Link>
       </header>
+
+      {!resumeId ? <OpenvasCsvPanel /> : null}
 
       {pending.data?.items.length ? (
         <section className="pending-imports" aria-labelledby="pending-imports-title">

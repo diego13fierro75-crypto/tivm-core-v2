@@ -182,8 +182,9 @@ def test_contract_covers_all_relevant_mapped_columns() -> None:
 
 def test_declared_contract_detects_orm_drift() -> None:
     assert schema_contract.model_metadata_sha256() == EXPECTED_MODEL_METADATA_SHA256
-    assert SCHEMA_CONTRACT_ID == "TIVM_SCHEMA_CONTRACT_0033_V1"
+    assert SCHEMA_CONTRACT_ID == "TIVM_SCHEMA_CONTRACT_0034_V1"
     assert ("ingestion", "technical_snapshots_v2") in schema_contract.REQUIRED_TABLES
+    assert ("ingestion", "openvas_observation_lineage") in schema_contract.REQUIRED_TABLES
     for relation, column in (
         (("finding", "findings"), "definition_identity_version"),
         (("asset", "asset_identifiers"), "source_instance_id"),

@@ -9,6 +9,7 @@ import { useTenantAccess } from "../tenants/useTenantAccess";
 import { downloadImportAct, downloadOriginal, generateImportAct, getScannerReport, listImportIssues } from "./api";
 import { ImportAssetSummary } from "./ImportAssetSummary";
 import { ImportRecordTable } from "./ImportRecordTable";
+import { reportStateLabel } from "./importState";
 
 export function ImportDetailPage() {
   const { importId = "" } = useParams();
@@ -57,14 +58,14 @@ function ReportDetail({
           {canDownload ? <button className="button secondary" type="button" onClick={() => downloadOriginal(tenantId, importId, summary.original_filename)}>Descargar original</button> : null}
           {canDownload && actAvailable ? <button className="button secondary" type="button" onClick={() => downloadImportAct(tenantId, importId)}>Descargar Acta PDF</button> : null}
           {!actAvailable && canGenerateAct && summary.status === "COMPLETED" ? <button className="button secondary" type="button" disabled={actBusy} onClick={async () => { setActBusy(true); try { await generateImportAct(tenantId, importId); setActAvailable(true); } finally { setActBusy(false); } }}>Generar Acta</button> : null}
-          <span className="status-pill">{summary.status}</span>
+          <span className="status-pill">{reportStateLabel(summary.status, summary.source_code)}</span>
         </div>
       </header>
 
       <section aria-labelledby="processing-title">
         <div className="section-heading"><h2 id="processing-title">Resumen ejecutivo</h2><span>{formatDate(summary.created_at)}</span></div>
         <div className="report-count-grid">
-          <Fact label="Estado" value={summary.status} />
+          <Fact label="Estado" value={reportStateLabel(summary.status, summary.source_code)} />
           <Fact label="Fuente / scanner" value={summary.source_display_name} detail={summary.source_code} />
           <Fact label="Archivo" value={summary.original_filename} />
           <Fact label="Fecha" value={formatDate(summary.completed_at ?? summary.created_at)} />

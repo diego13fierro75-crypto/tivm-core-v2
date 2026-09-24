@@ -77,6 +77,10 @@ _CVE_PATTERN = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}", re.ASCII | re.IGNORECASE)
 _OID_PATTERN = re.compile(r"1\.3\.6\.1\.4\.1\.25623\.1\.0\.[0-9]+", re.ASCII)
 _DECIMAL_ID_PATTERN = re.compile(r"[0-9]{1,20}", re.ASCII)
 _HOST_PATTERN = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,251}[A-Za-z0-9_])?", re.ASCII)
+# OPENVAS_CONTEXTUAL_IP_V1: el hostname OpenVAS se conserva como selector observado,
+# pero no es identidad fuerte ni sustituye a una IP ausente o inválida (4E-P2).
+# Se aplica fuera del descriptor para no alterar el contrato sembrado en 0033/0034.
+_IP_ONLY_SOURCE_ASSET_CONTRACT_KEYS = frozenset({OPENVAS_CSV_V1_KEY})
 
 
 class CsvContractError(ValueError):
@@ -1290,7 +1294,16 @@ def _asset_identity(
     selectors: Sequence[CanonicalAssetSelector], *, contract: CsvContract, source_namespace: str
 ) -> bytes | None:
     selected = next(
-        (selector for selector in selectors if selector.field.state is PresenceState.PRESENT), None
+        (
+            selector
+            for selector in selectors
+            if selector.field.state is PresenceState.PRESENT
+            and (
+                contract.key not in _IP_ONLY_SOURCE_ASSET_CONTRACT_KEYS
+                or selector.identifier_type == "IP_ADDRESS"
+            )
+        ),
+        None,
     )
     if selected is None:
         return None

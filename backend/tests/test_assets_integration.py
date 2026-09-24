@@ -552,6 +552,8 @@ def test_rls_acl_and_cross_tenant_foreign_keys(
         ("asset_command_receipts", "SELECT"),
         ("asset_command_receipts", "INSERT"),
         ("asset_events", "INSERT"),
+        ("openvas_contextual_bindings", "SELECT"),
+        ("openvas_contextual_bindings", "INSERT"),
     }
     assert event_select_columns == {"id", "occurred_at"}
     assert asset_a != asset_b
@@ -564,7 +566,8 @@ def test_downgrade_with_asset_data_is_rejected_and_preserves_head(
     with pytest.raises(
         (SQLAlchemyError, RuntimeError),
         match=(
-            "(0033 downgrade refused: multiscanner dependent data exists|"
+            "(0034 downgrade refused: OpenVAS publication data exists|"
+            "0033 downgrade refused: multiscanner dependent data exists|"
             "0032 downgrade refused: V2 evidence exists|"
             "(Greenbone catalog|I2 JSON import contract|asset|vulnerability)"
             ".*(data|tables contain data))"
@@ -572,7 +575,7 @@ def test_downgrade_with_asset_data_is_rejected_and_preserves_head(
     ):
         command.downgrade(Config("alembic.ini"), "20260809_0012")
     with migration_engine.connect() as connection:
-        assert MigrationContext.configure(connection).get_current_revision() == "20260920_0033"
+        assert MigrationContext.configure(connection).get_current_revision() == "20260922_0034"
         assert connection.scalar(text("SELECT count(*) FROM asset.assets")) > 0
 
 

@@ -57,6 +57,39 @@ class InvalidBatchTransition(IngestionError):
     pass
 
 
+class PublishedImportImmutable(InvalidBatchTransition):
+    """El batch tiene una publicación OpenVAS confirmada; su ciclo legacy terminó."""
+
+
+PUBLISHED_IMPORT_IMMUTABLE_MESSAGE = "OpenVAS published import is immutable"
+
+
+def reject_published_import_mutation(
+    session: Session, access: TenantAccessContext, batch_id: UUID
+) -> None:
+    """Frontera irreversible: ninguna transición legacy tras publicar en OpenVAS."""
+    from tivm_core.modules.ingestion.openvas_models import OpenvasPublication
+
+    published = session.scalar(
+        sa.select(
+            sa.exists().where(
+                OpenvasPublication.tenant_id == access.tenant_id,
+                OpenvasPublication.batch_id == batch_id,
+                OpenvasPublication.state == "PUBLISHED",
+            )
+        )
+    )
+    if published:
+        raise PublishedImportImmutable(PUBLISHED_IMPORT_IMMUTABLE_MESSAGE)
+
+
+def is_published_import_violation(exc: BaseException) -> bool:
+    """Reconoce el rechazo equivalente del trigger de base de datos de 0034."""
+    return isinstance(exc, PublishedImportImmutable) or (
+        isinstance(exc, sa.exc.DBAPIError) and PUBLISHED_IMPORT_IMMUTABLE_MESSAGE in str(exc.orig)
+    )
+
+
 class CancelledImportReupload(IngestionError):
     pass
 
@@ -451,6 +484,7 @@ def transition_batch(
 ) -> ImportBatch:
     _require_transaction(session)
     batch = _tenant_batch(session, access, batch_id)
+    reject_published_import_mutation(session, access, batch.id)
     current = BatchState(batch.state)
     if new_state not in ALLOWED_BATCH_TRANSITIONS[current]:
         raise InvalidBatchTransition(f"cannot transition {current} to {new_state}")

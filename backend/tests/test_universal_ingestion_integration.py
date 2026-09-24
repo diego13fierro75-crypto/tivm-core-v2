@@ -858,7 +858,7 @@ def _exercise_fresh_database_upgrade(
         migrated = create_engine(migration_url)
         with migrated.connect() as connection:
             assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-                "20260920_0033"
+                "20260922_0034"
             )
             assert (
                 connection.scalar(

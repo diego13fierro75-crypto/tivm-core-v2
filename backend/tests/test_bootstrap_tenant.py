@@ -204,7 +204,7 @@ def test_command_uses_one_migrator_transaction_and_no_endpoint() -> None:
 def test_required_database_revision_uses_the_official_single_alembic_head() -> None:
     scripts = ScriptDirectory.from_config(Config(ALEMBIC_CONFIG_PATH))
 
-    assert scripts.get_heads() == ["20260920_0033"]
+    assert scripts.get_heads() == ["20260922_0034"]
     assert _required_database_revision() == scripts.get_heads()[0]
 
 

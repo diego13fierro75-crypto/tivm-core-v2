@@ -11,6 +11,7 @@ from fastapi import (
     Cookie,
     Depends,
     File,
+    Form,
     Header,
     HTTPException,
     Query,
@@ -23,6 +24,7 @@ from tivm_core.core.config import Settings, get_settings
 from tivm_core.db.session import get_db_session
 from tivm_core.modules.iam.http_auth import NO_STORE_HEADERS, SESSION_COOKIE_NAME
 from tivm_core.modules.iam.http_tenants import require_capability
+from tivm_core.modules.iam.session_tokens import digest_token
 from tivm_core.modules.iam.tenant_access import TenantAccessContext, record_platform_action
 from tivm_core.modules.ingestion import (
     asset_resolution_service,
@@ -43,6 +45,7 @@ from tivm_core.modules.ingestion.artifact_detection import (
     ArtifactDetectionError,
     detect_artifact,
 )
+from tivm_core.modules.ingestion.csv_dispatch import CsvSourceContext, run_csv_dry_run
 from tivm_core.modules.ingestion.greenbone_gvm_xml import GreenboneXmlError
 from tivm_core.modules.ingestion.http_models import (
     ApproveImportRequest,
@@ -69,6 +72,11 @@ from tivm_core.modules.ingestion.http_models import (
     MappingContextResponse,
     MappingDryRunIssueResponse,
     MappingDryRunResponse,
+    OpenvasDryRunResponse,
+    OpenvasPublicationResponse,
+    OpenvasPublishedRowResponse,
+    OpenvasSourceListResponse,
+    OpenvasSourceResponse,
     PrepareHistoricalComparisonRequest,
     ProcessImportRequest,
     ProcessImportResponse,
@@ -114,12 +122,25 @@ from tivm_core.modules.ingestion.http_models import (
     TechnicalPreviewResponse,
     TenantMappingResponse,
 )
+from tivm_core.modules.ingestion.multiscanner_csv import OPENVAS_CSV_V1
+from tivm_core.modules.ingestion.openvas_models import OpenvasPublication
+from tivm_core.modules.ingestion.openvas_persistence import (
+    AuthenticatedOpenvasContext,
+    OpenvasCustodyMetadata,
+    persist_openvas_csv,
+)
+from tivm_core.modules.ingestion.openvas_publication import (
+    get_openvas_publication,
+    publish_openvas_snapshot,
+)
 from tivm_core.modules.ingestion.service import IngestionError
 from tivm_core.modules.ingestion.storage import (
     ArtifactStorageError,
     ArtifactTooLarge,
     LocalArtifactStorage,
 )
+from tivm_core.modules.ingestion.universal_models import TechnicalSnapshotV2
+from tivm_core.modules.source_management.models import SourceContract, SourceInstance
 
 router = APIRouter(prefix="/api/v1/tenants/{tenant_id}", tags=["imports"])
 DatabaseSession = Annotated[Session, Depends(get_db_session, scope="function")]
@@ -139,6 +160,109 @@ OriginalDownloadAccess = Annotated[
     TenantAccessContext, Depends(require_capability("imports.original.download"))
 ]
 SessionCookie = Annotated[str | None, Cookie(alias=SESSION_COOKIE_NAME)]
+
+
+def _openvas_error(code: str, status_code: int = 409) -> HTTPException:
+    return HTTPException(status_code, {"code": code}, headers=NO_STORE_HEADERS)
+
+
+def _openvas_schema_guard(db: Session) -> None:
+    try:
+        ready = db.scalar(
+            sa.text(
+                "SELECT to_regclass('ingestion.openvas_publications') IS NOT NULL "
+                "AND to_regclass('ingestion.openvas_observation_lineage') IS NOT NULL "
+                "AND to_regclass('asset.openvas_contextual_bindings') IS NOT NULL "
+                "AND to_regclass('knowledge.openvas_definitions') IS NOT NULL "
+                "AND to_regprocedure('source.is_openvas_csv_contract_enabled_v1(uuid)') "
+                "IS NOT NULL"
+            )
+        )
+    except Exception as exc:
+        raise _openvas_error("OPENVAS_SCHEMA_UNAVAILABLE", 503) from exc
+    if not ready:
+        raise _openvas_error("OPENVAS_SCHEMA_UNAVAILABLE", 503)
+
+
+def _openvas_source(db: Session, access: TenantAccessContext, source_id: UUID) -> SourceInstance:
+    source = db.scalar(
+        sa.select(SourceInstance)
+        .join(SourceContract, SourceContract.id == SourceInstance.source_contract_id)
+        .where(
+            SourceInstance.tenant_id == access.tenant_id,
+            SourceInstance.id == source_id,
+            SourceInstance.status == "ACTIVE",
+            SourceContract.status == "ACTIVE",
+            SourceContract.format_kind == "CSV",
+            SourceContract.parser_key == "openvas-csv",
+            SourceContract.descriptor_hash == OPENVAS_CSV_V1.descriptor_sha256,
+            sa.func.source.is_openvas_csv_contract_enabled_v1(SourceContract.id).is_(True),
+        )
+    )
+    if source is None:
+        raise _openvas_error("OPENVAS_SOURCE_UNAVAILABLE")
+    return source
+
+
+def _openvas_result_response(
+    db: Session, access: TenantAccessContext, batch_id: UUID
+) -> OpenvasPublicationResponse:
+    publication = db.scalar(
+        sa.select(OpenvasPublication).where(
+            OpenvasPublication.tenant_id == access.tenant_id,
+            OpenvasPublication.batch_id == batch_id,
+        )
+    )
+    if publication is None:
+        raise _openvas_error("OPENVAS_PUBLICATION_NOT_FOUND", 404)
+    snapshot = db.scalar(
+        sa.select(TechnicalSnapshotV2).where(
+            TechnicalSnapshotV2.tenant_id == access.tenant_id,
+            TechnicalSnapshotV2.id == publication.snapshot_id,
+        )
+    )
+    result = get_openvas_publication(db, access, publication.snapshot_id)
+    if snapshot is None or result is None:
+        raise _openvas_error("OPENVAS_PUBLICATION_INCOMPLETE", 503)
+    return OpenvasPublicationResponse(
+        contract_key="OPENVAS_CSV_V1",
+        contract_version=1,
+        batch_id=batch_id,
+        snapshot_id=snapshot.id,
+        snapshot_state=snapshot.state,
+        logical_records=snapshot.total_records,
+        staging_records=snapshot.total_records,
+        canonical_records=snapshot.canonical_records,
+        processable_records=snapshot.processable_records,
+        not_processable_records=snapshot.not_processable_records,
+        issue_count=sum(result.issue_counts.values()),
+        issue_code_counts=result.issue_counts,
+        actionable_count=publication.actionable_count,
+        informational_count=publication.informational_count,
+        assets_created=publication.assets_created,
+        assets_reused=publication.assets_reused,
+        definitions_created=publication.definitions_created,
+        definitions_reused=publication.definitions_reused,
+        findings_created=publication.findings_created,
+        findings_reused=publication.findings_reused,
+        observations_created=publication.observations_created,
+        observations_reused=publication.observations_reused,
+        duplicate_count=publication.duplicate_count,
+        not_published_count=publication.not_published_count,
+        state=publication.state,
+        rows=tuple(
+            OpenvasPublishedRowResponse(
+                staging_record_id=row.staging_record_id,
+                asset_id=row.asset_id,
+                finding_id=row.finding_id,
+                observation_id=row.observation_id,
+                classification=row.classification,
+                finding_type=row.finding_type,
+                replay_state=row.replay_state,
+            )
+            for row in result.rows
+        ),
+    )
 
 
 def _import_act(item: Any) -> ImportActResponse:
@@ -212,6 +336,18 @@ def _error(exc: Exception) -> HTTPException:
         return HTTPException(
             status_code=409,
             detail={"code": "CANCELLED_IMPORT_REUPLOAD_BLOCKED"},
+            headers=NO_STORE_HEADERS,
+        )
+    if ingestion_service.is_published_import_violation(exc):
+        return HTTPException(
+            status_code=409,
+            detail={"code": "OPENVAS_IMPORT_ALREADY_PUBLISHED"},
+            headers=NO_STORE_HEADERS,
+        )
+    if isinstance(exc, scanner_report_service.ScannerReportIntegrityError):
+        return HTTPException(
+            status_code=409,
+            detail={"code": exc.code, "import_id": str(exc.import_id)},
             headers=NO_STORE_HEADERS,
         )
     if isinstance(
@@ -570,6 +706,7 @@ def _scanner_summary(item: Any) -> ScannerReportSummaryResponse:
         not_processable_records=item.not_processable_records,
         findings_published_count=item.findings_published_count,
         act_available=item.act_available,
+        integrity_error_code=getattr(item, "integrity_error_code", None),
     )
 
 
@@ -1878,3 +2015,172 @@ def publish_import(
             result.reconciliation, from_attributes=True
         ),
     )
+
+
+@router.get("/imports/openvas/sources", response_model=OpenvasSourceListResponse)
+def openvas_sources(
+    response: Response, db: DatabaseSession, access: ReadAccess
+) -> OpenvasSourceListResponse:
+    _openvas_schema_guard(db)
+    rows = db.scalars(
+        sa.select(SourceInstance)
+        .join(SourceContract, SourceContract.id == SourceInstance.source_contract_id)
+        .where(
+            SourceInstance.tenant_id == access.tenant_id,
+            SourceInstance.status == "ACTIVE",
+            SourceContract.status == "ACTIVE",
+            SourceContract.descriptor_hash == OPENVAS_CSV_V1.descriptor_sha256,
+            sa.func.source.is_openvas_csv_contract_enabled_v1(SourceContract.id).is_(True),
+        )
+        .order_by(SourceInstance.display_name, SourceInstance.id)
+    )
+    response.headers.update(NO_STORE_HEADERS)
+    return OpenvasSourceListResponse(
+        items=tuple(
+            OpenvasSourceResponse(
+                id=item.id, namespace=item.namespace, display_name=item.display_name
+            )
+            for item in rows
+        )
+    )
+
+
+@router.post("/imports/openvas/dry-run", response_model=OpenvasDryRunResponse)
+def openvas_dry_run(
+    response: Response,
+    db: DatabaseSession,
+    access: UploadAccess,
+    settings: SettingsDependency,
+    artifact: Annotated[UploadFile, File()],
+    source_instance_id: Annotated[UUID, Form()],
+) -> OpenvasDryRunResponse:
+    _openvas_schema_guard(db)
+    source = _openvas_source(db, access, source_instance_id)
+    content = artifact.file.read(settings.artifact_upload_max_bytes + 1)
+    if len(content) > settings.artifact_upload_max_bytes:
+        raise _openvas_error("OPENVAS_ARTIFACT_TOO_LARGE", 413)
+    try:
+        dispatch = run_csv_dry_run(
+            content, source_context=CsvSourceContext(source.id, source.namespace)
+        )
+    except Exception as exc:
+        raise _openvas_error("OPENVAS_INVALID_INPUT", 422) from exc
+    summary = dispatch.summary
+    matched = (
+        dispatch.recognition.status == "MATCHED"
+        and dispatch.recognition.contract_key == "OPENVAS_CSV_V1"
+        and dispatch.validation_status == "ACCEPTED"
+        and summary is not None
+    )
+    response.headers.update(NO_STORE_HEADERS)
+    return OpenvasDryRunResponse(
+        recognition_status=dispatch.recognition.status,
+        contract_key=dispatch.recognition.contract_key,
+        contract_version=1 if dispatch.recognition.contract_key == "OPENVAS_CSV_V1" else None,
+        adapter_status=dispatch.validation_status,
+        logical_records=summary.canonical_count if summary else 0,
+        canonical_records=summary.canonical_count if summary else 0,
+        processable_records=summary.processable_count if summary else 0,
+        not_processable_records=summary.not_processable_count if summary else 0,
+        issue_count=summary.issue_count if summary else 0,
+        issue_code_counts=dict(summary.issue_code_counts) if summary else {},
+        publishable=matched,
+    )
+
+
+@router.post("/imports/openvas/publish", response_model=OpenvasPublicationResponse, status_code=201)
+def publish_openvas_csv(
+    response: Response,
+    db: DatabaseSession,
+    access: PublishAccess,
+    settings: SettingsDependency,
+    artifact: Annotated[UploadFile, File()],
+    source_instance_id: Annotated[UUID, Form()],
+    confirmed: Annotated[bool, Form()],
+    session_token: SessionCookie = None,
+) -> OpenvasPublicationResponse:
+    _openvas_schema_guard(db)
+    if not confirmed:
+        raise _openvas_error("OPENVAS_CONFIRMATION_REQUIRED", 422)
+    if session_token is None:
+        raise _openvas_error("OPENVAS_AUTH_REQUIRED", 401)
+    source = _openvas_source(db, access, source_instance_id)
+    storage = LocalArtifactStorage(
+        settings.artifact_storage_dir, maximum_bytes=settings.artifact_upload_max_bytes
+    )
+    staged = None
+    stored = None
+    try:
+        staged = storage.stage(
+            artifact.file,
+            declared_media_type=artifact.content_type,
+            original_filename=artifact.filename or "artifact.csv",
+            format_kind=None,
+        )
+        content = storage.read(staged)
+        dispatch = run_csv_dry_run(
+            content, source_context=CsvSourceContext(source.id, source.namespace)
+        )
+        if (
+            dispatch.recognition.status != "MATCHED"
+            or dispatch.recognition.contract_key != "OPENVAS_CSV_V1"
+            or dispatch.validation_status != "ACCEPTED"
+        ):
+            raise _openvas_error("OPENVAS_CONTRACT_REJECTED", 422)
+        stored = storage.finalize(staged, tenant_id=access.tenant_id)
+        persisted = persist_openvas_csv(
+            db,
+            artifact_bytes=content,
+            auth=AuthenticatedOpenvasContext(access, digest_token(session_token)),
+            source_instance_id=source.id,
+            source_namespace=source.namespace,
+            custody=OpenvasCustodyMetadata(
+                original_filename=artifact.filename or "artifact.csv",
+                storage_provider="LOCAL",
+                storage_reference=stored.storage_reference,
+            ),
+        )
+        publish_openvas_snapshot(
+            db,
+            artifact_bytes=content,
+            auth=AuthenticatedOpenvasContext(access, digest_token(session_token)),
+            persisted=persisted,
+        )
+        result = _openvas_result_response(db, access, persisted.batch_id)
+    except ArtifactTooLarge as exc:
+        raise _openvas_error("OPENVAS_ARTIFACT_TOO_LARGE", 413) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _openvas_error("OPENVAS_PUBLICATION_FAILED", 409) from exc
+    finally:
+        if staged is not None and stored is None:
+            storage.discard(staged)
+        if stored is not None and "result" not in locals():
+            storage.delete_for_tenant(stored.storage_reference, tenant_id=access.tenant_id)
+    response.headers.update(NO_STORE_HEADERS)
+    return result
+
+
+@router.get("/imports/{import_id}/openvas", response_model=OpenvasPublicationResponse)
+def openvas_import_result(
+    import_id: UUID, response: Response, db: DatabaseSession, access: ReadAccess
+) -> OpenvasPublicationResponse:
+    _openvas_schema_guard(db)
+    result = _openvas_result_response(db, access, import_id)
+    response.headers.update(NO_STORE_HEADERS)
+    return result
+
+
+# FastAPI evalúa rutas en orden de registro. Las rutas estáticas OpenVAS se
+# registran aquí, después de las históricas con {import_id}; adelántalas para
+# que "openvas" nunca se interprete como un UUID de una importación legacy.
+_openvas_static_paths = {
+    f"{router.prefix}/imports/openvas/sources",
+    f"{router.prefix}/imports/openvas/dry-run",
+    f"{router.prefix}/imports/openvas/publish",
+}
+router.routes[:] = [
+    *(route for route in router.routes if route.path in _openvas_static_paths),
+    *(route for route in router.routes if route.path not in _openvas_static_paths),
+]

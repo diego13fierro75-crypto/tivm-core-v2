@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from tivm_core.modules.asset_identity import service as asset_service
 from tivm_core.modules.iam.tenant_access import TenantAccessContext
 from tivm_core.modules.ingestion.service import (
+    IngestionError,
     IngestionNotFound,
     InvalidIngestionInput,
     _require_transaction,
@@ -21,6 +22,17 @@ from tivm_core.modules.ingestion.service import (
 from tivm_core.modules.vulnerability_management import service as vulnerability_service
 
 MAX_PAGE_SIZE = 100
+INTEGRITY_ERROR_STATUS = "INTEGRITY_ERROR"
+OPENVAS_PROJECTION_INCONSISTENT = "OPENVAS_REPORT_PROJECTION_INCONSISTENT"
+
+
+class ScannerReportIntegrityError(IngestionError):
+    """Invariante de coherencia roto en una importación concreta, no en el tenant."""
+
+    def __init__(self, import_id: UUID, code: str) -> None:
+        super().__init__(code)
+        self.import_id = import_id
+        self.code = code
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +78,7 @@ class ScannerReportSummary:
     not_processable_records: int
     findings_published_count: int
     act_available: bool
+    integrity_error_code: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,19 +164,25 @@ SELECT
     COALESCE(ss.code, 'UNCONFIRMED') AS source_code,
     COALESCE(ss.display_name, 'Fuente pendiente') AS source_display_name,
     b.requested_by_principal_id::text AS requested_by_display_name,
-    b.state AS status,
+    CASE WHEN op.batch_id IS NOT NULL THEN
+        CASE WHEN op.not_published_count > 0 THEN 'COMPLETED_WITH_QUARANTINE'
+             ELSE 'COMPLETED' END
+        ELSE b.state END AS status,
     b.created_at,
-    b.completed_at,
+    COALESCE(op.committed_at, b.completed_at) AS completed_at,
     b.total_records,
     b.valid_records,
-    COALESCE(hc.rejected_count, b.invalid_records) AS rejected_records,
-    b.published_records,
+    CASE WHEN op.batch_id IS NOT NULL THEN 0
+         ELSE COALESCE(hc.rejected_count, b.invalid_records) END AS rejected_records,
+    CASE WHEN op.batch_id IS NOT NULL THEN oc.lineage_count
+         ELSE b.published_records END AS published_records,
     b.quarantined_records,
     b.unresolved_records,
     b.ambiguous_records,
     b.conflict_records,
     b.cancelled_records,
-    COALESCE(records.resolved_assets_count, 0) AS resolved_assets_count,
+    CASE WHEN op.batch_id IS NOT NULL THEN oc.resolved_assets_count
+         ELSE COALESCE(records.resolved_assets_count, 0) END AS resolved_assets_count,
     COALESCE(records.critical, 0) AS critical,
     COALESCE(records.high, 0) AS high,
     COALESCE(records.medium, 0) AS medium,
@@ -175,13 +194,22 @@ SELECT
     COALESCE(cves.distinct_cve_count, 0) AS distinct_cve_count,
     COALESCE(records.sensitive_evidence_records, 0) AS sensitive_evidence_records,
     COALESCE(issues.unsafe_url_not_promoted_count, 0) AS unsafe_url_not_promoted_count,
-    COALESCE(records.informational_records, 0) AS informational_records,
-    COALESCE(hc.new_count, 0) AS new_records,
-    COALESCE(hc.reobserved_count, 0) AS reobserved_records,
-    COALESCE(hc.evidence_variant_count, 0) AS evidence_variant_records,
-    COALESCE(hc.duplicate_count, b.duplicate_records, 0) AS duplicate_records,
-    COALESCE(hc.not_processable_count, 0) AS not_processable_records,
-    COALESCE(ir.findings_created, 0) AS findings_published_count,
+    CASE WHEN op.batch_id IS NOT NULL THEN op.informational_count
+         ELSE COALESCE(records.informational_records, 0) END AS informational_records,
+    CASE WHEN op.batch_id IS NOT NULL THEN oc.new_count
+         ELSE COALESCE(hc.new_count, 0) END AS new_records,
+    CASE WHEN op.batch_id IS NOT NULL THEN oc.reobserved_count
+         ELSE COALESCE(hc.reobserved_count, 0) END AS reobserved_records,
+    CASE WHEN op.batch_id IS NOT NULL THEN oc.evidence_variant_count
+         ELSE COALESCE(hc.evidence_variant_count, 0) END AS evidence_variant_records,
+    CASE WHEN op.batch_id IS NOT NULL THEN oc.duplicate_count
+         ELSE COALESCE(hc.duplicate_count, b.duplicate_records, 0) END AS duplicate_records,
+    CASE WHEN op.batch_id IS NOT NULL THEN op.not_published_count
+         ELSE COALESCE(hc.not_processable_count, 0) END AS not_processable_records,
+    CASE WHEN op.batch_id IS NOT NULL THEN op.findings_created
+         ELSE COALESCE(ir.findings_created, 0) END AS findings_published_count,
+    op.batch_id AS openvas_publication_batch_id,
+    oc.lineage_count AS openvas_lineage_count,
     (act.id IS NOT NULL) AS act_available
 FROM ingestion.import_batches b
 JOIN ingestion.ingestion_artifacts a
@@ -197,6 +225,29 @@ LEFT JOIN ingestion.import_reconciliations ir
   ON ir.tenant_id=b.tenant_id AND ir.batch_id=b.id
 LEFT JOIN ingestion.import_acts act
   ON act.tenant_id=b.tenant_id AND act.batch_id=b.id
+LEFT JOIN ingestion.openvas_publications op
+  ON op.tenant_id=b.tenant_id AND op.batch_id=b.id AND op.state='PUBLISHED'
+LEFT JOIN LATERAL (
+    SELECT count(*) AS lineage_count,
+        count(DISTINCT observation.asset_id) AS resolved_assets_count,
+        count(*) FILTER (
+            WHERE lineage.replay_state='NEW' AND finding.first_received_at >= b.created_at
+        ) AS new_count,
+        count(*) FILTER (
+            WHERE lineage.replay_state='NEW' AND finding.first_received_at < b.created_at
+        ) AS reobserved_count,
+        count(*) FILTER (WHERE lineage.replay_state='EVIDENCE_VARIANT')
+            AS evidence_variant_count,
+        count(*) FILTER (WHERE lineage.replay_state='DUPLICATE') AS duplicate_count
+    FROM ingestion.openvas_observation_lineage lineage
+    JOIN detection.observations observation
+      ON observation.tenant_id=lineage.tenant_id
+     AND observation.id=lineage.observation_id
+    JOIN finding.findings finding
+      ON finding.tenant_id=observation.tenant_id
+     AND finding.id=observation.finding_id
+    WHERE lineage.tenant_id=b.tenant_id AND lineage.snapshot_id=op.snapshot_id
+) oc ON true
 LEFT JOIN LATERAL (
     SELECT
         count(*) AS staging_records,
@@ -277,13 +328,32 @@ def _severity(row: object) -> SeverityCounts:
 
 def _summary(row: object) -> ScannerReportSummary:
     mapping = row._mapping  # type: ignore[attr-defined]
+    integrity_error_code = None
+    if mapping["openvas_publication_batch_id"] is not None:
+        decisions = sum(
+            int(mapping[key])
+            for key in (
+                "new_records",
+                "reobserved_records",
+                "evidence_variant_records",
+                "duplicate_records",
+            )
+        )
+        if (
+            decisions != mapping["openvas_lineage_count"]
+            or decisions + mapping["not_processable_records"] != mapping["total_records"]
+            or decisions != mapping["valid_records"]
+        ):
+            # Sigue siendo un error de integridad, pero acotado a esta importación:
+            # el listado del tenant no puede caer por un batch inconsistente.
+            integrity_error_code = OPENVAS_PROJECTION_INCONSISTENT
     return ScannerReportSummary(
         import_id=mapping["import_id"],
         original_filename=mapping["original_filename"],
         source_code=mapping["source_code"],
         source_display_name=mapping["source_display_name"],
         requested_by_display_name=mapping["requested_by_display_name"],
-        status=mapping["status"],
+        status=INTEGRITY_ERROR_STATUS if integrity_error_code else mapping["status"],
         created_at=mapping["created_at"],
         completed_at=mapping["completed_at"],
         total_records=int(mapping["total_records"]),
@@ -310,6 +380,7 @@ def _summary(row: object) -> ScannerReportSummary:
         not_processable_records=int(mapping["not_processable_records"]),
         findings_published_count=int(mapping["findings_published_count"]),
         act_available=bool(mapping["act_available"]),
+        integrity_error_code=integrity_error_code,
     )
 
 
@@ -343,13 +414,14 @@ def list_scanner_reports(
     status_filter = {
         "ALL": "",
         "IN_PROGRESS": (
-            " AND b.state NOT IN ('COMPLETED','COMPLETED_WITH_QUARANTINE',"
+            " AND op.batch_id IS NULL AND b.state NOT IN ('COMPLETED','COMPLETED_WITH_QUARANTINE',"
             "'FAILED_BEFORE_PUBLISH','CANCELLED_BEFORE_PUBLISH')"
         ),
         "COMPLETED": (
-            " AND b.state IN ('COMPLETED','COMPLETED_WITH_QUARANTINE','FAILED_BEFORE_PUBLISH')"
+            " AND (op.batch_id IS NOT NULL OR b.state IN "
+            "('COMPLETED','COMPLETED_WITH_QUARANTINE','FAILED_BEFORE_PUBLISH'))"
         ),
-        "CANCELLED": " AND b.state = 'CANCELLED_BEFORE_PUBLISH'",
+        "CANCELLED": " AND op.batch_id IS NULL AND b.state = 'CANCELLED_BEFORE_PUBLISH'",
     }.get(status_group)
     if status_filter is None:
         raise InvalidIngestionInput("invalid report status group")
@@ -672,6 +744,8 @@ def get_scanner_report(
 ) -> ScannerReportDetail:
     _require_transaction(session)
     summary = get_scanner_report_summary(session, access, import_id)
+    if summary.integrity_error_code is not None:
+        raise ScannerReportIntegrityError(import_id, summary.integrity_error_code)
     technical_context, evidence_counts = _technical_context(session, access, import_id)
     messages: list[str] = []
     if summary.informational_records == 0:

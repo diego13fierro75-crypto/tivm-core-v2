@@ -202,6 +202,46 @@ describe("scanner reports", () => {
     );
   });
 
+  it("shows published OpenVAS decisions in Reports and Completed, outside In progress", async () => {
+    const published = {
+      ...summary,
+      original_filename: "synthetic-openvas.csv",
+      source_code: "GREENBONE_OPENVAS",
+      source_display_name: "OpenVAS",
+      total_records: 216,
+      valid_records: 216,
+      published_records: 216,
+      new_records: 216,
+      reobserved_records: 0,
+      duplicate_records: 0,
+      informational_records: 62,
+      act_available: false,
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = requestUrl(input);
+      if (url.endsWith("/auth/me")) return jsonResponse(principal);
+      if (url.endsWith("/access")) return jsonResponse({ tenant, capabilities: ["imports.read"] });
+      if (url.includes("/scanner-reports?")) {
+        return jsonResponse({ items: url.includes("status_group=IN_PROGRESS") ? [] : [published], next_cursor: null });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderApp(`/tenants/${tenant.id}/imports`);
+
+    expect(await screen.findByText("synthetic-openvas.csv")).toBeInTheDocument();
+    expect(screen.getByTitle("COMPLETED")).toHaveTextContent("Publicada");
+    expect(screen.getByText("Publicación finalizada")).toBeInTheDocument();
+    expect(screen.getByText("NEW 216 · REOBSERVED 0")).toBeInTheDocument();
+    expect(screen.getByText("DUPLICATE 0")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "En proceso" }));
+    expect(await screen.findByText("Sin importaciones en esta categoría")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Completados" }));
+    expect(await screen.findByText("synthetic-openvas.csv")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => requestUrl(input).includes("status_group=COMPLETED"))).toBe(true);
+  });
+
   it("renders safe detail, assets and records without sensitive evidence", async () => {
     vi.stubGlobal("fetch", fetchForReports());
     renderApp(`/tenants/${tenant.id}/imports/${importId}`);
@@ -415,7 +455,7 @@ describe("scanner reports", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     const user = userEvent.setup();
-    renderApp(`/tenants/${tenant.id}/imports/new`);
+    renderApp(`/tenants/${tenant.id}/imports/legacy/new`);
 
     expect(await screen.findByRole("heading", { name: "Importar archivo" })).toBeInTheDocument();
     const input = screen.getByLabelText(/Archivo de scanner o tabular/);

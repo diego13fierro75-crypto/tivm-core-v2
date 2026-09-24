@@ -196,7 +196,7 @@ describe("pending import recovery", () => {
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);
-    renderApp(`/tenants/${tenant.id}/imports/new`);
+    renderApp(`/tenants/${tenant.id}/imports/legacy/new`);
 
     expect(await screen.findByRole("heading", { name: "Continúa sin volver a subir el archivo" })).toBeInTheDocument();
     expect(screen.getByText("pending-synthetic.json")).toBeInTheDocument();
